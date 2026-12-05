@@ -3,19 +3,72 @@ on:
   workflow_dispatch:
   schedule:
     - cron: '*/5 * * * *'
+concurrency:
+  group: billing-test-reconciliation
+  cancel-in-progress: false
 jobs:
   reconcile:
     if: vars.BILLING_TEST_RECONCILIATION_ENABLED == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 3
+    permissions:
+      contents: read
     steps:
       - name: Retry test subscription verification and cancellations
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
           INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
         run: |
+          set -euo pipefail
           test -n "$INTERNAL_CRON_SECRET"
           case "$BILLING_TEST_BASE_URL" in https://*) ;; *) exit 1 ;; esac
-          curl --fail --silent --show-error --max-time 120 --request POST \
+          response="$(curl --fail --silent --show-error --max-time 120 --request POST \
             --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
-            "$BILLING_TEST_BASE_URL/internal/reconcile-billing"
+            "$BILLING_TEST_BASE_URL/internal/reconcile-billing")"
+          BILLING_RECONCILE_JSON="$response" node - <<'NODE'
+          const payload = JSON.parse(process.env.BILLING_RECONCILE_JSON);
+          if (!Number.isInteger(payload.checked) || payload.checked < 0 ||
+              !Number.isInteger(payload.pending) || payload.pending < 0) {
+            throw new Error('Invalid billing reconciliation response');
+          }
+          const summary = `Billing test reconciliation: ${payload.checked} checked, ${payload.pending} pending.`;
+          console.log(summary);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+          }
+          if (payload.pending > 0) {
+            console.error('::error title=Billing reconciliation needs review::Open the job summary and inspect pending items in the test dashboard.');
+            process.exitCode = 1;
+          }
+          NODE
+      - name: Check billing exceptions
+        if: ${{ !cancelled() }}
+        env:
+          BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
+          INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          test -n "$INTERNAL_CRON_SECRET"
+          case "$BILLING_TEST_BASE_URL" in https://*) ;; *) exit 1 ;; esac
+          response="$(curl --fail --silent --show-error --max-time 45 \
+            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
+            "$BILLING_TEST_BASE_URL/internal/billing-issues")"
+          BILLING_ISSUES_JSON="$response" node - <<'NODE'
+          const payload = JSON.parse(process.env.BILLING_ISSUES_JSON);
+          if (!Array.isArray(payload.issues) || typeof payload.truncated !== 'boolean' ||
+              !Number.isInteger(payload.scanned) || payload.scanned < 0 ||
+              !payload.issues.every(issue => ['critical', 'warning'].includes(issue?.severity))) {
+            throw new Error('Invalid billing issues response');
+          }
+          const critical = payload.issues.filter((issue) => issue.severity === 'critical');
+          const warning = payload.issues.filter((issue) => issue.severity === 'warning');
+          const summary = `Billing test scan: ${critical.length} critical, ${warning.length} warning; scanned ${payload.scanned}; truncated ${payload.truncated}.`;
+          console.log(summary);
+          if (process.env.GITHUB_STEP_SUMMARY) {
+            require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+          }
+          if (critical.length || warning.length || payload.truncated) {
+            console.error('::error title=Billing exceptions need review::Open the job summary and inspect billing issues in the test dashboard.');
+            process.exitCode = 1;
+          }
+          NODE

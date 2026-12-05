@@ -6,6 +6,12 @@ function isProduction() {
   return getNodeEnv() === "production";
 }
 
+function isDemoAuthAllowed() {
+  return !isProduction() &&
+    process.env.BILLING_TEST_ENABLED !== "true" &&
+    process.env.ENABLE_DEMO_LOGIN !== "false";
+}
+
 function getAllowedOrigins() {
   return Array.from(new Set((process.env.ALLOWED_ORIGINS || "")
     .split(",")
@@ -13,7 +19,30 @@ function getAllowedOrigins() {
     .filter(Boolean)));
 }
 
+function isBillingTestDatabaseConfigured(env = process.env, { allowLoopback = false } = {}) {
+  try {
+    const database = new URL(env.SUPABASE_URL);
+    if (database.username || database.password || database.pathname !== "/" || database.search || database.hash) return false;
+    if (allowLoopback && env.NODE_ENV === "test" && ["127.0.0.1", "localhost", "[::1]"].includes(database.hostname)) {
+      return ["http:", "https:"].includes(database.protocol);
+    }
+    const expected = new URL(env.ISOLATED_TEST_SUPABASE_URL);
+    const production = new URL(env.PRODUCTION_SUPABASE_URL);
+    return database.protocol === "https:" && database.href === expected.href &&
+      production.protocol === "https:" && !production.username && !production.password &&
+      production.pathname === "/" && !production.search && !production.hash &&
+      database.origin !== production.origin &&
+      database.origin !== "https://apiqffvbwumuwgiutexr.supabase.co";
+  } catch {
+    return false;
+  }
+}
+
 function validateEnv() {
+  if (!isProduction() && process.env.BILLING_TEST_ENABLED === "true" && !isBillingTestDatabaseConfigured(process.env, { allowLoopback: true })) {
+    throw new Error("Billing test mode requires an isolated Supabase database.");
+  }
+
   if (!process.env.GROQ_API_KEY) {
     console.warn("[env] GROQ_API_KEY is missing. AI replies will use local safe fallbacks.");
   }
@@ -59,9 +88,9 @@ function validateEnv() {
     );
   }
 
-  if (!isProduction() && process.env.ENABLE_DEMO_LOGIN !== "false") {
+  if (isDemoAuthAllowed()) {
     console.warn("[env] Demo login bypass is enabled for non-production dashboard presentations.");
   }
 }
 
-module.exports = { getNodeEnv, isProduction, getAllowedOrigins, validateEnv };
+module.exports = { getNodeEnv, isProduction, isDemoAuthAllowed, getAllowedOrigins, isBillingTestDatabaseConfigured, validateEnv };

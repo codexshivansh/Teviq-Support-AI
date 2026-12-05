@@ -1,0 +1,105 @@
+const { isRecurringPaidInvoice } = require('./subscriptionBilling.service');
+
+// Evidence only: never infer financial resolution from a subscription status.
+// Payment fields follow https://razorpay.com/docs/api/payments/fetch-with-id/.
+function evidenceError(message) {
+ const error=new Error(message);error.statusCode=409;return error;
+}
+async function inspectCurrentMandate({subscription,gateway,ledger,budget={remaining:100}}) {
+ const history=await gateway.invoices(subscription.provider_subscription_id);
+ if(!Array.isArray(history?.items)||history.complete!==true||history.items.length>100)
+  throw evidenceError('Invoice history could not be completely inspected within the review limit. Escalate for review.');
+ if(!Array.isArray(ledger)||ledger.length>=101)
+  throw evidenceError('Local payment history exceeds the review limit. Escalate for review.');
+ if(history.items.length>budget.remaining)throw evidenceError('Combined invoice history exceeds the review limit.');
+ budget.remaining-=history.items.length;
+ const recorded=new Map(ledger.map(row=>[row.invoice_id,row]));
+ const seenInvoices=new Set(),seenPayments=new Set(),invoices=[],nonPaidLedgerInvoiceIds=[];
+ for(const invoice of history.items){
+  if(!/^inv_[a-zA-Z0-9]+$/.test(invoice?.id||'')||invoice.subscription_id!==subscription.provider_subscription_id||seenInvoices.has(invoice.id))
+   throw evidenceError('Invoice identity did not match this mandate.');
+  seenInvoices.add(invoice.id);
+  if(invoice.status!=='paid'){
+   if(recorded.has(invoice.id))nonPaidLedgerInvoiceIds.push(invoice.id);
+   continue;
+  }
+  if(!/^pay_[a-zA-Z0-9]+$/.test(invoice.payment_id||'')||seenPayments.has(invoice.payment_id))
+   throw evidenceError('Paid invoice has missing or duplicate payment evidence.');
+  seenPayments.add(invoice.payment_id);
+  const payment=await gateway.payment(invoice.payment_id);
+  if(payment?.id!==invoice.payment_id||!invoice.order_id||payment.order_id!==invoice.order_id||
+   !Number.isSafeInteger(payment.amount)||payment.amount<=0||payment.amount!==invoice.amount||
+   payment.currency!==invoice.currency||payment.currency!==subscription.currency||
+   !['captured','refunded'].includes(payment.status)||
+   !Number.isSafeInteger(payment.amount_refunded)||payment.amount_refunded<0||payment.amount_refunded>payment.amount)
+   throw evidenceError('Payment evidence did not match its invoice. No financial check was recorded.');
+  const row=recorded.get(invoice.id);
+  const ledgerDifferences=[];
+  if(row){
+   if(row.payment_id!==payment.id)ledgerDifferences.push('payment');
+   if(row.amount_paise!==payment.amount)ledgerDifferences.push('amount');
+   if(row.provider_subscription_id!==subscription.provider_subscription_id)ledgerDifferences.push('mandate');
+   if(!Number.isSafeInteger(invoice.billing_start)||!Number.isSafeInteger(invoice.billing_end)||
+    invoice.billing_end<=invoice.billing_start||
+    Date.parse(row.period_start)!==invoice.billing_start*1000||
+    Date.parse(row.period_end)!==invoice.billing_end*1000)ledgerDifferences.push('period');
+  }
+  const outsideRecurringLedger = !row && Number.isSafeInteger(subscription.amount_paise) &&
+   !isRecurringPaidInvoice(invoice,subscription.amount_paise);
+  invoices.push({invoiceId:invoice.id,paymentId:payment.id,amountPaise:payment.amount,
+   refundedPaise:payment.amount_refunded,currency:payment.currency,paymentStatus:payment.status,
+   ledgerStatus:outsideRecurringLedger?'outside_recurring_ledger':!row?'not_recorded':ledgerDifferences.length?'mismatch':'matches',ledgerDifferences});
+ }
+ return {scope:'current_mandate_only',complete:true,invoiceCount:history.items.length,
+  paidInvoices:invoices,missingProviderInvoiceIds:ledger.filter(row=>!seenInvoices.has(row.invoice_id)).map(row=>row.invoice_id),
+  nonPaidLedgerInvoiceIds,resolutionVerified:false};
+}
+async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
+ const [archive,replacements,ledger]=await Promise.all([
+  result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at').eq('subscription_id',subscription.id).limit(21)),
+  result(db.from('billing_mandate_replacements').select('old_provider_subscription_id,provider_subscription_id,provider_plan_id,scheduled_start_at,activated_at,closed_at').eq('subscription_id',subscription.id).limit(21)),
+  result(db.from('billing_subscription_payments').select('invoice_id,payment_id,amount_paise,provider_subscription_id,period_start,period_end').eq('subscription_id',subscription.id).limit(101))
+ ]);
+ if(!Array.isArray(archive)||!Array.isArray(replacements)||!Array.isArray(ledger)||archive.length>=21||replacements.length>=21||ledger.length>=101)
+  throw evidenceError('Recorded mandate history exceeds the review limit.');
+ const mandates=new Map();
+ function add(id,planId,startAt,kind){
+  if(!/^sub_[a-zA-Z0-9]+$/.test(id||'')||!Number.isFinite(Date.parse(startAt)))
+   throw evidenceError('A recorded mandate is missing identity or scheduling evidence.');
+  const previous=mandates.get(id);
+  if(previous&&(previous.planId!==planId||Date.parse(previous.startAt)!==Date.parse(startAt)))
+   throw evidenceError('Recorded mandate history contains conflicting identities.');
+  if(!previous)mandates.set(id,{id,planId,startAt,kind});
+ }
+ add(subscription.provider_subscription_id,subscription.provider_plan_id,subscription.provider_start_at||subscription.trial_ends_at,'current');
+ for(const item of archive)add(item.provider_subscription_id,subscription.provider_plan_id,item.trial_ends_at,'earlier_attempt');
+ for(const item of replacements){
+  // A timed-out create can have an unlinked provider mandate. Do not declare
+  // the recorded history complete until reconciliation recovers its identity.
+  if(!item.provider_subscription_id)throw evidenceError('A replacement mandate still needs identity recovery.');
+  add(item.provider_subscription_id,item.provider_plan_id,item.scheduled_start_at,'replacement');
+ }
+ for(const item of replacements){
+  if(!mandates.has(item.old_provider_subscription_id))
+   add(item.old_provider_subscription_id,subscription.provider_plan_id,subscription.trial_ends_at,'earlier_mandate');
+ }
+ if(mandates.size>20||ledger.some(row=>!mandates.has(row.provider_subscription_id)))
+  throw evidenceError('Local payments refer to an unverified or oversized mandate history.');
+ const budget={remaining:100},snapshots=[],paymentIds=new Set(),invoiceIds=new Set();
+ for(const mandate of mandates.values()){
+  const remote=await gateway.get(mandate.id);
+  if(remote?.id!==mandate.id||remote.plan_id!==mandate.planId||remote.quantity!==1||
+   remote.start_at*1000!==Date.parse(mandate.startAt)||!/^[a-z_]{1,30}$/.test(remote.status||''))
+   throw evidenceError('Provider mandate did not match the recorded history.');
+  const financial=await inspectCurrentMandate({subscription:{...subscription,provider_subscription_id:mandate.id},gateway,
+   ledger:ledger.filter(row=>row.provider_subscription_id===mandate.id),budget});
+  for(const invoice of financial.paidInvoices){
+   if(paymentIds.has(invoice.paymentId)||invoiceIds.has(invoice.invoiceId))throw evidenceError('Payment evidence was reused across mandates.');
+   paymentIds.add(invoice.paymentId);invoiceIds.add(invoice.invoiceId);
+  }
+  snapshots.push({subscriptionId:mandate.id,status:remote.status,kind:mandate.kind,...financial});
+ }
+ return {scope:'recorded_subscription_mandates',complete:true,mandates:snapshots,
+  invoiceCount:100-budget.remaining,resolutionVerified:false};
+}
+module.exports={inspectCurrentMandate,inspectSubscriptionMandates};

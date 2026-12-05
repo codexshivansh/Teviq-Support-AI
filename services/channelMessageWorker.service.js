@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const store = require('./channelMessageInbox.service');
 
-function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram, getHandoff = async () => ({ paused: false }), report = console.error }) {
+function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram, getHandoff = async () => ({ paused: false }), canSend = async () => true, report = console.error }) {
   let running = false;
   async function processEvent(event) {
     const adapter = event.channel === 'whatsapp' ? whatsapp : instagram;
@@ -43,6 +43,18 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'reply_window_requires_review' });
         return;
       }
+      // A saved reply may be recovered after the trial or channel entitlement
+      // expires. Verify access again immediately before the irreversible send.
+      let allowed;
+      try { allowed = await canSend(scope); }
+      catch {
+        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'plan_access_unverified' });
+        return;
+      }
+      if (allowed !== true) {
+        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'channel_not_in_plan' });
+        return;
+      }
       await inbox.transitionChannelMessage(event, 'sending');
       const sent = await adapter.send(event, connection, reply);
       const providerMessageId = sent?.messages?.[0]?.id || sent?.message_id || null;
@@ -78,7 +90,17 @@ function startChannelMessageWorker() {
   const wa = require('./whatsapp.service');
   const ig = require('./instagram.service');
   const { getConversationHandoff } = require('./conversationHandoff.service');
-  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff,
+  let canSend = async () => true;
+  if (process.env.BILLING_TEST_ENABLED === 'true' && process.env.NODE_ENV !== 'production') {
+    const { createClient } = require('@supabase/supabase-js');
+    const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    canSend = async ({ brandId, channel }) => {
+      const { data, error } = await db.rpc('billing_channel_allowed', { p_brand: brandId, p_channel: channel });
+      if (error) throw error;
+      return data === true;
+    };
+  }
+  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, canSend,
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({

@@ -1,4 +1,5 @@
 .env
+.env.staging
 node_modules/
 knowledge/uploads/
 uploads/

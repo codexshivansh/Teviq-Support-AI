@@ -2,7 +2,14 @@ const { getUserPublicMetadata, getMetadataBrandId } = require("../services/clerk
 
 async function requireBrandAccess(req, res, next) {
   if (req.auth?.sessionType === "demo") {
-    return next();
+    const requestedBrandId = req.params.brandId || req.body?.brandId;
+    if (requestedBrandId === req.auth.brandId && requestedBrandId === "urban-demo") {
+      return next();
+    }
+    return res.status(403).json({
+      error: "brand_access_denied",
+      message: "Demo access is limited to the sample workspace."
+    });
   }
 
   let publicMetadata;

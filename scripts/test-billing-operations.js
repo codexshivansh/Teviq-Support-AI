@@ -1,0 +1,132 @@
+const assert = require('node:assert/strict');
+const express = require('express');
+const { findBillingIssues } = require('../services/billingOperations.service');
+const { requireInternalCronSecret } = require('../middleware/internalCron.middleware');
+const service = require('../services/subscriptionBilling.service');
+const metadata = require('../services/clerkMetadata.service');
+metadata.getUserPublicMetadata = async userId => ({ role: userId === 'admin' ? 'teviq_admin' : 'client' });
+
+const now = Date.parse('2026-11-18T12:00:00Z');
+const rows = [
+  { id: '11111111-1111-4111-8111-111111111111', brand_id: 'review', currency: 'INR', provider_subscription_id: 'sub_fixture', provider_plan_id: 'plan_fixture', provider_status: 'active', trial_ends_at: '2026-11-17T00:00:00Z', review_required: true },
+  { id: 'b', brand_id: 'cancel', provider_status: 'authenticated', trial_ends_at: '2026-11-19T00:00:00Z', cancel_requested_at: '2026-11-18T11:54:00Z' },
+  { id: 'c', brand_id: 'unpaid', provider_status: 'authenticated', trial_ends_at: '2026-11-18T11:00:00Z' },
+  { id: 'd', brand_id: 'authorize', provider_status: 'created', trial_ends_at: '2026-11-21T13:00:00Z' },
+  { id: 'h', brand_id: 'late-authorize', provider_status: 'created', trial_ends_at: '2026-11-21T10:00:00Z' },
+  { id: 'e', brand_id: 'paid', provider_status: 'active', trial_ends_at: '2026-11-17T00:00:00Z', paid_until: '2026-12-17T00:00:00Z' },
+  { id: 'f', brand_id: 'cancelled', provider_status: 'cancelled', trial_ends_at: '2026-11-17T00:00:00Z', cancelled_at: '2026-11-16T00:00:00Z' },
+  { id: 'g', brand_id: 'renewal', provider_status: 'active', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-11-18T11:00:00Z' },
+  { id: 'i', brand_id: 'last-cycle', provider_status: 'completed', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-12-18T11:00:00Z' },
+  { id: 'j', brand_id: 'halted', provider_status: 'halted', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-12-18T11:00:00Z' },
+  { id: 'k', brand_id: 'pending-renewal', provider_status: 'pending', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-11-20T11:00:00Z' }
+];
+assert.deepEqual(findBillingIssues(rows, now).map(issue => issue.reason), [
+  'manual_payment_review', 'cancellation_unconfirmed',
+  'trial_ended_without_verified_paid_period', 'authorization_deadline_approaching',
+  'authorization_window_missed',
+  'paid_period_ended_without_verified_renewal', 'mandate_completed_before_paid_access_end',
+  'renewal_mandate_halted', 'renewal_payment_pending'
+]);
+
+const recordedActions = [];
+let providerHistory = {items:[],complete:true};
+let providerPayment;
+let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
+service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
+  select() { return this; }, order() { return this; },
+  or(filter) {
+    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true');
+    this.scanCandidates = true;
+    return this;
+  },
+  eq(_field, id) { this.id = id; return this; },
+  maybeSingle() { return Promise.resolve({ data: rows.find(row => row.id === this.id) || null, error: null }); },
+  insert(payload) { this.payload = payload; return this; },
+  single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
+  limit(count) {
+    if (this.scanCandidates) return Promise.resolve({
+      data: rows.filter(row => !row.cancelled_at || row.review_required).slice(0, count), error: null
+    });
+    return Promise.resolve({ data: table === 'billing_issue_actions' ? recordedActions : ['billing_subscription_payments','billing_subscription_attempt_archive','billing_mandate_replacements'].includes(table) ? [] : rows, error: null }); }
+}; } } });
+const originalNow = Date.now;
+Date.now = () => now;
+
+(async () => {
+  process.env.NODE_ENV = 'test';
+  process.env.BILLING_TEST_ENABLED = 'true';
+  process.env.AI_TRIAL_METERING_ENABLED = 'true';
+  process.env.INTERNAL_CRON_SECRET = 'synthetic-test-secret';
+  const app = express();
+  app.use(express.json());
+  app.use('/internal', requireInternalCronSecret, require('../routes/internal.routes'));
+  app.use('/api/admin/billing', (req, res, next) => {
+    req.auth = req.get('x-test-demo') === 'true'
+      ? { userId: 'admin', sessionType: 'demo' }
+      : { userId: req.get('x-test-user') || 'client', sessionType: 'clerk' };
+    next();
+  }, require('../routes/adminBilling.routes'));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${server.address().port}/internal/billing-issues`;
+  const adminUrl = `http://127.0.0.1:${server.address().port}/api/admin/billing/issues`;
+  try {
+    assert.equal((await fetch(url)).status, 401);
+    const response = await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } });
+    assert.equal(response.status, 200);
+    const data = await response.json();
+    assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required).length);
+    assert.equal(data.issues.length, 9);
+    assert.equal(data.issues.find(issue => issue.reason === 'mandate_completed_before_paid_access_end').severity, 'warning');
+    assert.equal(data.issues.find(issue => issue.reason === 'renewal_mandate_halted').severity, 'warning');
+    assert.equal(data.issues.find(issue => issue.reason === 'authorization_window_missed').severity, 'critical');
+    assert.equal(data.issues.find(issue => issue.reason === 'authorization_deadline_approaching').authorizationDeadlineAt, '2026-11-18T13:00:00.000Z');
+    assert.equal(data.issues.find(issue => issue.reason === 'paid_period_ended_without_verified_renewal').severity, 'critical');
+    assert.equal(data.issues.find(issue => issue.reason === 'trial_ended_without_verified_paid_period').severity, 'critical');
+    assert.equal(data.truncated, false);
+    assert.equal((await fetch(adminUrl)).status, 403);
+    assert.equal((await fetch(adminUrl, { headers: { 'x-test-user': 'admin', 'x-test-demo': 'true' } })).status, 403);
+    const adminResponse = await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } });
+    assert.equal(adminResponse.status, 200);
+    assert.deepEqual(await adminResponse.json(), data);
+    const actionUrl = `${adminUrl}/${rows[0].id}/actions`;
+    assert.equal((await fetch(actionUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'acknowledged' }) })).status, 403);
+    assert.equal((await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'resolved' }) })).status, 400);
+    const mismatchedAction = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'trial_ended_without_verified_paid_period', action: 'acknowledged' }) });
+    assert.equal(mismatchedAction.status, 409, JSON.stringify(await mismatchedAction.json()));
+    const logged = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'acknowledged' }) });
+    assert.equal(logged.status, 201);
+    assert.equal((await logged.json()).action.operator_user_id, 'admin');
+    providerRecord = { ...providerRecord, plan_id: 'wrong_plan' };
+    const badCheck = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'provider_checked' }) });
+    assert.equal(badCheck.status, 409);
+    assert.equal(recordedActions.length, 1);
+    providerRecord = { ...providerRecord, plan_id: 'plan_fixture' };
+    providerHistory = {items:[],complete:false};
+    const incompleteCheck = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'provider_checked' }) });
+    assert.equal(incompleteCheck.status,409);
+    assert.equal(recordedActions.length,1,'failed financial inspection must not create a successful audit entry');
+    providerHistory = {items:[{id:'inv_one',subscription_id:'sub_fixture',status:'paid',payment_id:'pay_one',order_id:'order_one',amount:99900,currency:'INR'}],complete:true};
+    providerPayment = {id:'pay_one',order_id:'order_one',amount:99900,currency:'INR',status:'refunded',amount_refunded:99900,email:'private@example.test'};
+    const checked = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'provider_checked' }) });
+    assert.equal(checked.status, 201);
+    const evidence=(await checked.json()).action.provider_evidence;
+    assert.equal(evidence.status,'active');
+    assert.equal(evidence.financial.mandates[0].paidInvoices[0].refundedPaise,99900);
+    assert.equal(evidence.financial.mandates[0].paidInvoices[0].ledgerStatus,'not_recorded');
+    assert.equal(evidence.financial.resolutionVerified,false);
+    assert.equal(JSON.stringify(evidence).includes('private@example.test'),false);
+    assert.equal(rows[0].review_required,true,'inspection must not clear the unresolved issue');
+    const history = await fetch(actionUrl, { headers: { 'x-test-user': 'admin' } });
+    assert.equal(history.status, 200);
+    assert.equal((await history.json()).actions.length, 2);
+    process.env.BILLING_TEST_ENABLED = 'false';
+    assert.equal((await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } })).status, 503);
+    assert.equal((await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } })).status, 503);
+    console.log('PASS billing issue classification, admin action audit and access gates');
+  } finally {
+    Date.now = originalNow;
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

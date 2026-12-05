@@ -14,6 +14,27 @@ const { createChannelMessageWorker } = require('../services/channelMessageWorker
   assert.equal(sends,0);
   assert.deepEqual(transitions.map(x=>x.status),['ready','needs_review']);
   assert.equal(transitions[1].details.errorCode,'reply_window_requires_review');
-  console.log('PASS reply window expiring during generation prevents provider send and preserves generated answer for review');
+  now=start;
+  const saved={...event,id:'saved',event_at:new Date(start).toISOString(),reply:'saved answer'};
+  transitions.length=0;
+  const denied=createChannelMessageWorker({
+   inbox:{transitionChannelMessage:async(e,status,details)=>transitions.push({status,details})},
+   processMessage:async()=>{throw new Error('saved reply must not regenerate');},
+   whatsapp:adapter,instagram:adapter,canSend:async()=>false,report:()=>{}
+  });
+  await denied.processEvent(saved);
+  assert.equal(sends,0,'an expired plan must block a recovered answer before provider send');
+  assert.deepEqual(transitions.map(x=>x.status),['needs_review']);
+  assert.equal(transitions[0].details.errorCode,'channel_not_in_plan');
+  transitions.length=0;
+  const unavailable=createChannelMessageWorker({
+   inbox:{transitionChannelMessage:async(e,status,details)=>transitions.push({status,details})},
+   processMessage:async()=>{throw new Error('saved reply must not regenerate');},
+   whatsapp:adapter,instagram:adapter,canSend:async()=>{throw new Error('database unavailable');},report:()=>{}
+  });
+  await unavailable.processEvent(saved);
+  assert.equal(sends,0,'an unavailable entitlement check must fail closed');
+  assert.equal(transitions[0].details.errorCode,'plan_access_unverified');
+  console.log('PASS reply window and expired/unverified plan access block provider sends, including recovered replies');
  } finally { Date.now=realNow; }
 })().catch(e=>{console.error(e);process.exitCode=1;});

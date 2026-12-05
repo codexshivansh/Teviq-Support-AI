@@ -7,20 +7,45 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  const sid=id=>{if(!/^sub_[a-zA-Z0-9]+$/.test(id||''))throw new Error('invalid_subscription');return id;};
  return {keyId,
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
-  create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-3600,notes:{teviq_subscription_id:s.id}}),
-  async recover(localId) {
+  create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),
+  createRenewal:r=>request('subscriptions',{plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(r.scheduled_start_at)/1000),expire_by:Math.floor(Date.parse(r.scheduled_start_at)/1000)-72*3600,notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}}),
+  async recoverRenewal(replacementId) {
    const matches=[];
    for(let skip=0;skip<1000;skip+=100){
     const page=await request(`subscriptions?count=100&skip=${skip}`);
     if(!Array.isArray(page.items))throw new Error('invalid_subscription_list');
-    matches.push(...page.items.filter(item=>item.notes?.teviq_subscription_id===localId));
+    matches.push(...page.items.filter(item=>item.notes?.teviq_replacement_id===replacementId));
+    if(page.items.length<100){if(matches.length>1)throw new Error('duplicate_replacements_require_review');return matches[0]||null;}
+   }
+   throw new Error('replacement_recovery_requires_review');
+  },
+  async recover(localId,attemptNo=1) {
+   const matches=[];
+   for(let skip=0;skip<1000;skip+=100){
+    const page=await request(`subscriptions?count=100&skip=${skip}`);
+    if(!Array.isArray(page.items))throw new Error('invalid_subscription_list');
+    matches.push(...page.items.filter(item=>item.notes?.teviq_subscription_id===localId &&
+      (item.notes?.teviq_attempt_no===String(attemptNo) || (attemptNo===1 && item.notes?.teviq_attempt_no==null))));
     if(page.items.length<100){if(matches.length>1)throw new Error('duplicate_subscriptions_require_review');return matches[0]||null;}
    }
    throw new Error('subscription_recovery_requires_review');
   },
   get:id=>request(`subscriptions/${sid(id)}`),
   cancel:id=>request(`subscriptions/${sid(id)}/cancel`,{cancel_at_cycle_end:false}),
-  invoices:id=>request(`invoices?subscription_id=${sid(id)}&count=100`),
+  async invoices(id) {
+   const subscriptionId=sid(id), items=[], seen=new Set();
+   // Bound provider work; never return a partial history as complete.
+   for(let skip=0;skip<1000;skip+=100){
+    const page=await request(`invoices?subscription_id=${subscriptionId}&count=100&skip=${skip}`);
+    if(!Array.isArray(page.items)||page.items.length>100)throw new Error('invoice_list_requires_review');
+    for(const item of page.items){
+     if(!item || !/^inv_[a-zA-Z0-9]+$/.test(item.id||'') || item.subscription_id!==subscriptionId || seen.has(item.id))throw new Error('invoice_list_requires_review');
+     seen.add(item.id);items.push(item);
+    }
+    if(page.items.length<100)return {items,complete:true};
+   }
+   throw new Error('invoice_list_requires_review');
+  },
   payment:id=>request(`payments/${encodeURIComponent(id)}`)
  };
 }

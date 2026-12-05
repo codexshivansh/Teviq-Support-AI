@@ -118,6 +118,21 @@ const gateway = {
     assert.equal(response.status, 200);
     assert.equal((await response.json()).success, true);
     assert.equal(activated, true);
+
+    process.env.BILLING_TEST_ENABLED = 'true';
+    process.env.NODE_ENV = 'test';
+    response = await post('/create-order', {
+      brandId: 'pilot-brand', planId: plan.id, amount: plan.amount_paise, currency: 'INR'
+    });
+    assert.equal(response.status, 410);
+    assert.equal((await response.json()).error, 'subscription_checkout_required');
+    response = await post('/verify-payment', {
+      brandId: 'pilot-brand', razorpay_order_id: storedOrder.provider_order_id,
+      razorpay_payment_id: paymentId, razorpay_signature: signature
+    });
+    assert.equal(response.status, 200);
+    delete process.env.BILLING_TEST_ENABLED;
+    delete process.env.NODE_ENV;
     console.log('PASS checkout routes reject tampering and activate only verified captured payments');
   } finally {
     server.closeAllConnections();

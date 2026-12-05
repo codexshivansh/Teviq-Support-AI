@@ -2,15 +2,80 @@ const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
 const service=require('../services/subscriptionBilling.service');
+const renewal=require('../services/renewalMandate.service');
+const {quotePlanChange}=require('../services/planChangeQuote.service');
+router.get('/:brandId/access',requireBrandAccess,async(req,res)=>{
+ if(req.auth?.sessionType==='demo')return res.json({mode:'demo',features:null});
+ if(!req.auth?.userId)return res.sendStatus(403);
+ if(!service.enabled())return res.json({mode:'manual',features:null});
+ try{
+  const {db}=service.dependencies();
+  const subscription=await service.result(db.from('billing_subscriptions').select('id').eq('brand_id',req.params.brandId).maybeSingle());
+  if(!subscription){
+   const claim=await service.result(db.from('client_workspace_owners').select('brand_id').eq('brand_id',req.params.brandId).maybeSingle());
+   return res.json({mode:claim?'setup':'manual',features:null});
+  }
+  const channels=['widget','whatsapp','instagram'];
+  const results=await Promise.all(channels.map(async channel=>{const {data,error}=await db.rpc('billing_channel_allowed',{p_brand:req.params.brandId,p_channel:channel});if(error)throw error;return [channel,data===true];}));
+  return res.json({mode:'subscription-test',features:Object.fromEntries(results)});
+ }catch{return res.status(503).json({message:'Could not verify plan access.'});}
+});
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireBrandAccess);
 router.get('/:brandId',async(req,res)=>{try{const {db}=service.dependencies();const s=await service.result(db.from('billing_subscriptions').select('*').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());res.json({subscription:s?service.publicState(s):null});}catch{res.status(503).json({message:'Could not load billing. Retry shortly.'});}});
+router.get('/:brandId/renewal',async(req,res)=>{try{
+ const {db}=service.dependencies();
+ const s=await service.result(db.from('billing_subscriptions').select('id').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
+ res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT});
+}catch{res.status(503).json({message:'Could not load renewal status.'});}});
+router.post('/:brandId/renewal',async(req,res)=>{try{
+ const deps=service.dependencies();
+ const intent=await renewal.start({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion},deps);
+ res.json({renewal:renewal.publicState(intent),keyId:deps.gateway.keyId});
+}catch(error){res.status(409).json({message:error.message==='renewal_authorization_expired'
+ ? 'The mandate authorization window has closed. Refresh renewal status; do not authorize the expired mandate.'
+ : 'Renewal setup needs verified paid access and a completed old mandate. Refresh status or contact support.'});}});
+router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
+ const intent=await renewal.refresh({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
+ res.json({renewal:renewal.publicState(intent)});
+}catch{res.status(503).json({message:'Renewal verification is pending; do not start another mandate.'});}});
+router.get('/:brandId/plan-change-quote',async(req,res)=>{
+ try{
+  const {db}=service.dependencies();
+  const s=await service.result(db.from('billing_subscriptions').select('*')
+   .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
+  if(!s)return res.sendStatus(404);
+  const quote=quotePlanChange(s,req.query.targetPlanId);
+  return res.json({quote,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
+ }catch{return res.status(409).json({message:'A plan-change estimate is unavailable for this subscription.'});}
+});
+router.get('/:brandId/payments',async(req,res)=>{
+ try{
+  const {db,gateway}=service.dependencies();
+  const s=await service.result(db.from('billing_subscriptions').select('id,currency,provider_subscription_id').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
+  if(!s)return res.json({payments:[]});
+  const rows=await service.result(db.from('billing_subscription_payments').select('payment_id,invoice_id,provider_subscription_id,amount_paise,period_start,period_end,created_at').eq('subscription_id',s.id).order('created_at',{ascending:false}).limit(50));
+  const mandateIds=[...new Set((rows||[]).map(row=>row.provider_subscription_id).filter(Boolean))];
+  const invoiceById=new Map();
+  for(let offset=0;offset<mandateIds.length;offset+=4){
+   await Promise.all(mandateIds.slice(offset,offset+4).map(async mandateId=>{
+    try{
+     const response=await gateway.invoices(mandateId);
+     if(response.complete===true && Array.isArray(response.items))for(const invoice of response.items)invoiceById.set(`${mandateId}:${invoice.id}`,invoice);
+    }catch{/* Keep verified payment history available when a provider lookup fails. */}
+   }));
+  }
+  return res.json({payments:(rows||[]).map(row=>({invoiceId:row.invoice_id,amount:row.amount_paise,currency:s.currency,periodStart:row.period_start,periodEnd:row.period_end,verifiedAt:row.created_at,invoiceUrl:service.verifiedInvoiceUrl(row,invoiceById.get(`${row.provider_subscription_id}:${row.invoice_id}`),row.provider_subscription_id,s.currency)}))});
+ }catch{return res.status(503).json({message:'Could not load verified payments. Retry shortly.'});}
+});
 router.post('/:brandId',async(req,res)=>{try{const deps=service.dependencies();const s=await service.start({brandId:req.params.brandId,userId:req.auth.userId,planId:req.body.planId,consentVersion:req.body.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'Subscription setup could not finish. Check billing status before trying again; contact support if it remains pending.'});}});
+router.post('/:brandId/restart',async(req,res)=>{try{const deps=service.dependencies();const s=await service.restart({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'The old mandate must be confirmed closed and free of recurring charges before a new authorization can begin. Refresh billing status or contact support.'});}});
 for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async(req,res)=>{
  try{const deps=service.dependencies();let s=await service.result(deps.db.from('billing_subscriptions').select('*').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());if(!s)return res.sendStatus(404);
  if(action==='cancel'&&!s.cancel_requested_at){s=await service.result(deps.db.from('billing_subscriptions').update({cancel_requested_at:new Date().toISOString()}).eq('id',s.id).select().single());}
+ if(action==='cancel')await renewal.cancelPending({brandId:req.params.brandId,userId:req.auth.userId},deps);
  s=await service.reconcile(s,deps);res.json({subscription:service.publicState(s)});
  }catch{res.status(503).json({message:action==='cancel'?'Cancellation request recorded if received. Confirmation is still pending; refresh status or contact support before the charge deadline.':'Verification pending. Retry status; do not start another payment.'});}
 });

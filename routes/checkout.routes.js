@@ -20,6 +20,11 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
   });
 
   router.post('/create-order', authenticate, requireBrandAccess, async (req, res) => {
+    // The subscription test journey must not silently fall back to a
+    // one-time order. Keep verification of existing orders available.
+    if (process.env.BILLING_TEST_ENABLED === 'true' && process.env.NODE_ENV !== 'production') {
+      return res.status(410).json({ error: 'subscription_checkout_required', message: 'Use subscription checkout for new purchases.' });
+    }
     const { brandId, planId, amount, currency = 'INR', receipt } = req.body || {};
     const plan = plans.find((item) => item.id === planId);
     if (!/^[a-z0-9-]+$/.test(String(brandId || '')) || brandId === 'teviq' || !plan) {

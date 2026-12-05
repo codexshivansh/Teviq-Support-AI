@@ -17,10 +17,49 @@ router.post('/reconcile-billing', asyncHandler(async (req, res) => {
   const deps = service.dependencies();
   const rows = await service.result(deps.db.from('billing_subscriptions').select('*').order('last_checked_at', { ascending: true, nullsFirst: true }).limit(25));
   const summary = { checked: 0, pending: 0 };
+  async function recordAttempt(table, id) {
+    try {
+      await service.result(deps.db.from(table)
+        .update({ last_checked_at: new Date().toISOString() }).eq('id', id));
+      return true;
+    } catch {
+      return false;
+    }
+  }
   for (const row of rows) {
-    try { await service.reconcile(row, deps); summary.checked++; }
-    catch { summary.pending++; await service.result(deps.db.from('billing_subscriptions').update({ last_checked_at: new Date().toISOString() }).eq('id', row.id)); }
+    try {
+      await service.reconcile(row, deps);
+      summary.checked++;
+    } catch {
+      summary.pending++;
+      await recordAttempt('billing_subscriptions', row.id);
+    }
+  }
+  const renewal = require('../services/renewalMandate.service');
+  const replacements = await service.result(deps.db.from('billing_mandate_replacements')
+    .select('id,subscription_id').is('activated_at',null).is('closed_at',null)
+    .order('last_checked_at',{ascending:true,nullsFirst:true}).limit(25));
+  for (const replacement of replacements) {
+    let refreshed = false;
+    try {
+      const owner = await service.result(deps.db.from('billing_subscriptions')
+        .select('brand_id,owner_user_id').eq('id', replacement.subscription_id).single());
+      await renewal.refresh({ brandId: owner.brand_id, userId: owner.owner_user_id }, deps);
+      refreshed = true;
+    } catch {
+      // Continue processing other mandates and surface this attempt as pending.
+    }
+    const recorded = await recordAttempt('billing_mandate_replacements', replacement.id);
+    if (refreshed && recorded) summary.checked++;
+    else summary.pending++;
   }
   res.json(summary);
+}));
+
+router.get('/billing-issues', asyncHandler(async (req, res) => {
+  const service = require('../services/subscriptionBilling.service');
+  if (!service.enabled()) return res.status(503).json({ message: 'Subscription billing is not enabled.' });
+  const { listBillingIssues } = require('../services/billingOperations.service');
+  res.json(await listBillingIssues(service));
 }));
 module.exports = router;

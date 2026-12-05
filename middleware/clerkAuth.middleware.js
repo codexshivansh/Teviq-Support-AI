@@ -1,9 +1,5 @@
 const { verifyToken } = require("@clerk/backend");
-const { getNodeEnv } = require("../config/env");
-
-function isDemoAuthAllowed() {
-  return getNodeEnv() !== "production" && process.env.ENABLE_DEMO_LOGIN !== "false";
-}
+const { isDemoAuthAllowed, isProduction } = require("../config/env");
 
 async function requireClerkAuth(req, res, next) {
   if (isDemoAuthAllowed() && req.get("x-teviq-demo-auth") === "true") {
@@ -25,7 +21,9 @@ async function requireClerkAuth(req, res, next) {
     });
   }
 
-  if (!process.env.CLERK_SECRET_KEY) {
+  const clerkSecretKey = process.env.CLERK_SECRET_KEY;
+  const billingTest = !isProduction() && process.env.BILLING_TEST_ENABLED === "true";
+  if (!clerkSecretKey || (billingTest && !clerkSecretKey.startsWith("sk_test_"))) {
     return res.status(503).json({
       error: "auth_not_configured",
       message: "Dashboard authentication is not configured."
@@ -34,7 +32,7 @@ async function requireClerkAuth(req, res, next) {
 
   try {
     const payload = await verifyToken(token, {
-      secretKey: process.env.CLERK_SECRET_KEY
+      secretKey: clerkSecretKey
     });
 
     req.auth = {
@@ -45,18 +43,8 @@ async function requireClerkAuth(req, res, next) {
     };
     return next();
   } catch (error) {
-    const clerkSecretKey = process.env.CLERK_SECRET_KEY || "";
-
     console.error("[auth] Clerk token verification failed", {
-      errorName: error?.name,
-      errorMessage: error?.message,
-      tokenPrefix: token ? token.slice(0, 20) : "",
-      hasClerkSecretKey: Boolean(clerkSecretKey),
-      clerkSecretKeyType: clerkSecretKey.startsWith("sk_live_")
-        ? "sk_live"
-        : clerkSecretKey.startsWith("sk_test_")
-          ? "sk_test"
-          : "unknown"
+      errorName: error?.name
     });
 
     return res.status(401).json({

@@ -1,0 +1,44 @@
+const express = require('express');
+const { asyncHandler } = require('../middleware/asyncHandler');
+const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
+const service = require('../services/subscriptionBilling.service');
+const { listBillingIssues, recordBillingIssueAction, listBillingIssueActions } = require('../services/billingOperations.service');
+
+const router = express.Router();
+
+router.use(asyncHandler(async (req, res, next) => {
+  if (!req.auth?.userId || req.auth.sessionType === 'demo') {
+    return res.status(403).json({ error: 'admin_required' });
+  }
+  const metadata = await getUserPublicMetadata(req.auth.userId);
+  if (metadata.role !== 'teviq_admin') {
+    return res.status(403).json({ error: 'admin_required' });
+  }
+  if (!service.enabled()) {
+    return res.status(503).json({ error: 'subscription_billing_unavailable' });
+  }
+  next();
+}));
+
+router.get('/issues', asyncHandler(async (req, res) => res.json(await listBillingIssues(service))));
+
+router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
+  return res.json({ actions: await listBillingIssueActions(service, req.params.subscriptionId) });
+}));
+
+router.post('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
+  try {
+    const action = await recordBillingIssueAction(service, {
+      subscriptionId: req.params.subscriptionId,
+      reason: req.body?.reason,
+      action: req.body?.action,
+      operatorUserId: req.auth.userId
+    });
+    return res.status(201).json({ action });
+  } catch (error) {
+    if (error.statusCode) return res.status(error.statusCode).json({ message: error.message });
+    throw error;
+  }
+}));
+
+module.exports = router;

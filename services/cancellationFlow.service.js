@@ -26,6 +26,12 @@ function buildCancellationConfirmationPrompt(reason) {
   return `Samajh gaya — cancellation ki wajah: "${reason}". Kya main yeh order cancel kar doon? Reply "haan" ya "nahi".`;
 }
 
+function buildCancellationSubmissionReply(status) {
+  return status === "shopify_submitted"
+    ? "Aapka order cancellation ke liye Shopify ko bhej diya gaya hai. Final confirmation pending hai; hamari team status confirm karegi."
+    : "Aapka cancellation request note kar liya gaya hai, hamari team jald aapse contact karegi.";
+}
+
 // Pure decision function, same shape as returnFlow.service.js's
 // handleReturnFlowMessage — no I/O, supportBrain.js does the actual state
 // writes / Shopify call / return_requests row based on the returned action.
@@ -79,6 +85,7 @@ function handleCancellationFlowMessage({ context, message }) {
 module.exports = {
   buildCancellationReasonPrompt,
   buildCancellationConfirmationPrompt,
+  buildCancellationSubmissionReply,
   mapReasonToShopifyEnum,
   handleCancellationFlowMessage
 };

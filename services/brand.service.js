@@ -212,6 +212,63 @@ async function createBrand(payload) {
   return normalizeBrand(Array.isArray(data) ? data[0] : data);
 }
 
+async function createClientWorkspace(payload, ownerUserId) {
+  const { ok, errors } = validateBrandRow(payload);
+  if (!ok || !ownerUserId) {
+    const error = new Error(`Invalid workspace setup${errors?.length ? `: ${errors.join('; ')}` : ''}`);
+    error.statusCode = 400;
+    throw error;
+  }
+  const config = getSupabaseConfig();
+  if (!config) {
+    const error = new Error('Workspace storage is not configured.');
+    error.statusCode = 503;
+    throw error;
+  }
+  const response = await fetch(`${config.url}/rest/v1/rpc/create_client_workspace`, {
+    method: 'POST',
+    headers: getHeaders(),
+    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({
+      p_owner_user_id: ownerUserId,
+      p_brand_id: payload.id,
+      p_brand_name: payload.brand_name,
+      p_brand_category: payload.brand_category,
+      p_support_language: payload.support_language,
+      p_escalation_whatsapp: payload.escalation_whatsapp || null
+    })
+  });
+  if (!response.ok) {
+    const error = new Error(response.status === 404
+      ? 'Workspace setup is temporarily unavailable.'
+      : response.status === 409 ? 'This account or brand already has a workspace.' : 'Could not create workspace. Please retry.');
+    error.statusCode = response.status === 404 ? 503 : response.status;
+    throw error;
+  }
+  return normalizeBrand(payload);
+}
+
+async function getClientWorkspaceForOwner(ownerUserId) {
+  if (!ownerUserId) return null;
+  const config = getSupabaseConfig();
+  if (!config) {
+    const error = new Error('Workspace storage is not configured.');
+    error.statusCode = 503;
+    throw error;
+  }
+  const response = await fetch(`${config.url}/rest/v1/client_workspace_owners?owner_user_id=eq.${encodeURIComponent(ownerUserId)}&select=brand_id&limit=1`, {
+    headers: getHeaders(),
+    signal: AbortSignal.timeout(8000)
+  });
+  if (!response.ok) {
+    const error = new Error('Could not verify existing workspace. Please retry.');
+    error.statusCode = 503;
+    throw error;
+  }
+  const claims = await response.json();
+  return Array.isArray(claims) && claims[0]?.brand_id ? claims[0].brand_id : null;
+}
+
 async function updateBrand(brandId, updates) {
   if (!isSafeBrandId(brandId)) {
     const error = new Error(`Invalid brand ID format: ${brandId}`);
@@ -301,6 +358,8 @@ module.exports = {
   REQUIRED_FIELDS,
   brandExists,
   createBrand,
+  createClientWorkspace,
+  getClientWorkspaceForOwner,
   deleteBrand,
   getBrandById,
   getPublicBrandConfig,

@@ -27,6 +27,11 @@ function isAllowedOrigin(origin) {
 }
 
 function corsOrigin(origin, callback) {
+  if (!isProduction() && process.env.BILLING_TEST_ENABLED === "true") {
+    if (!origin || getAllowedOrigins().includes(origin)) return callback(null, true);
+    return callback(new Error("Origin is not allowed by CORS"));
+  }
+
   if (!isProduction()) {
     return callback(null, true);
   }

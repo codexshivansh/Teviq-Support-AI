@@ -8,7 +8,7 @@ const {
   buildConfidenceEscalationReply
 } = require("../services/escalation.service");
 const { handleReturnFlowMessage, buildReturnReasonPrompt } = require("../services/returnFlow.service");
-const { handleCancellationFlowMessage, buildCancellationReasonPrompt } = require("../services/cancellationFlow.service");
+const { handleCancellationFlowMessage, buildCancellationReasonPrompt, buildCancellationSubmissionReply } = require("../services/cancellationFlow.service");
 const { createReturnRequestRecord, findActiveRequest } = require("../services/returnRequestRecord.service");
 const { createLeadRecord } = require("../services/leadRecord.service");
 const { buildLeadCaptureFailureReply } = require("../services/lead.service");
@@ -419,10 +419,7 @@ async function handleCheckingCancellationState({ brand, brandId, customerId, cha
         console.error(`[BRAIN] Failed to reset conversation state for ${brandId}:${customerId}: ${error.message}`);
       }
 
-      finalReply =
-        status === "shopify_submitted"
-          ? "Aapka order cancel kar diya gaya hai. Refund/confirmation details jald milengi."
-          : "Aapka cancellation request note kar liya gaya hai, hamari team jald aapse contact karegi.";
+      finalReply = buildCancellationSubmissionReply(status);
     }
   }
 

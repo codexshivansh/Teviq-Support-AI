@@ -2,6 +2,7 @@ const assert = require("assert");
 
 const { extractOrderId } = require("../services/orderReference.service");
 const { extractPhone, redactContactInfo } = require("../services/privacy.service");
+const { buildCancellationSubmissionReply } = require("../services/cancellationFlow.service");
 
 function replaceModule(relativePath, exports) {
   const resolved = require.resolve(relativePath);
@@ -11,6 +12,9 @@ function replaceModule(relativePath, exports) {
 }
 
 async function testExtractionAndRedaction() {
+  assert.match(buildCancellationSubmissionReply("shopify_submitted"), /Final confirmation pending/i);
+  assert.doesNotMatch(buildCancellationSubmissionReply("shopify_submitted"), /cancel kar diya/i);
+  assert.match(buildCancellationSubmissionReply("shopify_failed"), /request note kar liya/i);
   assert.equal(extractOrderId("9876543210"), null, "A phone number must not be treated as an order ID");
   assert.equal(extractOrderId("order #1234567890"), "#1234567890");
   assert.equal(extractPhone("Call me on +91 98765 43210"), "+91 98765 43210");

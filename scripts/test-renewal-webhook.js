@@ -1,0 +1,118 @@
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const express = require('express');
+const billing = require('../services/subscriptionBilling.service');
+const renewal = require('../services/renewalMandate.service');
+
+let refreshed = 0;
+let reviewRequired = false;
+let oldInvoiceRecorded = true;
+let currentMandate = 'sub_replacement';
+let completeHistory = true;
+let archivedInvoiceAmount = 500;
+const archivedEnd = '2026-11-20T00:00:00Z';
+const db = {
+  from(table) {
+    const filters = [];
+    let updating = null;
+    let closedOnly = false;
+    return {
+      select() { return this; },
+      eq(key, value) { filters.push([key, value]); return this; },
+      is() { return this; },
+      not(field) { if(field==='closed_at')closedOnly=true; return this; },
+      order() { return this; },
+      limit() { return this; },
+      update(patch) { updating = patch; return this; },
+      maybeSingle() { return this; },
+      single() { return this; },
+      then(resolve) {
+        const has = (key, value) => filters.some(([field, expected]) => field === key && expected === value);
+        let data = null;
+        if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_replacement')) data = { subscription_id: 'local' };
+        if (table === 'billing_mandate_replacements' && has('old_provider_subscription_id', 'sub_old')) data = { subscription_id: 'local', provider_subscription_id: 'sub_replacement' };
+        if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_closed') && closedOnly) {
+          data = {subscription_id:'local',provider_plan_id:'plan_fixture',scheduled_start_at:archivedEnd};
+        }
+        if (table === 'billing_subscription_attempt_archive' && has('provider_subscription_id', 'sub_archived')) {
+          data = {subscription_id:'local',trial_ends_at:archivedEnd};
+        }
+        if (table === 'billing_subscriptions' && has('id', 'local')) {
+          if (updating) reviewRequired = updating.review_required === true;
+          data = { id: 'local', brand_id: 'client', owner_user_id: 'owner', provider_subscription_id: currentMandate, provider_plan_id: 'plan_fixture', amount_paise:99900 };
+        }
+        if (table === 'billing_subscription_payments') data = oldInvoiceRecorded ? [{ invoice_id: 'inv_old' }] : [];
+        return Promise.resolve({ data, error: null }).then(resolve);
+      },
+    };
+  },
+};
+const gateway = {
+  get: async id => ['sub_archived','sub_closed'].includes(id)
+    ? {id,status:'cancelled',plan_id:'plan_fixture',start_at:Date.parse(archivedEnd)/1000}
+    : {id,status:'completed'},
+  invoices: async id => ({
+    items: ['sub_archived','sub_closed'].includes(id) ? [{id:'inv_archived',status:'paid',amount:archivedInvoiceAmount}] : [{id:'inv_old',status:'paid',amount:99900},{id:'inv_oldauth',status:'paid',amount:500}],
+    complete: completeHistory
+  }),
+};
+billing.dependencies = () => ({ db, gateway });
+renewal.refresh = async ({ brandId, userId }) => {
+  assert.equal(brandId, 'client');
+  assert.equal(userId, 'owner');
+  refreshed++;
+};
+
+(async () => {
+  process.env.NODE_ENV = 'test';
+  process.env.BILLING_TEST_ENABLED = 'true';
+  process.env.RAZORPAY_WEBHOOK_SECRET = 'synthetic-renewal-webhook-secret';
+  const app = express();
+  app.use(express.json({ verify: (req, _res, body) => { req.rawBody = body; } }));
+  app.use('/billing-webhook', require('../routes/billingWebhook.routes'));
+  const server = app.listen(0, '127.0.0.1');
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = 'http://127.0.0.1:' + server.address().port + '/billing-webhook';
+  const post = (id, signed) => {
+    const body = JSON.stringify({ event: 'subscription.authenticated', payload: { subscription: { entity: { id } } } });
+    const headers = { 'Content-Type': 'application/json' };
+    if (signed) headers['x-razorpay-signature'] = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+    return fetch(url, { method: 'POST', headers, body });
+  };
+  try {
+    assert.equal((await post('sub_replacement', false)).status, 401);
+    assert.equal(refreshed, 0);
+    assert.equal((await post('sub_replacement', true)).status, 200);
+    assert.equal(refreshed, 1);
+    assert.equal((await post('sub_old', true)).status, 200);
+    assert.equal(reviewRequired, false);
+    currentMandate = 'sub_secondrenewal';
+    assert.equal((await post('sub_old', true)).status, 200);
+    completeHistory = false;
+    assert.equal((await post('sub_old', true)).status, 503);
+    assert.equal(reviewRequired, false);
+    completeHistory = true;
+    oldInvoiceRecorded = false;
+    assert.equal((await post('sub_old', true)).status, 503);
+    assert.equal(reviewRequired, true, 'a late old-mandate charge must enter operator review');
+    reviewRequired = false;
+    currentMandate = null;
+    assert.equal((await post('sub_archived', true)).status, 200);
+    assert.equal(reviewRequired, false);
+    archivedInvoiceAmount = 99900;
+    assert.equal((await post('sub_archived', true)).status, 503);
+    assert.equal(reviewRequired, true, 'a recurring charge on an archived retry must enter review');
+    reviewRequired = false;
+    archivedInvoiceAmount = 500;
+    assert.equal((await post('sub_closed', true)).status, 200);
+    assert.equal(reviewRequired, false);
+    archivedInvoiceAmount = 99900;
+    assert.equal((await post('sub_closed', true)).status, 503);
+    assert.equal(reviewRequired, true, 'a recurring charge on a closed replacement must enter review');
+    assert.equal(refreshed, 1, 'closed mandates must not run renewal activation');
+    console.log('PASS signed replacement and historical mandate webhook checks');
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

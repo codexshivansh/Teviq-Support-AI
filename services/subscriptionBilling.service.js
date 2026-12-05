@@ -2,44 +2,112 @@ const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createSubscriptionGateway}=require('./subscriptionGateway.service');
 const {plans}=require('./billingCatalog.service');
-const CONSENT='trial-autopay-2026-11-13';
+const CONSENT='trial-autopay-2026-11-21-full-72h';
+const FULL_TRIAL_MS=72*60*60*1000;
+const AUTHORIZATION_WINDOW_MS=6*60*60*1000;
+function newTrialWindow(now=Date.now()){
+ const start=Math.floor(now/1000)*1000;
+ return {trial_started_at:new Date(start).toISOString(),trial_ends_at:new Date(start+FULL_TRIAL_MS+AUTHORIZATION_WINDOW_MS).toISOString()};
+}
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true' && process.env.NODE_ENV!=='production' && process.env.AI_TRIAL_METERING_ENABLED==='true';}
 function dependencies(){if(!enabled())throw new Error('billing_unavailable');return {db:createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY),gateway:createSubscriptionGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET})};}
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
-function publicState(s){return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,amount:s.amount_paise,currency:s.currency,trialStartedAt:s.trial_started_at,trialEndsAt:s.trial_ends_at,status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,paidUntil:s.paid_until,features:s.features,reviewRequired:s.review_required};}
+async function flagPaymentReview(db,id){await result(db.from('billing_subscriptions').update({review_required:true}).eq('id',id));}
+function publicState(s){return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,amount:s.amount_paise,currency:s.currency,accessStartedAt:s.access_started_at||null,trialEndsAt:s.trial_ends_at,authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,reviewRequired:s.review_required};}
 function verifyInvoice(s,invoice,payment){
- if(invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded>0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.trial_ends_at))throw new Error('invoice_requires_review');
+ if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.trial_ends_at))throw new Error('invoice_requires_review');
  return {p_id:s.id,p_payment:payment.id,p_invoice:invoice.id,p_amount:payment.amount,p_currency:payment.currency,p_start:new Date(invoice.billing_start*1000).toISOString(),p_end:new Date(invoice.billing_end*1000).toISOString()};
+}
+function paidInvoiceNeedsReview(s, invoice, payment) {
+ return payment?.amount_refunded!==0 ||
+  (Boolean(s.cancel_requested_at) && Date.parse(s.cancel_requested_at)<Date.parse(s.trial_ends_at) && invoice.status==='paid');
+}
+function paidPlanInvoiceMissingPeriod(s, invoice) {
+ return isRecurringPaidInvoice(invoice,s.amount_paise) &&
+  (!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end));
+}
+function verifiedInvoiceUrl(row, invoice, providerSubscriptionId, currency) {
+ if(!invoice || row.provider_subscription_id!==providerSubscriptionId || invoice.id!==row.invoice_id || invoice.subscription_id!==providerSubscriptionId || invoice.payment_id!==row.payment_id || invoice.status!=='paid' || invoice.amount!==row.amount_paise || invoice.amount_paid!==row.amount_paise || invoice.currency!==currency)return null;
+ if (!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) ||
+     invoice.billing_end <= invoice.billing_start ||
+     invoice.billing_start * 1000 !== Date.parse(row.period_start) ||
+     invoice.billing_end * 1000 !== Date.parse(row.period_end)) return null;
+ try {
+  const url=new URL(invoice.short_url);
+  return url.protocol==='https:' && url.hostname==='rzp.io' && /^\/i\/[a-zA-Z0-9]+$/.test(url.pathname) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
+ }catch{return null;}
 }
 async function reconcile(s,{db,gateway}){
  if(!s.provider_subscription_id){
-  const recovered=await gateway.recover(s.id);
+  const recovered=await gateway.recover(s.id,s.attempt_no||1);
   if(!recovered)throw new Error('subscription_creation_requires_review');
-  if(recovered.plan_id!==s.provider_plan_id || recovered.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
+  if(recovered.plan_id!==s.provider_plan_id || recovered.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
   s=await result(db.from('billing_subscriptions').update({provider_subscription_id:recovered.id}).eq('id',s.id).select().single());
  }
- if(!s.paid_until)await result(db.rpc('start_subscription_trial',{p_id:s.id}));
  let remote=await gateway.get(s.provider_subscription_id);
- if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.quantity!==1 || remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
+ if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.quantity!==1 || remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
  // Fetch a fresh cancellation intent: webhook work must not overwrite a concurrent request.
- const fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ let fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ // A late mandate must never shorten the promised usable trial. Request
+ // cancellation before any trial grant, even when the provider reports auth.
+ const late=!fresh.access_started_at && !fresh.paid_until && !fresh.cancel_requested_at &&
+  Date.now()>Date.parse(fresh.trial_ends_at)-FULL_TRIAL_MS;
+ if(late && ['created','authenticated','pending'].includes(remote.status)){
+  const updated=await result(db.from('billing_subscriptions').update({cancel_requested_at:new Date().toISOString(),retry_required:true})
+   .eq('id',s.id).is('cancel_requested_at',null).select().maybeSingle());
+  fresh=updated||await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ }
  if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))remote=await gateway.cancel(s.provider_subscription_id);
  if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))throw new Error('cancellation_pending');
  const patch={provider_status:remote.status,last_checked_at:new Date().toISOString()};
- if(['cancelled','completed','expired'].includes(remote.status))patch.cancelled_at=fresh.cancelled_at||new Date().toISOString();
+ if(!fresh.access_started_at && !fresh.paid_until && ['expired','completed'].includes(remote.status))patch.retry_required=true;
+ // Provider completion/expiry alone is not a customer cancellation. When a
+ // cancellation was requested, a terminal provider state confirms no future
+ // charge on that subscription; otherwise keep renewal monitoring visible.
+ if(remote.status==='cancelled' || (fresh.cancel_requested_at && ['completed','expired'].includes(remote.status)))
+  patch.cancelled_at=fresh.cancelled_at||new Date().toISOString();
  await result(db.from('billing_subscriptions').update(patch).eq('id',s.id));
- const invoices=await gateway.invoices(s.provider_subscription_id);
- if(!Array.isArray(invoices.items) || invoices.items.length>=100)throw new Error('invoice_list_requires_review');
- for(const invoice of invoices.items){
+ // Creating a subscription is only an intent. Do not grant AI usage until the
+ // provider confirms the customer's autopay authorization.
+ if(remote.status==='authenticated' && !fresh.cancel_requested_at && !fresh.cancelled_at && !fresh.paid_until && !fresh.retry_required && Date.now()+FULL_TRIAL_MS<=Date.parse(fresh.trial_ends_at)){
+  await result(db.rpc('start_subscription_trial',{p_id:s.id}));
+  fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ }
+ const invoices=await gateway.invoices(s.provider_subscription_id).catch(async error=>{
+  if(error.message==='invoice_list_requires_review')await flagPaymentReview(db,s.id);
+  throw error;
+ });
+ if(!Array.isArray(invoices.items) || invoices.complete!==true){
+  await flagPaymentReview(db,s.id);
+  throw new Error('invoice_list_requires_review');
+ }
+ const orderedInvoices=[...invoices.items].sort((a,b)=>
+  (Number.isSafeInteger(a.billing_start)?a.billing_start:Number.MAX_SAFE_INTEGER)-
+  (Number.isSafeInteger(b.billing_start)?b.billing_start:Number.MAX_SAFE_INTEGER));
+ for(const invoice of orderedInvoices){
   if(invoice.status!=='paid')continue;
+  if(!fresh.access_started_at && !fresh.paid_until && invoice.amount===s.amount_paise){
+   await flagPaymentReview(db,s.id);
+   throw new Error('trial_access_missing_requires_review');
+  }
   // Mandate authorization is not a recurring paid period.
-  if(!invoice.billing_start || !invoice.billing_end)continue;
+  if(!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end)){
+   if(paidPlanInvoiceMissingPeriod(s,invoice)){
+    await flagPaymentReview(db,s.id);
+    throw new Error('invoice_requires_review');
+   }
+   continue;
+  }
   const payment=await gateway.payment(invoice.payment_id);
-  if(payment.amount_refunded>0 || (fresh.cancel_requested_at && Date.parse(fresh.cancel_requested_at)<Date.parse(s.trial_ends_at) && invoice.paid_at*1000>=Date.parse(fresh.cancel_requested_at))) {
-    await result(db.from('billing_subscriptions').update({review_required:true}).eq('id',s.id));
+  if(paidInvoiceNeedsReview(fresh,invoice,payment)) {
+    await flagPaymentReview(db,s.id);
     throw new Error('payment_requires_review');
   }
-  await result(db.rpc('apply_subscription_payment',verifyInvoice(s,invoice,payment)));
+  let verified;
+  try{verified=verifyInvoice(s,invoice,payment);}
+  catch(error){await flagPaymentReview(db,s.id);throw error;}
+  try{await result(db.rpc('apply_subscription_payment',verified));}
+  catch(error){await flagPaymentReview(db,s.id);throw error;}
  }
  return result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
 }
@@ -56,12 +124,38 @@ async function start({brandId,userId,planId,consentVersion},deps=dependencies())
  const remotePlan=await gateway.plan(providerPlan);
  if(remotePlan.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||remotePlan.item?.currency!==plan.currency)throw new Error('plan_mismatch');
  const {id:version,name,duration_days,...snapshot}=plan;
- let s=await result(db.from('billing_subscriptions').insert({...snapshot,id:randomUUID(),brand_id:brandId,owner_user_id:userId,plan_version:version,provider_plan_id:providerPlan,consent_version:CONSENT}).select().single());
+ let s=await result(db.from('billing_subscriptions').insert({...snapshot,id:randomUUID(),brand_id:brandId,owner_user_id:userId,plan_version:version,provider_plan_id:providerPlan,consent_version:CONSENT,...newTrialWindow()}).select().single());
  // Persist intent before remote call. Never automatically recreate after a timeout.
  const remote=await gateway.create(s);
  if(!/^sub_[a-zA-Z0-9]+$/.test(remote.id||'')||remote.plan_id!==providerPlan||remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_creation_requires_review');
  s=await result(db.from('billing_subscriptions').update({provider_subscription_id:remote.id,provider_status:remote.status}).eq('id',s.id).select().single());
- await result(db.rpc('start_subscription_trial',{p_id:s.id}));
  return s;
 }
-module.exports={CONSENT,enabled,dependencies,result,publicState,verifyInvoice,reconcile,start};
+function isRecurringPaidInvoice(invoice, planAmount) {
+ return invoice.status==='paid' &&
+  (invoice.amount===planAmount || Number.isSafeInteger(invoice.billing_start) || Number.isSafeInteger(invoice.billing_end));
+}
+async function restart({brandId,userId,consentVersion},deps=dependencies()){
+ if(consentVersion!==CONSENT)throw new Error('consent_required');
+ const {db,gateway}=deps;
+ const s=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ if(!s.retry_required || s.review_required || s.access_started_at || s.paid_until || !s.provider_subscription_id)throw new Error('retry_requires_review');
+ const remote=await gateway.get(s.provider_subscription_id);
+ if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
+ if(!['cancelled','expired'].includes(remote.status))throw new Error('old_mandate_not_closed');
+ const invoices=await gateway.invoices(s.provider_subscription_id);
+ if(!Array.isArray(invoices.items)||invoices.complete!==true)throw new Error('invoice_list_requires_review');
+ if(invoices.items.some(invoice=>isRecurringPaidInvoice(invoice,s.amount_paise))){
+  await flagPaymentReview(db,s.id);throw new Error('payment_requires_review');
+ }
+ await result(db.from('billing_subscriptions').update({provider_status:remote.status}).eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
+ await result(db.rpc('restart_subscription_setup',{p_id:s.id,p_provider:s.provider_subscription_id,p_consent:CONSENT}));
+ let next=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ // An ambiguous create timeout is recovered by reconciliation, never by
+ // sending another create request for the same attempt.
+ const created=await gateway.create(next);
+ if(!/^sub_[a-zA-Z0-9]+$/.test(created.id||'')||created.plan_id!==next.provider_plan_id||created.start_at*1000!==Date.parse(next.trial_ends_at))throw new Error('subscription_creation_requires_review');
+ next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
+ return next;
+}
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,isRecurringPaidInvoice,reconcile,start,restart};

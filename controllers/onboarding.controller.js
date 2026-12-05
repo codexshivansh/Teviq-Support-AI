@@ -1,9 +1,10 @@
-const { brandExists, createBrand, deleteBrand, getBrandById, updateBrand } = require("../services/brand.service");
+const { brandExists, createClientWorkspace, getClientWorkspaceForOwner, getBrandById, updateBrand } = require("../services/brand.service");
 const { getClerkClient, getMetadataBrandId, getUserPublicMetadata } = require("../services/clerkMetadata.service");
 const { encryptValue } = require("../services/shopifyCredentials.service");
 const shopifyIntegrationService = require("../integrations/shopify/shopifyIntegration.service");
 const shopifyConnectionStore = require("../integrations/shopify/shopifyConnection.store");
 const { normalizeShopDomain } = require("../integrations/shopify/shopifyOAuth.service");
+const { randomUUID } = require("node:crypto");
 
 const SHOPIFY_ADMIN_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2026-07";
 
@@ -32,6 +33,11 @@ function slugifyBrandName(brandName) {
     .replace(/-+/g, "-")
     .replace(/^-|-$/g, "")
     .slice(0, 60);
+}
+
+function newWorkspaceId(brandName) {
+  const slug = slugifyBrandName(brandName).slice(0, 47).replace(/-+$/g, "");
+  return slug ? `${slug}-${randomUUID().replace(/-/g, "").slice(0, 12)}` : "";
 }
 
 function ensureClerkSession(req, res) {
@@ -171,9 +177,38 @@ async function getStoredShopifyConnection(brandId) {
   };
 }
 
+async function recoverClaimedWorkspace(req, res, claimedBrandId) {
+  const claimedBrand = await getBrandById(claimedBrandId);
+  if (!claimedBrand || claimedBrand.isActive === false) {
+    return res.status(503).json({
+      error: "workspace_recovery_pending",
+      message: "Your workspace needs recovery. Contact Teviq support before trying again."
+    });
+  }
+  const publicMetadata = await updateUserPublicMetadata(req.auth.userId, {
+    brand_name: claimedBrand.brandName,
+    brand_category: claimedBrand.brandCategory,
+    support_language: claimedBrand.supportLanguage,
+    escalation_whatsapp: claimedBrand.escalationWhatsapp || "",
+    brandId: claimedBrandId
+  });
+  return res.json({ ok: true, recovered: true, publicMetadata });
+}
+
 async function saveBrandSetup(req, res, next) {
   try {
     if (!ensureClerkSession(req, res)) return;
+
+    const existingMetadata = await getUserPublicMetadata(req.auth.userId);
+    if (existingMetadata.role === "teviq_admin" || getMetadataBrandId(existingMetadata)) {
+      return res.status(409).json({
+        error: "workspace_already_assigned",
+        message: "This account already has a workspace. Open it from the dashboard or contact Teviq support."
+      });
+    }
+
+    const claimedBrandId = await getClientWorkspaceForOwner(req.auth.userId);
+    if (claimedBrandId) return await recoverClaimedWorkspace(req, res, claimedBrandId);
 
     const brandName = normalizeText(req.body?.brandName);
     const brandCategory = normalizeText(req.body?.brandCategory);
@@ -201,7 +236,7 @@ async function saveBrandSetup(req, res, next) {
       });
     }
 
-    const brandId = slugifyBrandName(brandName);
+    const brandId = newWorkspaceId(brandName);
     if (!brandId) {
       return res.status(400).json({
         error: "invalid_brand_name",
@@ -209,45 +244,33 @@ async function saveBrandSetup(req, res, next) {
       });
     }
 
-    if (await brandExists(brandId)) {
-      return res.status(409).json({
-        error: "brand_id_conflict",
-        message: "This brand ID already exists. Please use a more specific brand name."
-      });
-    }
-
-    let createdBrand = false;
     try {
-      await createBrand({
+      await createClientWorkspace({
         id: brandId,
         brand_name: brandName,
         brand_category: brandCategory,
         support_language: supportLanguage,
         escalation_whatsapp: escalationWhatsapp,
         is_active: true
-      });
-      createdBrand = true;
+      }, req.auth.userId);
+    } catch (error) {
+      if (error.statusCode !== 409) throw error;
+      const concurrentClaim = await getClientWorkspaceForOwner(req.auth.userId);
+      if (!concurrentClaim) throw error;
+      return await recoverClaimedWorkspace(req, res, concurrentClaim);
+    }
 
-      const publicMetadata = await updateUserPublicMetadata(req.auth.userId, {
+    // If Clerk times out after accepting this update, keep the atomic claim.
+    // A retry above recovers the same workspace instead of deleting it.
+    const publicMetadata = await updateUserPublicMetadata(req.auth.userId, {
         brand_name: brandName,
         brand_category: brandCategory,
         support_language: supportLanguage,
         escalation_whatsapp: escalationWhatsapp,
         brandId
-      });
+    });
 
-      return res.json({
-        ok: true,
-        publicMetadata
-      });
-    } catch (error) {
-      if (createdBrand) {
-        await deleteBrand(brandId).catch((rollbackError) => {
-          console.warn(`[onboarding] Failed to rollback brand ${brandId}: ${rollbackError.message}`);
-        });
-      }
-      throw error;
-    }
+    return res.json({ ok: true, publicMetadata });
   } catch (error) {
     next(error);
   }
@@ -256,6 +279,15 @@ async function saveBrandSetup(req, res, next) {
 async function completeOnboarding(req, res, next) {
   try {
     if (!ensureClerkSession(req, res)) return;
+
+    const existingMetadata = await getUserPublicMetadata(req.auth.userId);
+    const brandId = getMetadataBrandId(existingMetadata);
+    if (!brandId || !(await brandExists(brandId))) {
+      return res.status(409).json({
+        error: "workspace_setup_required",
+        message: "Create your brand workspace before completing onboarding."
+      });
+    }
 
     const publicMetadata = await updateUserPublicMetadata(req.auth.userId, {
       onboarding_complete: true
