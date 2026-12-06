@@ -14,7 +14,8 @@ const { PGlite } = require('@electric-sql/pglite');
     for (const file of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql',
       '0037_add_internal_ai_access.sql','0064_wallet_usage_foundation.sql',
       '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
-      '0067_prevent_trial_wallet_spend.sql']) {
+      '0067_prevent_trial_wallet_spend.sql',
+      '0068_reconcile_unknown_funded_usage.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
     }
     await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
@@ -36,6 +37,14 @@ const { PGlite } = require('@electric-sql/pglite');
     assert.equal((await db.query('select settle_funded_ai_usage($1,10,15,25) as state',[id])).rows[0].state,'already_settled');
     assert.deepEqual((await db.query(`select available_subpaise,reserved_subpaise from ai_credit_accounts where brand_id='a'`)).rows[0],
       {available_subpaise:95,reserved_subpaise:0});
+    const unknownId=randomUUID();
+    assert.equal((await reserve(unknownId,10)).rows[0].state,'allowed');
+    assert.equal((await db.query('select settle_funded_ai_usage($1,null,null,null) as state',[unknownId])).rows[0].state,'unknown');
+    assert.equal((await db.query(`select reserved_subpaise from ai_credit_accounts where brand_id='a'`)).rows[0].reserved_subpaise,10);
+    assert.equal((await db.query(`select reconcile_unknown_funded_usage($1,0,0,0,'groq-no-charge-123','operator') as state`,[unknownId])).rows[0].state,'settled');
+    assert.equal((await db.query(`select reconcile_unknown_funded_usage($1,0,0,0,'groq-no-charge-123','operator') as state`,[unknownId])).rows[0].state,'already_reconciled');
+    await assert.rejects(db.query(`select reconcile_unknown_funded_usage($1,0,0,1,'different-proof','operator')`,[unknownId]));
+    assert.equal((await db.query(`select reserved_subpaise from ai_credit_accounts where brand_id='a'`)).rows[0].reserved_subpaise,0);
     await db.exec('set role authenticated');
     await assert.rejects(reserve(randomUUID(),1));
     await db.exec('reset role');

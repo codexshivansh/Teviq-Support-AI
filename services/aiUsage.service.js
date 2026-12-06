@@ -38,8 +38,9 @@ async function rest(path, options = {}) {
 }
 
 async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens }) {
-  if (fundedUsageEnabled() && !meteringEnabled()) {
-    throw new Error('Funded usage requires AI metering');
+  if (fundedUsageEnabled() &&
+      (!meteringEnabled() || process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true')) {
+    throw new Error('Funded usage requires AI metering and subscription usage cycles');
   }
   if (!meteringEnabled()) return null;
   if (!brandId) throw new Error('AI usage requires a brand ID');
