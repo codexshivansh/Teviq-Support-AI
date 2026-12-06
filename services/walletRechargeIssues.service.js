@@ -1,0 +1,30 @@
+const SELECT='id,brand_id,net_paise,tax_paise,total_paise,currency,status,review_required,review_reason,provider_order_id,provider_payment_id,created_at,updated_at,paid_at';
+async function result(query){const {data,error}=await query;if(error)throw error;return data;}
+async function listWalletRechargeIssues(db,now=Date.now(),limit=100){
+ const intentCutoff=new Date(now-5*60000).toISOString();
+ const openCutoff=new Date(now-24*3600000).toISOString();
+ const [reviewed,intents,open]=await Promise.all([
+  result(db.from('ai_wallet_recharges').select(SELECT).eq('review_required',true)
+   .order('updated_at',{ascending:false}).limit(limit+1)),
+  result(db.from('ai_wallet_recharges').select(SELECT).eq('status','intent')
+   .lt('created_at',intentCutoff).order('created_at',{ascending:true}).limit(limit+1)),
+  result(db.from('ai_wallet_recharges').select(SELECT).eq('status','order_created')
+   .lt('updated_at',openCutoff).order('updated_at',{ascending:true}).limit(limit+1))
+ ]);
+ const byId=new Map();
+ for(const row of [...reviewed,...intents,...open]){
+  byId.set(row.id,{rechargeId:row.id,brandId:row.brand_id,
+   netPaise:String(row.net_paise),taxPaise:String(row.tax_paise),
+   totalPaise:String(row.total_paise),currency:row.currency,
+   status:row.status,reviewRequired:row.review_required,
+   reason:row.review_required?row.review_reason:
+    row.status==='intent'?'provider_order_creation_unresolved':'payment_pending_over_24h',
+   providerOrderId:row.provider_order_id,
+   providerPaymentId:row.provider_payment_id,
+   createdAt:row.created_at,updatedAt:row.updated_at,paidAt:row.paid_at});
+ }
+ const issues=[...byId.values()].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
+ return {issues:issues.slice(0,limit),truncated:issues.length>limit||
+  [reviewed,intents,open].some(rows=>rows.length>limit)};
+}
+module.exports={listWalletRechargeIssues};

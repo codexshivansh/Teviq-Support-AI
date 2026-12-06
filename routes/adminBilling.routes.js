@@ -21,6 +21,11 @@ router.use(asyncHandler(async (req, res, next) => {
 }));
 
 router.get('/issues', asyncHandler(async (req, res) => res.json(await listBillingIssues(service))));
+router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
+  const { db } = service.dependencies();
+  const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');
+  return res.json(await listWalletRechargeIssues(db));
+}));
 
 router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
   return res.json({ actions: await listBillingIssueActions(service, req.params.subscriptionId) });
