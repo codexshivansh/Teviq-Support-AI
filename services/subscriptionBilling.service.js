@@ -13,7 +13,18 @@ function enabled(){return process.env.BILLING_TEST_ENABLED==='true' && process.e
 function dependencies(){if(!enabled())throw new Error('billing_unavailable');return {db:createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY),gateway:createSubscriptionGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET})};}
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
 async function flagPaymentReview(db,id){await result(db.from('billing_subscriptions').update({review_required:true}).eq('id',id));}
-function publicState(s){return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,amount:s.amount_paise,currency:s.currency,accessStartedAt:s.access_started_at||null,trialEndsAt:s.trial_ends_at,authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,reviewRequired:s.review_required};}
+function publicState(s){
+ const trialAccessEndsAt=s.access_started_at
+  ? new Date(Math.min(new Date(s.trial_ends_at).getTime(),new Date(s.access_started_at).getTime()+FULL_TRIAL_MS)).toISOString()
+  : null;
+ return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,
+  amount:s.amount_paise,currency:s.currency,accessStartedAt:s.access_started_at||null,
+  trialEndsAt:s.trial_ends_at,trialAccessEndsAt,firstChargeAt:s.trial_ends_at,
+  authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),
+  status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,
+  retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,
+  reviewRequired:s.review_required};
+}
 function verifyInvoice(s,invoice,payment){
  if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.trial_ends_at))throw new Error('invoice_requires_review');
  return {p_id:s.id,p_payment:payment.id,p_invoice:invoice.id,p_amount:payment.amount,p_currency:payment.currency,p_start:new Date(invoice.billing_start*1000).toISOString(),p_end:new Date(invoice.billing_end*1000).toISOString()};
