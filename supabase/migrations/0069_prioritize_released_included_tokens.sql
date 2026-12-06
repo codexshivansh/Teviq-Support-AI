@@ -1,0 +1,40 @@
+-- If concurrent calls release unused included tokens, spend those before
+-- charging a still-open reservation's prepaid portion. Lock account before
+-- cycle, matching reserve_wallet_usage's order to avoid a settlement deadlock.
+create or replace function public.settle_wallet_usage(p_id uuid,p_actual integer)
+returns text language plpgsql security definer set search_path=public as $$
+declare r public.ai_wallet_reservations%rowtype;
+ c public.ai_usage_cycles%rowtype;
+ used_included bigint; used_credit bigint; refund bigint; available_included bigint;
+begin
+ select * into r from public.ai_wallet_reservations where id=p_id for update;
+ if not found then raise exception 'Unknown reservation'; end if;
+ if r.status='settled' then
+   if r.actual_tokens=p_actual then return 'already_settled'; end if;
+   raise exception 'Conflicting settlement';
+ end if;
+ if p_actual is null then
+   update public.ai_wallet_reservations set status='unknown' where id=p_id;
+   return 'unknown';
+ end if;
+ if p_actual<0 or p_actual>r.max_tokens then raise exception 'Usage exceeds reservation'; end if;
+ perform 1 from public.ai_credit_accounts where brand_id=r.brand_id for update;
+ select * into c from public.ai_usage_cycles where id=r.cycle_id for update;
+ available_included:=c.included_allowance-c.included_used-c.included_reserved;
+ used_included:=least(p_actual,r.included_reserved+available_included);
+ used_credit:=((p_actual-used_included)*r.rate_subpaise_per_million+999999)/1000000;
+ refund:=r.credit_reserved_subpaise-used_credit;
+ if refund<0 then raise exception 'Settlement exceeds funded reservation'; end if;
+ update public.ai_usage_cycles set included_reserved=included_reserved-r.included_reserved,
+   included_used=included_used+used_included where id=r.cycle_id;
+ update public.ai_credit_accounts set reserved_subpaise=reserved_subpaise-r.credit_reserved_subpaise,
+   available_subpaise=available_subpaise+refund where brand_id=r.brand_id;
+ if used_credit>0 then
+   insert into public.ai_credit_ledger(id,brand_id,reservation_id,entry_type,amount_subpaise,reference)
+   values(gen_random_uuid(),r.brand_id,r.id,'usage',-used_credit,'usage:'||r.id);
+ end if;
+ update public.ai_wallet_reservations set status='settled',actual_tokens=p_actual,settled_at=now() where id=p_id;
+ return 'settled';
+end $$;
+revoke all on function public.settle_wallet_usage(uuid,integer) from public,anon,authenticated;
+grant execute on function public.settle_wallet_usage(uuid,integer) to service_role;

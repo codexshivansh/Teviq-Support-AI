@@ -15,7 +15,8 @@ const { PGlite } = require('@electric-sql/pglite');
       '0037_add_internal_ai_access.sql','0064_wallet_usage_foundation.sql',
       '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
       '0067_prevent_trial_wallet_spend.sql',
-      '0068_reconcile_unknown_funded_usage.sql']) {
+      '0068_reconcile_unknown_funded_usage.sql',
+      '0069_prioritize_released_included_tokens.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
     }
     await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,

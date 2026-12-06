@@ -1,0 +1,101 @@
+"""Exercise funded wallet reservations on disposable, real PostgreSQL connections."""
+import concurrent.futures
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path('/opt/homebrew/opt/postgresql@17/bin')
+
+with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as directory:
+    data = Path(directory) / 'data'
+    socket = Path(directory) / 'socket'
+    socket.mkdir()
+
+    def command(*args, input_text=None):
+        return subprocess.run(args, input=input_text, text=True, capture_output=True,
+                              check=True).stdout.strip()
+
+    command(str(BIN / 'initdb'), '-D', str(data), '-A', 'trust', '--no-instructions')
+    subprocess.run([str(BIN / 'pg_ctl'), '-D', str(data), '-l',
+                    str(Path(directory) / 'postgres.log'), '-o',
+                    f'-k {socket} -p 55439 -F', '-w', 'start'],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+    try:
+        def sql(query):
+            return command(str(BIN / 'psql'), '-h', str(socket), '-p', '55439',
+                           '-d', 'postgres', '-X', '-v', 'ON_ERROR_STOP=1', '-At',
+                           '-c', query)
+
+        def migration(name):
+            command(str(BIN / 'psql'), '-h', str(socket), '-p', '55439',
+                    '-d', 'postgres', '-X', '-v', 'ON_ERROR_STOP=1', '-f',
+                    str(ROOT / 'supabase' / 'migrations' / name))
+
+        sql("""create role anon; create role authenticated; create role service_role;
+          create table brands(id text primary key); insert into brands values('a'),('b');
+          create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,
+            access_started_at timestamptz,trial_ends_at timestamptz);
+          create table billing_subscription_payments(subscription_id uuid,payment_id text primary key,
+            period_start timestamptz,period_end timestamptz);
+          create function billing_channel_allowed(text,text) returns boolean language sql as
+            $$select true$$;""")
+        for name in ('0027_add_ai_trial_usage.sql', '0031_add_ai_access_modes.sql',
+                     '0037_add_internal_ai_access.sql', '0064_wallet_usage_foundation.sql',
+                     '0065_subscription_usage_cycles.sql', '0066_atomic_funded_ai_usage.sql',
+                     '0067_prevent_trial_wallet_spend.sql',
+                     '0068_reconcile_unknown_funded_usage.sql',
+                     '0069_prioritize_released_included_tokens.sql'):
+            migration(name)
+        sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
+          ends_at,max_calls_per_day,max_tokens_per_day)
+          values('a',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000),
+          ('b',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000);
+          insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
+          values(gen_random_uuid(),'a',now()-interval '1 hour',now()+interval '3 days',100),
+          (gen_random_uuid(),'b',now()-interval '1 hour',now()+interval '3 days',100);
+          select post_wallet_credit(gen_random_uuid(),'a','contention-funding',100);""")
+
+        def reserve(index):
+            identity = uuid.uuid4()
+            channel = ('widget', 'whatsapp', 'instagram')[index % 3]
+            try:
+                state = sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                            f"'{channel}','model',60,100000,1000000)")
+                return (identity, state)
+            except subprocess.CalledProcessError as error:
+                if 'insufficient_credit' in error.stderr:
+                    return (identity, 'insufficient_credit')
+                raise
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+            results = list(pool.map(reserve, range(20)))
+        allowed = [identity for identity, state in results if state == 'allowed']
+        assert len(allowed) == 3, results  # 100 included + 100 prepaid, each 60 max.
+        assert all(state in ('allowed', 'insufficient_credit') for _, state in results)
+        assert sql("select available_subpaise||':'||reserved_subpaise from ai_credit_accounts where brand_id='a'") == '20:80'
+        assert sql("select included_reserved from ai_usage_cycles where brand_id='a'") == '100'
+        assert sql("select count(*) from ai_usage_events where brand_id='a'") == '3'
+        assert sql("select count(*) from ai_wallet_reservations where brand_id='b'") == '0'
+        assert sql("select count(*) from ai_credit_accounts where brand_id='b'") == '0'
+        other_id = uuid.uuid4()
+        assert sql(f"select reserve_funded_ai_usage('{other_id}','b','instagram',"
+                   "'model',60,100000,1000000)") == 'allowed'
+        assert sql("select included_reserved from ai_usage_cycles where brand_id='b'") == '60'
+
+        # Settle the reservations holding included tokens first, then the
+        # prepaid reservation can absorb their released included capacity.
+        allowed.sort(key=lambda identity: int(sql(
+            f"select included_reserved from ai_wallet_reservations where id='{identity}'")),
+            reverse=True)
+        for identity in allowed:
+            assert sql(f"select settle_funded_ai_usage('{identity}',0,10,10)") == 'settled'
+        assert sql("select available_subpaise||':'||reserved_subpaise from ai_credit_accounts where brand_id='a'") == '100:0'
+        assert sql("select included_used||':'||included_reserved from ai_usage_cycles where brand_id='a'") == '30:0'
+        assert sql("select count(*) from ai_credit_ledger where brand_id='a' and entry_type='usage'") == '0'
+        assert sql("select included_reserved from ai_usage_cycles where brand_id='b'") == '60'
+        print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
+              '3 funded, no overspend, tenant isolation, settlement release')
+    finally:
+        command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')
