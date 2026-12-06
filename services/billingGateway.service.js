@@ -28,6 +28,17 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return { status: 'cancelled' };
     },
     createOrder: ({ id, amount_paise, currency }) => request('orders', { amount: amount_paise, currency, receipt: id, partial_payment: false }),
+    order: (orderId) => {
+      if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
+      return request(`orders/${orderId}`);
+    },
+    paymentsForOrder: async (orderId) => {
+      if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
+      const result = await request(`orders/${orderId}/payments`);
+      if (!Array.isArray(result.items) || !Number.isSafeInteger(result.count) ||
+          result.count !== result.items.length) throw new Error('incomplete_payment_evidence');
+      return result.items;
+    },
     async reconcile(order, activate) {
       const result = await request(`orders/${encodeURIComponent(order.provider_order_id)}/payments`);
       if (!Array.isArray(result.items)) throw new Error('invalid_payment_provider_response');

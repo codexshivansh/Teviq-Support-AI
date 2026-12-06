@@ -1,0 +1,50 @@
+const router=require('express').Router();
+const rateLimit=require('express-rate-limit');
+const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
+const wallet=require('../services/walletRecharge.service');
+
+router.use((req,res,next)=>{
+ if(!wallet.enabled())return res.status(503).json({message:'Wallet recharge is unavailable.'});
+ if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
+ next();
+});
+router.use(rateLimit({windowMs:60000,limit:20,standardHeaders:true,legacyHeaders:false}));
+router.use('/:brandId',requireBrandAccess);
+router.get('/:brandId/quote',async(req,res)=>{
+ try{
+  const {db}=wallet.dependencies();
+  const subscription=await wallet.ownerSubscription(db,req.params.brandId,req.auth.userId);
+  if(!subscription)return res.sendStatus(404);
+  await wallet.ensureRechargeEligible(db,subscription,req.params.brandId);
+  return res.json({quote:wallet.quote(Number(req.query.netPaise))});
+ }catch(error){return res.status(error.message==='minimum_recharge_100_rupees'?400:503)
+  .json({message:'Recharge quote is unavailable.'});}
+});
+router.post('/:brandId/recharges',async(req,res)=>{
+ try{
+  const row=await wallet.create({brandId:req.params.brandId,userId:req.auth.userId,
+   netPaise:req.body?.netPaise});
+  return res.json({recharge:{id:row.id,
+   status:row.status,netPaise:row.net_paise,taxPaise:row.tax_paise,
+   totalPaise:row.total_paise,currency:row.currency,orderId:row.provider_order_id},
+   keyId:process.env.RAZORPAY_KEY_ID});
+ }catch(error){
+  const status=error.message==='minimum_recharge_100_rupees'?400:
+   ['pending_recharge_exists','recharge_creation_requires_review'].includes(error.message)?409:503;
+  return res.status(status).json({message:status===409?'A recharge is already pending. Check its status before paying again.':'Recharge setup is unavailable.'});
+ }
+});
+router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
+ if(!/^[0-9a-f-]{36}$/i.test(req.params.rechargeId))return res.sendStatus(400);
+ try{
+  const row=await wallet.refresh({brandId:req.params.brandId,userId:req.auth.userId,
+   rechargeId:req.params.rechargeId});
+  return res.json({recharge:{id:row.id,status:row.status,netPaise:row.net_paise,
+   taxPaise:row.tax_paise,totalPaise:row.total_paise,currency:row.currency,
+   paidAt:row.paid_at||null}});
+ }catch(error){
+  if(error.message==='recharge_not_found')return res.sendStatus(404);
+  return res.status(503).json({message:'Payment verification is pending. Do not pay again.'});
+ }
+});
+module.exports=router;
