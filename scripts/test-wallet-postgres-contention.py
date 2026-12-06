@@ -46,7 +46,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0065_subscription_usage_cycles.sql', '0066_atomic_funded_ai_usage.sql',
                      '0067_prevent_trial_wallet_spend.sql',
                      '0068_reconcile_unknown_funded_usage.sql',
-                     '0069_prioritize_released_included_tokens.sql'):
+                     '0069_prioritize_released_included_tokens.sql',
+                     '0070_prevent_overlapping_usage_cycles.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -56,6 +57,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
           values(gen_random_uuid(),'a',now()-interval '1 hour',now()+interval '3 days',100),
           (gen_random_uuid(),'b',now()-interval '1 hour',now()+interval '3 days',100);
           select post_wallet_credit(gen_random_uuid(),'a','contention-funding',100);""")
+        try:
+            sql("""insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
+              values(gen_random_uuid(),'a',now(),now()+interval '1 day',100)""")
+            raise AssertionError('Overlapping cycle was accepted')
+        except subprocess.CalledProcessError as error:
+            assert 'ai_usage_cycles_no_overlap' in error.stderr
 
         def reserve(index):
             identity = uuid.uuid4()

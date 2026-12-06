@@ -2,7 +2,7 @@
 
 Source of truth: the two v1 architecture documents on the user's Desktop and subsequent approved decisions. Existing first-charge schedule remains 78 hours. Staging only. Production feature flags remain off.
 
-- [ ] Phase 1: monthly cycles, immutable credit ledger, atomic split reservations, Groq wiring, interrupted-call reconciliation, concurrency and tenant tests. Migration 0064 is a dormant starting point, not proof of phase completion.
+- [x] Phase 1 foundation implemented and locally verified, with staging schema/deployment checks. See `PHASE_1_USAGE_FOUNDATION_REPORT.md`. Hosted funded flow and provider-evidence automation remain activation gates; do not enable funded billing yet.
 - [ ] Phase 2: trial eligibility, checkout, cancellation, payments, plan transitions, 48-hour grace and entitlements.
 - [ ] Phase 3: funded wallet recharge, fixed-precision pricing, invoices, refunds and disputes.
 - [ ] Phase 4: spending caps, separate opt-in auto top-up, notifications, pause and recovery.
@@ -13,7 +13,7 @@ Source of truth: the two v1 architecture documents on the user's Desktop and sub
 
 ## Current verified state
 
-- Migrations 0064–0069 were applied to isolated staging Supabase. Migration 0068 adds service-only, evidence-recorded reconciliation for unknown Groq outcomes. Migration 0069 prioritizes included tokens released by other reservations before settling a prepaid reservation.
+- Migrations 0064–0070 were applied to isolated staging Supabase. Migration 0068 adds service-only, evidence-recorded reconciliation for unknown Groq outcomes. Migration 0069 prioritizes included tokens released by other reservations before settling a prepaid reservation. Migration 0070 prohibits overlapping cycles for one tenant.
 - Flagged billing reconciliation can record idempotent trial and paid usage cycles. AI_WALLET_FOUNDATION_ENABLED defaults to false.
 - Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
 - Existing daily metering regression test passed before wallet activation.
