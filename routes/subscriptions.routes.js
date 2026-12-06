@@ -51,6 +51,43 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
   return res.json({quote,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
  }catch{return res.status(409).json({message:'A plan-change estimate is unavailable for this subscription.'});}
 });
+router.get('/:brandId/spending-caps',async(req,res)=>{
+ try{
+  const {db}=service.dependencies();
+  const owner=await service.result(db.from('billing_subscriptions').select('id')
+   .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
+  if(!owner)return res.sendStatus(404);
+  const policy=await service.result(db.from('ai_spending_policies')
+   .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
+   .eq('brand_id',req.params.brandId).maybeSingle());
+  return res.json({spendingCaps:policy||{daily_cap_subpaise:null,
+   cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata',updated_at:null}});
+ }catch{return res.status(503).json({message:'Could not load spending caps.'});}
+});
+router.put('/:brandId/spending-caps',async(req,res)=>{
+ const body=req.body||{};
+ const validCap=value=>value===null||(Number.isSafeInteger(value)&&value>=0);
+ let validTimezone=false;
+ if(typeof body.businessTimezone==='string'&&body.businessTimezone.length<=64){
+  try{new Intl.DateTimeFormat('en',{timeZone:body.businessTimezone});validTimezone=true;}
+  catch{/* Invalid customer timezone. */}
+ }
+ if(!validCap(body.dailyCapSubpaise)||!validCap(body.cycleCapSubpaise)||
+   !validTimezone)return res.sendStatus(400);
+ try{
+  const {db}=service.dependencies();
+  const owner=await service.result(db.from('billing_subscriptions').select('id')
+   .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
+  if(!owner)return res.sendStatus(404);
+  await service.result(db.rpc('update_ai_spending_caps',{
+   p_brand:req.params.brandId,p_actor:req.auth.userId,p_daily:body.dailyCapSubpaise,
+   p_cycle:body.cycleCapSubpaise,p_timezone:body.businessTimezone}));
+  const policy=await service.result(db.from('ai_spending_policies')
+   .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
+   .eq('brand_id',req.params.brandId).single());
+  return res.json({spendingCaps:policy});
+ }catch{return res.status(503).json({message:'Could not save spending caps.'});}
+});
 router.get('/:brandId/payments',async(req,res)=>{
  try{
   const {db,gateway}=service.dependencies();
