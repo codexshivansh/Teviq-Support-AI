@@ -61,6 +61,14 @@ router.post('/', async (req, res) => {
       return res.sendStatus(200);
     } catch { return res.sendStatus(503); }
   }
+  if (req.body.event === 'refund.processed') {
+    try {
+      const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+      await require('../services/walletRefundReview.service')
+        .markProcessedRefundForReview(req.body,db);
+      return res.sendStatus(200);
+    } catch { return res.sendStatus(503); }
+  }
   if (!['payment.captured', 'order.paid'].includes(req.body.event)) return res.sendStatus(200);
   const providerId = req.body.payload?.payment?.entity?.order_id || req.body.payload?.order?.entity?.id;
   if (typeof providerId !== 'string') return res.sendStatus(400);

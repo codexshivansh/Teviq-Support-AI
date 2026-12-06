@@ -25,7 +25,9 @@ const { PGlite } = require('@electric-sql/pglite');
       '0067_prevent_trial_wallet_spend.sql','0068_reconcile_unknown_funded_usage.sql',
       '0069_prioritize_released_included_tokens.sql','0072_verified_renewal_grace.sql',
       '0073_exclude_funded_usage_from_cycle_backfill.sql',
-      '0074_atomic_additional_usage_caps.sql','0075_spending_policy_audit.sql']) {
+      '0074_atomic_additional_usage_caps.sql','0075_spending_policy_audit.sql',
+      '0076_verified_wallet_recharges.sql','0077_wallet_recharge_review.sql',
+      '0078_freeze_disputed_prepaid_spend.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
     }
     const subscriptionId = randomUUID();
@@ -76,6 +78,9 @@ const { PGlite } = require('@electric-sql/pglite');
       [subscriptionId])).rows[0].id;
     assert.equal((await db.query('select included_used from ai_usage_cycles where id=$1',[renewedCycle])).rows[0].included_used,0,
       'already paid grace usage must not also reduce new included tokens');
+    await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,
+      tax_paise,total_paise,provider_order_id,provider_payment_id,status,review_required)
+      values($1,'a','owner-a',10000,1800,11800,'order_disputed','pay_disputed','paid',true)`,[randomUUID()]);
     await db.query("select update_ai_spending_caps('a','owner-a',0,0,'Asia/Kolkata')");
     assert.equal((await db.query("select count(*)::integer as n from ai_spending_policy_audit where brand_id='a' and actor_user_id='owner-a'")).rows[0].n,3);
     await db.query("update ai_trial_limits set ends_at=now()+interval '29 days' where brand_id='a'");
@@ -83,6 +88,9 @@ const { PGlite } = require('@electric-sql/pglite');
     const includedOnly=(await db.query(`select reserve_wallet_usage($1,'a','widget','model',5,1000000) as state`,
       [randomUUID()])).rows[0].state;
     assert.equal(includedOnly,'allowed','included tokens are exempt from additional spending caps');
+    await db.query("select update_ai_spending_caps('a','owner-a',null,null,'Asia/Kolkata')");
+    await assert.rejects(db.query(`select reserve_wallet_usage($1,'a','widget','model',1000000,1000000)`,
+      [randomUUID()]),/wallet_review_hold/);
     await db.query('update ai_trial_limits set ends_at=$1 where brand_id=$2',[due,'a']);
 
     await db.query(`update billing_subscriptions set paid_until=now()-interval '49 hours' where id=$1`,[subscriptionId]);

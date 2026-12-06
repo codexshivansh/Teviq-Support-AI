@@ -18,7 +18,7 @@ async function summary({brandId,userId},deps=dependencies()){
   .eq('owner_user_id',userId).maybeSingle());
  if(!subscription)throw new Error('subscription_not_found');
  const now=Date.now();
- const [account,activeCycle,policy,ledger,recharges]=await Promise.all([
+ const [account,activeCycle,policy,ledger,recharges,spendHold]=await Promise.all([
   result(db.from('ai_credit_accounts').select('available_subpaise,reserved_subpaise')
    .eq('brand_id',brandId).maybeSingle()),
   result(db.from('ai_usage_cycles').select('id,period_start,period_end,cycle_kind,included_allowance,included_used,included_reserved')
@@ -29,7 +29,9 @@ async function summary({brandId,userId},deps=dependencies()){
   result(db.from('ai_credit_ledger').select('id,entry_type,amount_subpaise,reference,created_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(50)),
   result(db.from('ai_wallet_recharges').select('id,net_paise,tax_paise,total_paise,status,review_required,created_at,paid_at')
-   .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20))
+   .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20)),
+  result(db.from('ai_wallet_recharges').select('id').eq('brand_id',brandId)
+   .eq('status','paid').eq('review_required',true).limit(1).maybeSingle())
  ]);
  const allowed=activeCycle && (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
   result(db.rpc('billing_channel_allowed',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
@@ -52,6 +54,7 @@ async function summary({brandId,userId},deps=dependencies()){
     BigInt(integerString(cycle.included_reserved))).toString()}:null,
   balance:{availableSubpaise:integerString(account?.available_subpaise??0),
    reservedSubpaise:integerString(account?.reserved_subpaise??0)},
+  prepaidSpendHold:!!spendHold,
   spendingCaps:{dailyCapSubpaise:policy?.daily_cap_subpaise===null||!policy?
    null:integerString(policy.daily_cap_subpaise),
    cycleCapSubpaise:policy?.cycle_cap_subpaise===null||!policy?

@@ -52,7 +52,10 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0069_prioritize_released_included_tokens.sql',
                      '0070_prevent_overlapping_usage_cycles.sql',
                      '0072_verified_renewal_grace.sql',
-                     '0074_atomic_additional_usage_caps.sql'):
+                     '0074_atomic_additional_usage_caps.sql',
+                     '0076_verified_wallet_recharges.sql',
+                     '0077_wallet_recharge_review.sql',
+                     '0078_freeze_disputed_prepaid_spend.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)

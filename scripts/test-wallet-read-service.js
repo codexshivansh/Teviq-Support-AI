@@ -26,7 +26,8 @@ const db={
     if(brand==='a'&&table==='ai_spending_policies')data={daily_cap_subpaise:0,
      cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata'};
     if(brand==='a'&&table==='ai_credit_ledger')data=[{id:'entry',amount_subpaise:-1000}];
-    if(brand==='a'&&table==='ai_wallet_recharges')data=[];
+    if(brand==='a'&&table==='ai_wallet_recharges')
+     data=filters.some(([key])=>key==='review_required')?null:[];
     return Promise.resolve({data,error:null}).then(resolve);
    }};return query;
  },
@@ -39,6 +40,7 @@ const db={
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
  assert.equal(state.balance.availableSubpaise,'500000');
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
+ assert.equal(state.prepaidSpendHold,false);
  assert.equal(state.transactions[0].amount_subpaise,'-1000');
  cycle.period_end=new Date(now-1000).toISOString();
  subscription.paid_until=cycle.period_end;
