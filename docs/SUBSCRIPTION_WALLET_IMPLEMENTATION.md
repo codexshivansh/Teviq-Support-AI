@@ -26,6 +26,7 @@ When funded usage is enabled outside production, reservations still in `reserved
 - Customer and admin wallet flows are not deployed.
 - Phase 2 timing correction: migration 0071 separates exactly 72 hours of AI trial access from the unchanged 78-hour scheduled first debit. The API now exposes `trialAccessEndsAt` and `firstChargeAt` separately. Staging migration and lifecycle tests pass; dashboard source is updated locally but has pre-existing uncommitted changes and is not deployed.
 - Phase 2 grace foundation: migration 0072 permits a 48-hour prepaid-only grace solely after a previously verified paid cycle and a post-due provider status check showing pending/halted renewal. First trial conversion, cancellation, review cases and the legacy unfunded AI path stay closed. It uses the existing daily limit, never allocates included tokens during grace, and still needs customer spending caps and hosted validation before activation.
+- Phase 2 renewal backfill guard: migration 0073 excludes already wallet-funded AI events from a newly verified paid cycle's legacy usage backfill. A local grace-to-renewal regression proves the new included allowance is untouched by prepaid-funded grace usage; the migration is applied in isolated staging.
 
 ## Open external dependencies
 
