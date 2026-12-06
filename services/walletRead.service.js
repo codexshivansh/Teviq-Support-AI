@@ -1,0 +1,65 @@
+const {createClient}=require('@supabase/supabase-js');
+
+function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
+function dependencies(){
+ if(!enabled())throw new Error('wallet_read_unavailable');
+ return {db:createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY)};
+}
+async function result(query){const {data,error}=await query;if(error)throw error;return data;}
+function integerString(value){
+ if(typeof value==='string'&&/^-?\d+$/.test(value))return value;
+ if(Number.isSafeInteger(value))return String(value);
+ throw new Error('unsafe_wallet_amount');
+}
+async function summary({brandId,userId},deps=dependencies()){
+ const {db}=deps;
+ const subscription=await result(db.from('billing_subscriptions')
+  .select('id,paid_until,plan_version').eq('brand_id',brandId)
+  .eq('owner_user_id',userId).maybeSingle());
+ if(!subscription)throw new Error('subscription_not_found');
+ const now=Date.now();
+ const [account,activeCycle,policy,ledger,recharges]=await Promise.all([
+  result(db.from('ai_credit_accounts').select('available_subpaise,reserved_subpaise')
+   .eq('brand_id',brandId).maybeSingle()),
+  result(db.from('ai_usage_cycles').select('id,period_start,period_end,cycle_kind,included_allowance,included_used,included_reserved')
+   .eq('brand_id',brandId).lte('period_start',new Date(now).toISOString())
+   .gt('period_end',new Date(now).toISOString()).maybeSingle()),
+  result(db.from('ai_spending_policies').select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
+   .eq('brand_id',brandId).maybeSingle()),
+  result(db.from('ai_credit_ledger').select('id,entry_type,amount_subpaise,reference,created_at')
+   .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(50)),
+  result(db.from('ai_wallet_recharges').select('id,net_paise,tax_paise,total_paise,status,review_required,created_at,paid_at')
+   .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20))
+ ]);
+ const allowed=activeCycle && (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
+  result(db.rpc('billing_channel_allowed',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
+ const active=!!activeCycle&&!!allowed;
+ const grace= !active && subscription.paid_until&&
+  Date.parse(subscription.paid_until)<=now&&
+  Date.parse(subscription.paid_until)+48*3600000>now&&
+  (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
+   result(db.rpc('billing_grace_eligible',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
+ const cycle=active?activeCycle:null;
+ return {
+  planId:subscription.plan_version,
+  mode:active?'active':grace?'grace':'inactive',
+  cycle:cycle?{id:cycle.id,startAt:cycle.period_start,endAt:cycle.period_end,
+   kind:cycle.cycle_kind,includedAllowance:integerString(cycle.included_allowance),
+   includedUsed:integerString(cycle.included_used),
+   includedReserved:integerString(cycle.included_reserved),
+   includedRemaining:(BigInt(integerString(cycle.included_allowance))-
+    BigInt(integerString(cycle.included_used))-
+    BigInt(integerString(cycle.included_reserved))).toString()}:null,
+  balance:{availableSubpaise:integerString(account?.available_subpaise??0),
+   reservedSubpaise:integerString(account?.reserved_subpaise??0)},
+  spendingCaps:{dailyCapSubpaise:policy?.daily_cap_subpaise===null||!policy?
+   null:integerString(policy.daily_cap_subpaise),
+   cycleCapSubpaise:policy?.cycle_cap_subpaise===null||!policy?
+   null:integerString(policy.cycle_cap_subpaise),
+   businessTimezone:policy?.business_timezone||'Asia/Kolkata',updatedAt:policy?.updated_at||null},
+  transactions:(ledger||[]).map(row=>({...row,amount_subpaise:integerString(row.amount_subpaise)})),
+  recharges:(recharges||[]).map(row=>({...row,net_paise:integerString(row.net_paise),
+   tax_paise:integerString(row.tax_paise),total_paise:integerString(row.total_paise)}))
+ };
+}
+module.exports={enabled,dependencies,summary};

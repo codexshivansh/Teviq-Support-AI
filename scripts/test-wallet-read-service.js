@@ -1,0 +1,50 @@
+const assert=require('node:assert/strict');
+const wallet=require('../services/walletRead.service');
+const now=Date.now();
+const subscription={id:'sub-a',brand_id:'a',owner_user_id:'owner-a',
+ plan_version:'starter-test-v1',paid_until:new Date(now+86400000).toISOString()};
+const cycle={id:'cycle-a',brand_id:'a',cycle_kind:'paid',
+ period_start:new Date(now-86400000).toISOString(),
+ period_end:new Date(now+86400000).toISOString(),
+ included_allowance:1000,included_used:200,included_reserved:50};
+const db={
+ from(table){
+  const filters=[];
+  const query={select(){return this;},eq(key,value){filters.push([key,value]);return this;},
+   lte(key,value){filters.push([key,`lte:${value}`]);return this;},
+   gt(key,value){filters.push([key,`gt:${value}`]);return this;},
+   order(){return this;},limit(){return this;},maybeSingle(){return this;},
+   then(resolve){
+    const brand=filters.find(([key])=>key==='brand_id')?.[1];
+    const owner=filters.find(([key])=>key==='owner_user_id')?.[1];
+    let data=null;
+    if(brand==='a'&&table==='billing_subscriptions'&&owner==='owner-a')data=subscription;
+    if(brand==='a'&&table==='ai_usage_cycles'&&
+     Date.parse(cycle.period_start)<=now&&Date.parse(cycle.period_end)>now)data=cycle;
+    if(brand==='a'&&table==='ai_credit_accounts')data={available_subpaise:500000,
+     reserved_subpaise:1000};
+    if(brand==='a'&&table==='ai_spending_policies')data={daily_cap_subpaise:0,
+     cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata'};
+    if(brand==='a'&&table==='ai_credit_ledger')data=[{id:'entry',amount_subpaise:-1000}];
+    if(brand==='a'&&table==='ai_wallet_recharges')data=[];
+    return Promise.resolve({data,error:null}).then(resolve);
+   }};return query;
+ },
+ rpc:async(name)=>({data:name==='billing_channel_allowed',error:null})
+};
+(async()=>{
+ await assert.rejects(wallet.summary({brandId:'b',userId:'owner-a'},{db}),/subscription_not_found/);
+ await assert.rejects(wallet.summary({brandId:'a',userId:'other'},{db}),/subscription_not_found/);
+ const state=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
+ assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
+ assert.equal(state.balance.availableSubpaise,'500000');
+ assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
+ assert.equal(state.transactions[0].amount_subpaise,'-1000');
+ cycle.period_end=new Date(now-1000).toISOString();
+ subscription.paid_until=cycle.period_end;
+ db.rpc=async(name)=>({data:name==='billing_grace_eligible',error:null});
+ const grace=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
+ assert.equal(grace.mode,'grace');assert.equal(grace.cycle,null,
+  'previous included allowance must not appear as available in grace');
+ console.log('PASS wallet read: owner isolation, exact integer values, current cycle and grace display');
+})().catch(error=>{console.error(error);process.exitCode=1});
