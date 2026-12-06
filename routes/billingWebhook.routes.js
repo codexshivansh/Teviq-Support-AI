@@ -67,7 +67,21 @@ router.post('/', async (req, res) => {
   try {
     const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const { data: order, error } = await db.from('billing_orders').select('*').eq('provider_order_id', providerId).maybeSingle();
-    if (error || !order) return res.sendStatus(503); // Retry: order persistence may still be in progress.
+    if (error) return res.sendStatus(503);
+    if (!order) {
+      // Wallet orders use the same signed Razorpay webhook, but their credit
+      // is posted only after fetching authoritative order/payment evidence.
+      const wallet = require('../services/walletRecharge.service');
+      if (!wallet.enabled()) return res.sendStatus(503);
+      const { data: recharge, error: walletError } = await db.from('ai_wallet_recharges')
+        .select('id,brand_id,owner_user_id').eq('provider_order_id',providerId).maybeSingle();
+      if (walletError || !recharge) return res.sendStatus(503); // Retry while order persistence finishes.
+      const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID,
+        keySecret: process.env.RAZORPAY_KEY_SECRET });
+      await wallet.refresh({brandId:recharge.brand_id,userId:recharge.owner_user_id,
+        rechargeId:recharge.id},{db,gateway});
+      return res.sendStatus(200);
+    }
     if (order.status === 'activated') return res.sendStatus(200);
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
     const result = await gateway.reconcile(order, async (snapshot, payment) => {

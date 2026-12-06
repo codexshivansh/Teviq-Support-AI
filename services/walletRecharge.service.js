@@ -21,6 +21,11 @@ function dependencies(){
   gateway:createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET})};
 }
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
+async function requireReview(db,row,reason){
+ await result(db.from('ai_wallet_recharges').update({review_required:true,
+  review_reason:reason,updated_at:new Date().toISOString()}).eq('id',row.id));
+ throw new Error('recharge_requires_review');
+}
 async function ownerSubscription(db,brandId,userId){
  return result(db.from('billing_subscriptions').select('id,paid_until')
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
@@ -66,23 +71,32 @@ async function refresh({brandId,userId,rechargeId},deps=dependencies()){
  const row=await result(db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  if(!row)throw new Error('recharge_not_found');
- if(row.status==='paid')return row;
- if(row.status!=='order_created'||!row.provider_order_id)throw new Error('recharge_creation_requires_review');
+ if(row.review_required)throw new Error('recharge_requires_review');
+ if(!['order_created','paid'].includes(row.status)||!row.provider_order_id)
+  throw new Error('recharge_creation_requires_review');
  const [remote,payments]=await Promise.all([gateway.order(row.provider_order_id),
   gateway.paymentsForOrder(row.provider_order_id)]);
  if(remote.id!==row.provider_order_id||remote.receipt!==row.id||
     remote.amount!==row.total_paise||remote.currency!==row.currency||
     !['created','attempted','paid'].includes(remote.status))
-  throw new Error('recharge_provider_mismatch');
+  await requireReview(db,row,'provider_order_mismatch');
  const captured=payments.filter(payment=>payment.status==='captured');
- if(captured.length>1)throw new Error('duplicate_captured_payments_require_review');
- if(captured.length===0)return row;
+ if(captured.length>1)await requireReview(db,row,'duplicate_captured_payments');
+ if(captured.length===0){
+  if(row.status==='paid')await requireReview(db,row,'captured_payment_missing');
+  return row;
+ }
  if(remote.status!=='paid'||remote.amount_paid!==row.total_paise||remote.amount_due!==0)
-  throw new Error('recharge_provider_mismatch');
+  await requireReview(db,row,'provider_order_mismatch');
  const payment=captured[0];
  if(payment.order_id!==row.provider_order_id||payment.amount!==row.total_paise||
     payment.currency!==row.currency||payment.amount_refunded!==0||
-    !/^pay_[A-Za-z0-9]+$/.test(payment.id||''))throw new Error('captured_payment_requires_review');
+    !/^pay_[A-Za-z0-9]+$/.test(payment.id||''))
+  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+ if(row.status==='paid'){
+  if(row.provider_payment_id!==payment.id)await requireReview(db,row,'payment_identity_changed');
+  return row;
+ }
  await result(db.rpc('post_verified_wallet_recharge',{p_recharge:row.id,p_brand:brandId,
   p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency}));
  return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());

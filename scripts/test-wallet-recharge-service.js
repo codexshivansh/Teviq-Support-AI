@@ -7,7 +7,7 @@ assert.deepEqual(wallet.quote(10000),{netPaise:10000,taxPaise:1800,
 assert.throws(()=>wallet.quote(9999),/minimum_recharge_100_rupees/);
 assert.throws(()=>wallet.quote('10000'),/minimum_recharge_100_rupees/);
 
-let recharge=null;let createCalls=0;let posted=0;
+let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -40,8 +40,10 @@ const gateway={
   amount:input.amount_paise,currency:input.currency};},
  order:async()=>({id:'order_fixture',receipt:recharge.id,amount:11800,
   amount_paid:11800,amount_due:0,currency:'INR',status:'paid'}),
- paymentsForOrder:async()=>[{id:'pay_fixture',order_id:'order_fixture',
-  amount:11800,currency:'INR',status:'captured',amount_refunded:0}]
+ paymentsForOrder:async()=>[
+  {id:'pay_fixture',order_id:'order_fixture',amount:11800,currency:'INR',status:'captured',amount_refunded:0},
+  ...(duplicateCapture?[{id:'pay_second',order_id:'order_fixture',amount:11800,
+   currency:'INR',status:'captured',amount_refunded:0}]:[])]
 };
 (async()=>{
  const deps={db,gateway};
@@ -54,6 +56,11 @@ const gateway={
  const paid=await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
  assert.equal(paid.status,'paid');assert.equal(posted,1);
  await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
+ assert.equal(posted,1);
+ duplicateCapture=true;
+ await assert.rejects(wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps),/recharge_requires_review/);
+ assert.equal(recharge.review_required,true);
+ assert.equal(recharge.review_reason,'duplicate_captured_payments');
  assert.equal(posted,1);
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
 })().catch(error=>{console.error(error);process.exitCode=1});
