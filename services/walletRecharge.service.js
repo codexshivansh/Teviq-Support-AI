@@ -10,9 +10,11 @@ function quote(netPaise){
  const taxBps=Number(process.env.WALLET_RECHARGE_TAX_BPS);
  if(!Number.isSafeInteger(taxBps)||taxBps<0||taxBps>10000)throw new Error('wallet_tax_unconfigured');
  if(!Number.isSafeInteger(netPaise)||netPaise<10000)throw new Error('minimum_recharge_100_rupees');
- const taxPaise=Math.round(netPaise*taxBps/10000);
- const totalPaise=netPaise+taxPaise;
- if(!Number.isSafeInteger(totalPaise))throw new Error('invalid_recharge_amount');
+ const taxPaiseBig=(BigInt(netPaise)*BigInt(taxBps)+5000n)/10000n;
+ const totalPaiseBig=BigInt(netPaise)+taxPaiseBig;
+ if(totalPaiseBig>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('invalid_recharge_amount');
+ const taxPaise=Number(taxPaiseBig);
+ const totalPaise=Number(totalPaiseBig);
  return {netPaise,taxPaise,totalPaise,currency:'INR',taxBps};
 }
 function dependencies(){

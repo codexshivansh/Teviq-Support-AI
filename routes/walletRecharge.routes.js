@@ -11,6 +11,7 @@ router.use((req,res,next)=>{
 router.use(rateLimit({windowMs:60000,limit:20,standardHeaders:true,legacyHeaders:false}));
 router.use('/:brandId',requireBrandAccess);
 router.get('/:brandId/quote',async(req,res)=>{
+ if(!/^\d+$/.test(req.query.netPaise||''))return res.status(400).json({message:'Enter a valid recharge amount.'});
  try{
   const {db}=wallet.dependencies();
   const subscription=await wallet.ownerSubscription(db,req.params.brandId,req.auth.userId);

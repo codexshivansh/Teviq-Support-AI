@@ -6,6 +6,9 @@ assert.deepEqual(wallet.quote(10000),{netPaise:10000,taxPaise:1800,
  totalPaise:11800,currency:'INR',taxBps:1800});
 assert.throws(()=>wallet.quote(9999),/minimum_recharge_100_rupees/);
 assert.throws(()=>wallet.quote('10000'),/minimum_recharge_100_rupees/);
+assert.deepEqual(wallet.quote(10001),{netPaise:10001,taxPaise:1800,
+ totalPaise:11801,currency:'INR',taxBps:1800});
+assert.throws(()=>wallet.quote(Number.MAX_SAFE_INTEGER),/invalid_recharge_amount/);
 
 let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
