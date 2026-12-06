@@ -1,0 +1,41 @@
+const wallet = require('./walletRecharge.service');
+
+async function recover({rechargeId, orderId, operatorUserId}, deps = wallet.dependencies()) {
+  if (!wallet.enabled()) throw new Error('wallet_recharge_unavailable');
+  if (!/^[0-9a-f-]{36}$/i.test(rechargeId || '') ||
+      !/^order_[A-Za-z0-9]+$/.test(orderId || '') ||
+      typeof operatorUserId !== 'string' || !operatorUserId.trim())
+    throw new Error('invalid_recovery_request');
+  const {db, gateway} = deps;
+  const {data: row, error} = await db.from('ai_wallet_recharges').select('*')
+    .eq('id', rechargeId).maybeSingle();
+  if (error) throw error;
+  if (!row) throw new Error('recharge_not_found');
+  if (row.review_required) throw new Error('recharge_requires_review');
+  if (row.status !== 'intent' &&
+      !(row.status === 'order_created' && row.provider_order_id === orderId))
+    throw new Error('recharge_recovery_conflict');
+  const remote = await gateway.order(orderId);
+  if (remote.id !== orderId || remote.receipt !== row.id ||
+      remote.amount !== row.total_paise || remote.currency !== row.currency ||
+      !['created','attempted','paid'].includes(remote.status))
+    throw new Error('provider_order_mismatch');
+  const attached = await db.rpc('attach_verified_wallet_order', {
+    p_recharge: row.id, p_order: remote.id, p_amount: remote.amount,
+    p_currency: remote.currency, p_operator: operatorUserId,
+    p_provider_status: remote.status
+  });
+  if (attached.error) throw attached.error;
+  // A paid provider order may already have a captured payment; use the same
+  // verified, idempotent posting path as the customer status and webhook.
+  if (remote.status === 'paid') {
+    await wallet.refresh({brandId: row.brand_id, userId: row.owner_user_id,
+      rechargeId: row.id}, deps);
+  }
+  const latest = await db.from('ai_wallet_recharges').select('id,status,provider_order_id,review_required')
+    .eq('id', row.id).single();
+  if (latest.error) throw latest.error;
+  return {recharge: latest.data, attached: attached.data};
+}
+
+module.exports = {recover};
