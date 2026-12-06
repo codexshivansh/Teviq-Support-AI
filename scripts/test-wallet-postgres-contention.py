@@ -34,9 +34,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                     str(ROOT / 'supabase' / 'migrations' / name))
 
         sql("""create role anon; create role authenticated; create role service_role;
-          create table brands(id text primary key); insert into brands values('a'),('b');
+          create table brands(id text primary key); insert into brands values('a'),('b'),('c');
           create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,
-            access_started_at timestamptz,trial_ends_at timestamptz);
+            access_started_at timestamptz,trial_ends_at timestamptz,paid_until timestamptz,
+            cancel_requested_at timestamptz,cancelled_at timestamptz,
+            review_required boolean default false,provider_status text,
+            last_checked_at timestamptz,features jsonb);
           create table billing_subscription_payments(subscription_id uuid,payment_id text primary key,
             period_start timestamptz,period_end timestamptz);
           create function billing_channel_allowed(text,text) returns boolean language sql as
@@ -47,16 +50,22 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0067_prevent_trial_wallet_spend.sql',
                      '0068_reconcile_unknown_funded_usage.sql',
                      '0069_prioritize_released_included_tokens.sql',
-                     '0070_prevent_overlapping_usage_cycles.sql'):
+                     '0070_prevent_overlapping_usage_cycles.sql',
+                     '0072_verified_renewal_grace.sql',
+                     '0074_atomic_additional_usage_caps.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
           values('a',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000),
-          ('b',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000);
+          ('b',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000),
+          ('c',true,'paid',now()-interval '1 hour',now()+interval '3 days',100,10000);
           insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
           values(gen_random_uuid(),'a',now()-interval '1 hour',now()+interval '3 days',100),
-          (gen_random_uuid(),'b',now()-interval '1 hour',now()+interval '3 days',100);
-          select post_wallet_credit(gen_random_uuid(),'a','contention-funding',100);""")
+          (gen_random_uuid(),'b',now()-interval '1 hour',now()+interval '3 days',100),
+          (gen_random_uuid(),'c',now()-interval '1 hour',now()+interval '3 days',0);
+          select post_wallet_credit(gen_random_uuid(),'a','contention-funding',100);
+          select post_wallet_credit(gen_random_uuid(),'c','cap-funding',100);
+          select set_ai_spending_caps('c',40,40,'Asia/Kolkata');""")
         try:
             sql("""insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
               values(gen_random_uuid(),'a',now(),now()+interval '1 day',100)""")
@@ -102,7 +111,25 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select included_used||':'||included_reserved from ai_usage_cycles where brand_id='a'") == '30:0'
         assert sql("select count(*) from ai_credit_ledger where brand_id='a' and entry_type='usage'") == '0'
         assert sql("select included_reserved from ai_usage_cycles where brand_id='b'") == '60'
+        def capped_reserve(index):
+            identity = uuid.uuid4()
+            channel = ('widget', 'whatsapp', 'instagram')[index % 3]
+            try:
+                return sql(f"select reserve_funded_ai_usage('{identity}','c',"
+                           f"'{channel}','model',10,100000,1000000)")
+            except subprocess.CalledProcessError as error:
+                if 'daily_spending_cap' in error.stderr:
+                    return 'daily_spending_cap'
+                raise
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
+            capped_results = list(pool.map(capped_reserve, range(20)))
+        assert capped_results.count('allowed') == 4, capped_results
+        assert capped_results.count('daily_spending_cap') == 16, capped_results
+        assert sql("select reserved_subpaise from ai_credit_accounts where brand_id='c'") == '40'
+        assert sql("select count(*) from ai_wallet_reservations where brand_id='c'") == '4'
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
-              '3 funded, no overspend, tenant isolation, settlement release')
+              '3 funded, no overspend, tenant isolation, settlement release; '
+              '20 capped concurrent requests, 4 funded')
     finally:
         command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')

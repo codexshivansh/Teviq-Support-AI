@@ -24,7 +24,8 @@ const { PGlite } = require('@electric-sql/pglite');
       '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
       '0067_prevent_trial_wallet_spend.sql','0068_reconcile_unknown_funded_usage.sql',
       '0069_prioritize_released_included_tokens.sql','0072_verified_renewal_grace.sql',
-      '0073_exclude_funded_usage_from_cycle_backfill.sql']) {
+      '0073_exclude_funded_usage_from_cycle_backfill.sql',
+      '0074_atomic_additional_usage_caps.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
     }
     const subscriptionId = randomUUID();
@@ -54,6 +55,20 @@ const { PGlite } = require('@electric-sql/pglite');
     assert.equal((await db.query('select settle_funded_ai_usage($1,10,10,20) as state',[id])).rows[0].state,'settled');
     assert.equal((await db.query("select included_used from ai_usage_cycles where brand_id='a'")).rows[0].included_used,0);
     assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,80);
+    await db.query("select set_ai_spending_caps('a',25,25,'Asia/Kolkata')");
+    await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','widget','model',6,10000,1000000)`,
+      [randomUUID()]),/daily_spending_cap/);
+    const cappedId=randomUUID();
+    assert.equal((await db.query(`select reserve_funded_ai_usage($1,'a','widget','model',5,10000,1000000) as state`,
+      [cappedId])).rows[0].state,'allowed');
+    await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','whatsapp','model',1,10000,1000000)`,
+      [randomUUID()]),/daily_spending_cap/);
+    assert.equal((await db.query('select settle_funded_ai_usage($1,1,1,2) as state',[cappedId])).rows[0].state,'settled');
+    assert.equal((await db.query(`select reserve_funded_ai_usage($1,'a','whatsapp','model',3,10000,1000000) as state`,
+      [randomUUID()])).rows[0].state,'allowed','settlement refund restores cap headroom');
+    await db.query("select set_ai_spending_caps('a',100,24,'Asia/Kolkata')");
+    await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','instagram','model',1,10000,1000000)`,
+      [randomUUID()]),/cycle_spending_cap/);
     const paidEnd = new Date(Date.parse(due) + 30 * 86400000).toISOString();
     await db.query(`insert into billing_subscription_payments(subscription_id,payment_id,period_start,period_end)
       values($1,'pay-renewed',$2,$3)`,[subscriptionId,due,paidEnd]);
@@ -61,6 +76,13 @@ const { PGlite } = require('@electric-sql/pglite');
       [subscriptionId])).rows[0].id;
     assert.equal((await db.query('select included_used from ai_usage_cycles where id=$1',[renewedCycle])).rows[0].included_used,0,
       'already paid grace usage must not also reduce new included tokens');
+    await db.query("select set_ai_spending_caps('a',0,0,'Asia/Kolkata')");
+    await db.query("update ai_trial_limits set ends_at=now()+interval '29 days' where brand_id='a'");
+    await db.query("update billing_subscriptions set paid_until=now()+interval '29 days',provider_status='active' where id=$1",[subscriptionId]);
+    const includedOnly=(await db.query(`select reserve_wallet_usage($1,'a','widget','model',5,1000000) as state`,
+      [randomUUID()])).rows[0].state;
+    assert.equal(includedOnly,'allowed','included tokens are exempt from additional spending caps');
+    await db.query('update ai_trial_limits set ends_at=$1 where brand_id=$2',[due,'a']);
 
     await db.query(`update billing_subscriptions set paid_until=now()-interval '49 hours' where id=$1`,[subscriptionId]);
     assert.equal((await db.query("select billing_grace_eligible('a','widget') as allowed")).rows[0].allowed,false);
