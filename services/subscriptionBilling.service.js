@@ -73,6 +73,9 @@ async function reconcile(s,{db,gateway}){
   await result(db.rpc('start_subscription_trial',{p_id:s.id}));
   fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  }
+ if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true' && fresh.access_started_at){
+  await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id}));
+ }
  const invoices=await gateway.invoices(s.provider_subscription_id).catch(async error=>{
   if(error.message==='invoice_list_requires_review')await flagPaymentReview(db,s.id);
   throw error;
@@ -108,6 +111,9 @@ async function reconcile(s,{db,gateway}){
   catch(error){await flagPaymentReview(db,s.id);throw error;}
   try{await result(db.rpc('apply_subscription_payment',verified));}
   catch(error){await flagPaymentReview(db,s.id);throw error;}
+  if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true'){
+   await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
+  }
  }
  return result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
 }

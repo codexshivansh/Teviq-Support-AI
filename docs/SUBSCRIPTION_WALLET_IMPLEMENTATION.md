@@ -13,9 +13,11 @@ Source of truth: the two v1 architecture documents on the user's Desktop and sub
 
 ## Current verified state
 
-- Migration 0064 was applied to isolated staging Supabase and pushed to staging branch.
+- Migrations 0064 and 0065 were applied to isolated staging Supabase and pushed to staging branch.
+- Flagged billing reconciliation can record idempotent trial and paid usage cycles. AI_WALLET_FOUNDATION_ENABLED defaults to false.
+- Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
 - Existing daily metering regression test passed before wallet activation.
-- New wallet reservation and settlement have not been exercised end to end.
+- Wallet SQL reservation and settlement pass focused embedded database tests, but Groq integration and hosted concurrent calls are pending.
 - Customer and admin wallet flows are not deployed.
 
 ## Open external dependencies
