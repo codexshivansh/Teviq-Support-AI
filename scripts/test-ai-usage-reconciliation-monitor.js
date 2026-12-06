@@ -1,0 +1,46 @@
+const assert = require('node:assert/strict');
+const { listStaleReservations, startAiUsageReconciliationMonitor } =
+  require('../services/aiUsageReconciliation.service');
+
+(async () => {
+  const now = Date.parse('2026-12-07T12:00:00Z');
+  const calls = [];
+  const rows = Array.from({ length: 101 }, (_, index) => ({
+    id: `id-${index}`, brand_id: 'a', status: 'unknown', channel: 'widget',
+    created_at: '2026-12-07T11:00:00Z'
+  }));
+  const query = {
+    select(...args) { calls.push(['select', ...args]); return this; },
+    in(...args) { calls.push(['in', ...args]); return this; },
+    lt(...args) { calls.push(['lt', ...args]); return this; },
+    order(...args) { calls.push(['order', ...args]); return this; },
+    limit(...args) { calls.push(['limit', ...args]); return Promise.resolve({ data: rows, error: null }); }
+  };
+  const db = { from(table) { assert.equal(table, 'ai_wallet_reservations'); return query; } };
+  const result = await listStaleReservations(db, now);
+  assert.equal(result.reservations.length, 100);
+  assert.equal(result.more, true);
+  assert.deepEqual(calls.find(call => call[0] === 'in'),
+    ['in', 'status', ['reserved', 'unknown']]);
+  assert.deepEqual(calls.find(call => call[0] === 'lt'),
+    ['lt', 'created_at', '2026-12-07T11:55:00.000Z']);
+
+  process.env.NODE_ENV = 'production';
+  process.env.AI_FUNDED_USAGE_ENABLED = 'true';
+  process.env.AI_WALLET_FOUNDATION_ENABLED = 'true';
+  assert.equal(typeof startAiUsageReconciliationMonitor({ db }), 'function');
+  assert.equal(calls.length, 5, 'production monitor must remain disabled');
+  process.env.NODE_ENV = 'test';
+  const originalError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args);
+  try {
+    const stop = startAiUsageReconciliationMonitor({ db, intervalMs: 60000 });
+    await new Promise(resolve => setTimeout(resolve, 10));
+    stop();
+    assert.ok(logged.some(([message]) => message.includes('Stale reservations require reconciliation')));
+  } finally {
+    console.error = originalError;
+  }
+  console.log('PASS stale funded reservations are bounded, persisted and monitored only outside production');
+})().catch(error => { console.error(error); process.exitCode = 1; });

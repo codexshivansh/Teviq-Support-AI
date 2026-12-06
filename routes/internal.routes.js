@@ -62,4 +62,15 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   const { listBillingIssues } = require('../services/billingOperations.service');
   res.json(await listBillingIssues(service));
 }));
+router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
+  if (process.env.NODE_ENV === 'production' ||
+      process.env.AI_FUNDED_USAGE_ENABLED !== 'true' ||
+      process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true') {
+    return res.status(503).json({ message: 'Funded AI usage is not enabled.' });
+  }
+  const { createClient } = require('@supabase/supabase-js');
+  const { listStaleReservations } = require('../services/aiUsageReconciliation.service');
+  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  res.json(await listStaleReservations(db));
+}));
 module.exports = router;

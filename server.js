@@ -346,5 +346,8 @@ server.ref();
 const { startChannelMessageWorker } = require('./services/channelMessageWorker.service');
 const stopChannelMessageWorker = startChannelMessageWorker();
 server.on('close', stopChannelMessageWorker);
+const { startAiUsageReconciliationMonitor } = require('./services/aiUsageReconciliation.service');
+const stopAiUsageMonitor = startAiUsageReconciliationMonitor();
+server.on('close', stopAiUsageMonitor);
 
 module.exports = { app, server };
