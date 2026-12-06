@@ -21,7 +21,7 @@ router.post('/', async (req, res) => {
             .select('subscription_id').eq('old_provider_subscription_id',id)
             .not('activated_at','is',null).order('activated_at',{ascending:false}).limit(1).maybeSingle());
           const archived = historical ? null : await service.result(deps.db.from('billing_subscription_attempt_archive')
-            .select('subscription_id,trial_ends_at').eq('provider_subscription_id',id).maybeSingle());
+            .select('subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('provider_subscription_id',id).maybeSingle());
           const closed = historical || archived ? null : await service.result(deps.db.from('billing_mandate_replacements')
             .select('subscription_id,provider_plan_id,scheduled_start_at')
             .eq('provider_subscription_id',id).is('activated_at',null).not('closed_at','is',null).maybeSingle());
@@ -34,7 +34,7 @@ router.post('/', async (req, res) => {
           const old = await deps.gateway.get(id);
           if (old?.id !== id) return res.sendStatus(503);
           if (archived || closed) {
-            const plan = closed ? closed.provider_plan_id : current.provider_plan_id;
+            const plan = closed ? closed.provider_plan_id : archived.provider_plan_id || current.provider_plan_id;
             const start = closed ? closed.scheduled_start_at : archived.trial_ends_at;
             const terminal = closed ? ['cancelled','expired','completed'] : ['cancelled','expired'];
             if (!terminal.includes(old.status) || old.plan_id !== plan ||
@@ -46,7 +46,7 @@ router.post('/', async (req, res) => {
             .eq('subscription_id',owner.subscription_id).eq('provider_subscription_id',id));
           const recorded = new Set(rows.map(row=>row.invoice_id));
           if (invoices.items.some(invoice => !recorded.has(invoice.id) &&
-            service.isRecurringPaidInvoice(invoice, current.amount_paise))) {
+            service.isRecurringPaidInvoice(invoice, archived?.amount_paise ?? current.amount_paise))) {
             await service.result(deps.db.from('billing_subscriptions').update({review_required:true}).eq('id',current.id));
             return res.sendStatus(503);
           }

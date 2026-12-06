@@ -111,6 +111,13 @@ async function reconcile(s,{db,gateway}){
  }
  return result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
 }
+async function verifiedProviderPlan(plan,gateway){
+ const config=JSON.parse(process.env.RAZORPAY_TEST_PLAN_IDS||'{}');const providerPlan=config[plan.id];
+ if(!/^plan_[a-zA-Z0-9]+$/.test(providerPlan||''))throw new Error('plan_not_configured');
+ const remotePlan=await gateway.plan(providerPlan);
+ if(remotePlan.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||remotePlan.item?.currency!==plan.currency)throw new Error('plan_mismatch');
+ return providerPlan;
+}
 async function start({brandId,userId,planId,consentVersion},deps=dependencies()){
  const {db,gateway}=deps;
  if(brandId==='teviq' || consentVersion!==CONSENT)throw new Error('consent_required');
@@ -119,10 +126,7 @@ async function start({brandId,userId,planId,consentVersion},deps=dependencies())
  if(existing){if(existing.owner_user_id!==userId || existing.plan_version!==planId)throw new Error('subscription_exists');return existing;}
  const access=await result(db.from('ai_trial_limits').select('*').eq('brand_id',brandId).maybeSingle());
  if(access && (access.access_mode==='internal'||(access.access_mode==='paid'&&Date.parse(access.ends_at)>Date.now())))throw new Error('existing_access');
- const config=JSON.parse(process.env.RAZORPAY_TEST_PLAN_IDS||'{}');const providerPlan=config[plan.id];
- if(!/^plan_[a-zA-Z0-9]+$/.test(providerPlan||''))throw new Error('plan_not_configured');
- const remotePlan=await gateway.plan(providerPlan);
- if(remotePlan.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||remotePlan.item?.currency!==plan.currency)throw new Error('plan_mismatch');
+ const providerPlan=await verifiedProviderPlan(plan,gateway);
  const {id:version,name,duration_days,...snapshot}=plan;
  let s=await result(db.from('billing_subscriptions').insert({...snapshot,id:randomUUID(),brand_id:brandId,owner_user_id:userId,plan_version:version,provider_plan_id:providerPlan,consent_version:CONSENT,...newTrialWindow()}).select().single());
  // Persist intent before remote call. Never automatically recreate after a timeout.
@@ -135,7 +139,7 @@ function isRecurringPaidInvoice(invoice, planAmount) {
  return invoice.status==='paid' &&
   (invoice.amount===planAmount || Number.isSafeInteger(invoice.billing_start) || Number.isSafeInteger(invoice.billing_end));
 }
-async function restart({brandId,userId,consentVersion},deps=dependencies()){
+async function restart({brandId,userId,consentVersion,planId},deps=dependencies()){
  if(consentVersion!==CONSENT)throw new Error('consent_required');
  const {db,gateway}=deps;
  const s=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
@@ -149,8 +153,13 @@ async function restart({brandId,userId,consentVersion},deps=dependencies()){
  if(invoices.items.some(invoice=>isRecurringPaidInvoice(invoice,s.amount_paise))){
   await flagPaymentReview(db,s.id);throw new Error('payment_requires_review');
  }
+ const changingPlan=planId !== undefined && planId !== s.plan_version;
+ const plan=plans.find(item=>item.id===planId);
+ if(changingPlan && !plan)throw new Error('invalid_plan');
+ const args={p_id:s.id,p_provider:s.provider_subscription_id,p_consent:CONSENT};
+ if(changingPlan)args.p_plan={...plan,provider_plan_id:await verifiedProviderPlan(plan,gateway)};
  await result(db.from('billing_subscriptions').update({provider_status:remote.status,retry_required:true}).eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
- await result(db.rpc('restart_subscription_setup',{p_id:s.id,p_provider:s.provider_subscription_id,p_consent:CONSENT}));
+ await result(db.rpc(changingPlan?'restart_subscription_with_plan':'restart_subscription_setup',args));
  let next=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  // An ambiguous create timeout is recovered by reconciliation, never by
  // sending another create request for the same attempt.

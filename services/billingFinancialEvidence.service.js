@@ -56,23 +56,23 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
 }
 async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
  const [archive,replacements,ledger]=await Promise.all([
-  result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at').eq('subscription_id',subscription.id).limit(21)),
+  result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_mandate_replacements').select('old_provider_subscription_id,provider_subscription_id,provider_plan_id,scheduled_start_at,activated_at,closed_at').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_subscription_payments').select('invoice_id,payment_id,amount_paise,provider_subscription_id,period_start,period_end').eq('subscription_id',subscription.id).limit(101))
  ]);
  if(!Array.isArray(archive)||!Array.isArray(replacements)||!Array.isArray(ledger)||archive.length>=21||replacements.length>=21||ledger.length>=101)
   throw evidenceError('Recorded mandate history exceeds the review limit.');
  const mandates=new Map();
- function add(id,planId,startAt,kind){
+ function add(id,planId,startAt,kind,amount=subscription.amount_paise){
   if(!/^sub_[a-zA-Z0-9]+$/.test(id||'')||!Number.isFinite(Date.parse(startAt)))
    throw evidenceError('A recorded mandate is missing identity or scheduling evidence.');
   const previous=mandates.get(id);
   if(previous&&(previous.planId!==planId||Date.parse(previous.startAt)!==Date.parse(startAt)))
    throw evidenceError('Recorded mandate history contains conflicting identities.');
-  if(!previous)mandates.set(id,{id,planId,startAt,kind});
+  if(!previous)mandates.set(id,{id,planId,startAt,kind,amount});
  }
  add(subscription.provider_subscription_id,subscription.provider_plan_id,subscription.provider_start_at||subscription.trial_ends_at,'current');
- for(const item of archive)add(item.provider_subscription_id,subscription.provider_plan_id,item.trial_ends_at,'earlier_attempt');
+ for(const item of archive)add(item.provider_subscription_id,item.provider_plan_id || subscription.provider_plan_id,item.trial_ends_at,'earlier_attempt',item.amount_paise ?? subscription.amount_paise);
  for(const item of replacements){
   // A timed-out create can have an unlinked provider mandate. Do not declare
   // the recorded history complete until reconciliation recovers its identity.
@@ -91,7 +91,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
   if(remote?.id!==mandate.id||remote.plan_id!==mandate.planId||remote.quantity!==1||
    remote.start_at*1000!==Date.parse(mandate.startAt)||!/^[a-z_]{1,30}$/.test(remote.status||''))
    throw evidenceError('Provider mandate did not match the recorded history.');
-  const financial=await inspectCurrentMandate({subscription:{...subscription,provider_subscription_id:mandate.id},gateway,
+  const financial=await inspectCurrentMandate({subscription:{...subscription,provider_subscription_id:mandate.id,amount_paise:mandate.amount},gateway,
    ledger:ledger.filter(row=>row.provider_subscription_id===mandate.id),budget});
   for(const invoice of financial.paidInvoices){
    if(paymentIds.has(invoice.paymentId)||invoiceIds.has(invoice.invoiceId))throw evidenceError('Payment evidence was reused across mandates.');
