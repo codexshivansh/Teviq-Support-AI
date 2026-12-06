@@ -139,7 +139,8 @@ async function restart({brandId,userId,consentVersion},deps=dependencies()){
  if(consentVersion!==CONSENT)throw new Error('consent_required');
  const {db,gateway}=deps;
  const s=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
- if(!s.retry_required || s.review_required || s.access_started_at || s.paid_until || !s.provider_subscription_id)throw new Error('retry_requires_review');
+ const cancelledBeforeTrial = s.provider_status === 'cancelled' && Boolean(s.cancelled_at);
+ if((!s.retry_required && !cancelledBeforeTrial) || s.review_required || s.access_started_at || s.paid_until || !s.provider_subscription_id)throw new Error('retry_requires_review');
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
  if(!['cancelled','expired'].includes(remote.status))throw new Error('old_mandate_not_closed');
@@ -148,7 +149,7 @@ async function restart({brandId,userId,consentVersion},deps=dependencies()){
  if(invoices.items.some(invoice=>isRecurringPaidInvoice(invoice,s.amount_paise))){
   await flagPaymentReview(db,s.id);throw new Error('payment_requires_review');
  }
- await result(db.from('billing_subscriptions').update({provider_status:remote.status}).eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
+ await result(db.from('billing_subscriptions').update({provider_status:remote.status,retry_required:true}).eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
  await result(db.rpc('restart_subscription_setup',{p_id:s.id,p_provider:s.provider_subscription_id,p_consent:CONSENT}));
  let next=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  // An ambiguous create timeout is recovered by reconciliation, never by
