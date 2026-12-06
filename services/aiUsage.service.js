@@ -4,6 +4,10 @@ const MODEL_PRICES_USD_PER_MILLION = {
   'openai/gpt-oss-20b': { input: 0.075, output: 0.30 }
 };
 
+function fundedUsageEnabled() {
+  return process.env.AI_FUNDED_USAGE_ENABLED === 'true';
+}
+
 function meteringEnabled() {
   return process.env.AI_TRIAL_METERING_ENABLED === 'true';
 }
@@ -34,6 +38,9 @@ async function rest(path, options = {}) {
 }
 
 async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens }) {
+  if (fundedUsageEnabled() && !meteringEnabled()) {
+    throw new Error('Funded usage requires AI metering');
+  }
   if (!meteringEnabled()) return null;
   if (!brandId) throw new Error('AI usage requires a brand ID');
   const id = randomUUID();
@@ -47,15 +54,20 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
   if (!Number.isSafeInteger(globalMaxTokens) || globalMaxTokens < 1 || globalMaxTokens > 2147483647) {
     throw new Error('Invalid global AI token capacity');
   }
-  const result = await rest('rpc/reserve_ai_usage', {
+  const funded = fundedUsageEnabled();
+  const rate = Number(process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION);
+  if (funded && (!Number.isSafeInteger(rate) || rate < 1)) {
+    throw new Error('Funded AI usage rate is not configured');
+  }
+  const result = await rest(funded ? 'rpc/reserve_funded_ai_usage' : 'rpc/reserve_ai_usage', {
     method: 'POST',
     body: JSON.stringify({
       p_id: id,
-      p_brand_id: brandId,
+      ...(funded ? { p_brand: brandId } : { p_brand_id: brandId }),
       p_channel: channel,
       p_model: model,
-      p_reserved_tokens: reservedTokens,
-      p_global_max_tokens: globalMaxTokens
+      ...(funded ? { p_max_tokens: reservedTokens, p_global_daily_max: globalMaxTokens, p_rate: rate }
+        : { p_reserved_tokens: reservedTokens, p_global_max_tokens: globalMaxTokens })
     })
   });
   if (result !== 'allowed') {
@@ -64,7 +76,7 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
     error.limitReason = result;
     throw error;
   }
-  return { id };
+  return { id, funded };
 }
 
 async function finishAiCall(reservation, usage) {
@@ -74,13 +86,14 @@ async function finishAiCall(reservation, usage) {
     Number.isSafeInteger(usage?.prompt_tokens) && usage.prompt_tokens >= 0 &&
     Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens >= 0 &&
     total === usage.prompt_tokens + usage.completion_tokens;
-  await rest('rpc/finish_ai_usage', {
+  await rest(reservation.funded ? 'rpc/settle_funded_ai_usage' : 'rpc/finish_ai_usage', {
     method: 'POST',
     body: JSON.stringify({
       p_id: reservation.id,
-      p_prompt_tokens: known ? Math.max(0, Number(usage?.prompt_tokens) || 0) : null,
-      p_completion_tokens: known ? Math.max(0, Number(usage?.completion_tokens) || 0) : null,
-      p_total_tokens: known ? total : null
+      ...(reservation.funded ? { p_prompt: known ? usage.prompt_tokens : null,
+        p_completion: known ? usage.completion_tokens : null, p_total: known ? total : null }
+        : { p_prompt_tokens: known ? usage.prompt_tokens : null,
+          p_completion_tokens: known ? usage.completion_tokens : null, p_total_tokens: known ? total : null })
     })
   });
 }

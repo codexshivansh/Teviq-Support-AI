@@ -1,0 +1,44 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { PGlite } = require('@electric-sql/pglite');
+
+(async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`create role anon; create role authenticated; create role service_role;
+      create table brands(id text primary key); insert into brands values('a'),('b');
+      create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,access_started_at timestamptz,trial_ends_at timestamptz);
+      create table billing_subscription_payments(subscription_id uuid,payment_id text primary key,period_start timestamptz,period_end timestamptz);
+      create function billing_channel_allowed(text,text) returns boolean language sql as $$select true$$;`);
+    for (const file of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql',
+      '0037_add_internal_ai_access.sql','0064_wallet_usage_foundation.sql',
+      '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
+      '0067_prevent_trial_wallet_spend.sql']) {
+      await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
+    }
+    await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
+      max_calls_per_day,max_tokens_per_day) values('a',true,'paid',now()-interval '1 hour',now()+interval '3 days',10,1000)`);
+    await db.query(`insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
+      values($1,'a',now()-interval '1 hour',now()+interval '3 days',100)`, [randomUUID()]);
+    const reserve = (id,tokens) => db.query(`select reserve_funded_ai_usage($1,'a','widget','model',$2,10000,1000000) as state`,[id,tokens]);
+    assert.equal((await reserve(randomUUID(),80)).rows[0].state,'allowed');
+    await assert.rejects(reserve(randomUUID(),30),/insufficient_credit/);
+    assert.equal((await db.query(`select count(*)::int as n from ai_usage_events`)).rows[0].n,1,
+      'rejected wallet reservation rolls back daily usage');
+    await db.query(`select post_wallet_credit($1,'a','captured-test',100)`, [randomUUID()]);
+    await db.exec("update ai_trial_limits set access_mode='trial' where brand_id='a'");
+    await assert.rejects(reserve(randomUUID(),30),/included_limit/);
+    await db.exec("update ai_trial_limits set access_mode='paid' where brand_id='a'");
+    const id=randomUUID();
+    assert.equal((await reserve(id,30)).rows[0].state,'allowed');
+    assert.equal((await db.query('select settle_funded_ai_usage($1,10,15,25) as state',[id])).rows[0].state,'settled');
+    assert.equal((await db.query('select settle_funded_ai_usage($1,10,15,25) as state',[id])).rows[0].state,'already_settled');
+    assert.deepEqual((await db.query(`select available_subpaise,reserved_subpaise from ai_credit_accounts where brand_id='a'`)).rows[0],
+      {available_subpaise:95,reserved_subpaise:0});
+    await db.exec('set role authenticated');
+    await assert.rejects(reserve(randomUUID(),1));
+    await db.exec('reset role');
+    console.log('PASS funded reservation shares daily gate, rejects unfunded calls atomically and settles once');
+  } finally { await db.close(); }
+})().catch(error=>{console.error(error);process.exitCode=1;});

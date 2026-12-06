@@ -13,11 +13,11 @@ Source of truth: the two v1 architecture documents on the user's Desktop and sub
 
 ## Current verified state
 
-- Migrations 0064 and 0065 were applied to isolated staging Supabase and pushed to staging branch.
+- Migrations 0064–0067 were applied to isolated staging Supabase and pushed to staging branch.
 - Flagged billing reconciliation can record idempotent trial and paid usage cycles. AI_WALLET_FOUNDATION_ENABLED defaults to false.
 - Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
 - Existing daily metering regression test passed before wallet activation.
-- Wallet SQL reservation and settlement pass focused embedded database tests, but Groq integration and hosted concurrent calls are pending.
+- Funded SQL reservation now shares one transaction with the existing daily safety check. Groq uses this path only when AI_FUNDED_USAGE_ENABLED is true and a fixed-point rate is configured. Focused embedded database tests pass; hosted concurrent calls, lifecycle gates and interrupted-call recovery remain pending.
 - Customer and admin wallet flows are not deployed.
 
 ## Open external dependencies
