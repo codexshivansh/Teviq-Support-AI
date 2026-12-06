@@ -25,6 +25,7 @@ Source of truth: the two v1 architecture documents on the user's Desktop and sub
 When funded usage is enabled outside production, reservations still in `reserved` or `unknown` after five minutes are logged by the worker. The protected `GET /internal/ai-usage-issues` endpoint lists up to 100 oldest rows. An operator must compare the request with authoritative Groq logs and billing evidence, then record actual token counts and an evidence reference using the service-only `reconcile_unknown_funded_usage` RPC. A missing response or a timeout is not proof of zero usage. The worker does not release or charge credit, and there is no automated provider evidence lookup yet.
 - Customer and admin wallet flows are not deployed.
 - Phase 2 timing correction: migration 0071 separates exactly 72 hours of AI trial access from the unchanged 78-hour scheduled first debit. The API now exposes `trialAccessEndsAt` and `firstChargeAt` separately. Staging migration and lifecycle tests pass; dashboard source is updated locally but has pre-existing uncommitted changes and is not deployed.
+- Phase 2 grace foundation: migration 0072 permits a 48-hour prepaid-only grace solely after a previously verified paid cycle and a post-due provider status check showing pending/halted renewal. First trial conversion, cancellation, review cases and the legacy unfunded AI path stay closed. It uses the existing daily limit, never allocates included tokens during grace, and still needs customer spending caps and hosted validation before activation.
 
 ## Open external dependencies
 

@@ -1,0 +1,68 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const { randomUUID } = require('node:crypto');
+const { PGlite } = require('@electric-sql/pglite');
+
+(async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`create role anon; create role authenticated; create role service_role;
+      create table brands(id text primary key); insert into brands values('a'),('b');
+      create table billing_subscriptions(id uuid primary key,brand_id text unique,
+        plan_version text,access_started_at timestamptz,trial_ends_at timestamptz,
+        paid_until timestamptz,cancel_requested_at timestamptz,cancelled_at timestamptz,
+        review_required boolean not null default false,provider_status text,
+        last_checked_at timestamptz,features jsonb);
+      create table billing_subscription_payments(subscription_id uuid,payment_id text primary key,
+        period_start timestamptz,period_end timestamptz);
+      create function billing_channel_allowed(p_brand text,p_channel text)
+        returns boolean language plpgsql as $$begin return exists(select 1 from ai_trial_limits
+        where brand_id=p_brand and enabled and access_mode='paid'
+          and starts_at<=now() and ends_at>now()); end $$;`);
+    for (const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql',
+      '0037_add_internal_ai_access.sql','0064_wallet_usage_foundation.sql',
+      '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
+      '0067_prevent_trial_wallet_spend.sql','0068_reconcile_unknown_funded_usage.sql',
+      '0069_prioritize_released_included_tokens.sql','0072_verified_renewal_grace.sql']) {
+      await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
+    }
+    const subscriptionId = randomUUID();
+    const cycleId = randomUUID();
+    const due = new Date(Date.now() - 3600000).toISOString();
+    await db.query(`insert into billing_subscriptions(id,brand_id,plan_version,access_started_at,
+      trial_ends_at,paid_until,provider_status,last_checked_at,features)
+      values($1,'a','starter-test-v1',now()-interval '32 days',now()-interval '31 days',
+      $2,'pending',now(),'["widget","whatsapp","instagram"]')`, [subscriptionId,due]);
+    await db.query(`insert into ai_usage_cycles(id,brand_id,subscription_id,period_start,
+      period_end,included_allowance,cycle_kind,source_payment_id)
+      values($1,'a',$2,$3::timestamptz-interval '30 days',$3,100,'paid','pay-old')`,
+    [cycleId,subscriptionId,due]);
+    await db.query(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
+      ends_at,max_calls_per_day,max_tokens_per_day)
+      values('a',true,'paid',now()-interval '31 days',$1,50,5000)`,[due]);
+    await db.query("select post_wallet_credit($1,'a','verified-credit',100)", [randomUUID()]);
+    assert.equal((await db.query("select billing_grace_eligible('a','instagram') as allowed")).rows[0].allowed,true);
+    assert.equal((await db.query("select reserve_ai_usage($1,'a','widget','model',80,10000) as state",
+      [randomUUID()])).rows[0].state,'paid_access_inactive', 'unfunded legacy path stays closed');
+
+    const id = randomUUID();
+    assert.equal((await db.query(`select reserve_funded_ai_usage($1,'a','instagram','model',80,10000,1000000) as state`,
+      [id])).rows[0].state,'allowed');
+    const reservation = (await db.query('select included_reserved,credit_reserved_subpaise,grace_reservation from ai_wallet_reservations where id=$1',[id])).rows[0];
+    assert.deepEqual(reservation,{included_reserved:0,credit_reserved_subpaise:80,grace_reservation:true});
+    assert.equal((await db.query('select settle_funded_ai_usage($1,10,10,20) as state',[id])).rows[0].state,'settled');
+    assert.equal((await db.query("select included_used from ai_usage_cycles where brand_id='a'")).rows[0].included_used,0);
+    assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,80);
+
+    await db.query(`update billing_subscriptions set paid_until=now()-interval '49 hours' where id=$1`,[subscriptionId]);
+    assert.equal((await db.query("select billing_grace_eligible('a','widget') as allowed")).rows[0].allowed,false);
+    assert.notEqual((await db.query(`select reserve_funded_ai_usage($1,'a','widget','model',10,10000,1000000) as state`,
+      [randomUUID()])).rows[0].state,'allowed');
+    await db.query(`update billing_subscriptions set paid_until=$2,cancel_requested_at=now() where id=$1`,[subscriptionId,due]);
+    assert.equal((await db.query("select billing_grace_eligible('a','widget') as allowed")).rows[0].allowed,false);
+    await db.exec('set role authenticated');
+    await assert.rejects(db.query("select billing_grace_eligible('a','widget')"));
+    await db.exec('reset role');
+    console.log('PASS verified renewal grace: prepaid only, daily safety, 48-hour expiry, cancellation and RPC isolation');
+  } finally { await db.close(); }
+})().catch(error => { console.error(error); process.exitCode = 1; });
