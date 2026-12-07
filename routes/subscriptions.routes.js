@@ -47,7 +47,12 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
   const s=await service.result(db.from('billing_subscriptions').select('*')
    .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
   if(!s)return res.sendStatus(404);
-  const quote=quotePlanChange(s,req.query.targetPlanId);
+  const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
+  const period=target?.amount_paise>s.amount_paise && s.paid_until
+   ? await service.result(db.from('billing_subscription_payments').select('period_start,period_end,amount_paise')
+      .eq('subscription_id',s.id).eq('period_end',s.paid_until).maybeSingle())
+   : null;
+  const quote=quotePlanChange(s,req.query.targetPlanId,Date.now(),period);
   return res.json({quote,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
  }catch{return res.status(409).json({message:'A plan-change estimate is unavailable for this subscription.'});}
 });

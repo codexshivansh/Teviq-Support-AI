@@ -1,12 +1,31 @@
 const { plans } = require('./billingCatalog.service');
+const allowances = { 'starter-test-v1': 1_000_000, 'standard-test-v1': 3_000_000, 'growth-test-v1': 6_000_000 };
 
-function quotePlanChange(subscription, targetPlanId, now = Date.now()) {
+function prorateUpgrade(subscription, current, target, period, now) {
+  const start = Date.parse(period?.period_start);
+  const end = Date.parse(period?.period_end);
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start > now || end <= now || end !== Date.parse(subscription.paid_until) ||
+      period.amount_paise !== subscription.amount_paise) throw new Error('verified_paid_period_required');
+  const remaining = BigInt(end - now);
+  const duration = BigInt(end - start);
+  const base = BigInt(target.amount_paise - current.amount_paise) * remaining;
+  return {
+    periodStart: new Date(start).toISOString(),
+    periodEnd: new Date(end).toISOString(),
+    // Display estimate rounded once to paise. Final charge policy is independent.
+    estimatedAdditionalBasePaise: Number((2n * base + duration) / (2n * duration)),
+    includedTokenIncrement: Number(BigInt(allowances[target.id] - allowances[current.id]) * remaining / duration)
+  };
+}
+
+function quotePlanChange(subscription, targetPlanId, now = Date.now(), period) {
   const current = plans.find(plan => plan.id === subscription.plan_version);
   const target = plans.find(plan => plan.id === targetPlanId);
   if (!current || !target || current.id === target.id) throw new Error('invalid_plan_change');
   const paidUntil = Date.parse(subscription.paid_until);
   const accessStarted = Date.parse(subscription.access_started_at);
-  if (!Number.isFinite(now) || !Number.isFinite(paidUntil) || !Number.isFinite(accessStarted) ||
+  if (!Number.isSafeInteger(now) || !Number.isFinite(paidUntil) || !Number.isFinite(accessStarted) ||
       accessStarted > now || paidUntil <= accessStarted) throw new Error('paid_subscription_required');
   if (subscription.review_required || subscription.cancel_requested_at || subscription.cancelled_at ||
       !subscription.access_started_at || !subscription.paid_until ||
@@ -23,6 +42,7 @@ function quotePlanChange(subscription, targetPlanId, now = Date.now()) {
     currentMonthlyBasePaise: current.amount_paise,
     targetMonthlyBasePaise: target.amount_paise,
     additionalBaseAmountPaise: upgrade ? target.amount_paise - current.amount_paise : 0,
+    ...(upgrade ? { proration: prorateUpgrade(subscription, current, target, period, now) } : {}),
     currentAccessEndsAt: subscription.paid_until,
     proposedEffectiveAt: upgrade ? 'after_verified_extra_payment_and_mandate_replacement' : subscription.paid_until,
     requiresFreshMandate: true,
