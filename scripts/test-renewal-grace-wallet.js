@@ -27,7 +27,8 @@ const { PGlite } = require('@electric-sql/pglite');
       '0073_exclude_funded_usage_from_cycle_backfill.sql',
       '0074_atomic_additional_usage_caps.sql','0075_spending_policy_audit.sql',
       '0076_verified_wallet_recharges.sql','0077_wallet_recharge_review.sql',
-      '0078_freeze_disputed_prepaid_spend.sql']) {
+      '0078_freeze_disputed_prepaid_spend.sql',
+      '0080_auditable_funded_usage_split.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
     }
     const subscriptionId = randomUUID();
@@ -55,6 +56,10 @@ const { PGlite } = require('@electric-sql/pglite');
     const reservation = (await db.query('select included_reserved,credit_reserved_subpaise,grace_reservation from ai_wallet_reservations where id=$1',[id])).rows[0];
     assert.deepEqual(reservation,{included_reserved:0,credit_reserved_subpaise:80,grace_reservation:true});
     assert.equal((await db.query('select settle_funded_ai_usage($1,10,10,20) as state',[id])).rows[0].state,'settled');
+    assert.deepEqual((await db.query(`select included_tokens_used,prepaid_tokens_used,
+      credit_spent_subpaise from ai_wallet_reservations where id=$1`,[id])).rows[0],
+      {included_tokens_used:0,prepaid_tokens_used:20,credit_spent_subpaise:20});
+    assert.equal((await db.query('select settle_funded_ai_usage($1,10,10,20) as state',[id])).rows[0].state,'already_settled');
     assert.equal((await db.query("select included_used from ai_usage_cycles where brand_id='a'")).rows[0].included_used,0);
     assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,80);
     await db.query("select update_ai_spending_caps('a','owner-a',25,25,'Asia/Kolkata')");
@@ -66,6 +71,9 @@ const { PGlite } = require('@electric-sql/pglite');
     await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','whatsapp','model',1,10000,1000000)`,
       [randomUUID()]),/daily_spending_cap/);
     assert.equal((await db.query('select settle_funded_ai_usage($1,1,1,2) as state',[cappedId])).rows[0].state,'settled');
+    assert.deepEqual((await db.query(`select included_tokens_used,prepaid_tokens_used,
+      credit_spent_subpaise from ai_wallet_reservations where id=$1`,[cappedId])).rows[0],
+      {included_tokens_used:0,prepaid_tokens_used:2,credit_spent_subpaise:2});
     assert.equal((await db.query(`select reserve_funded_ai_usage($1,'a','whatsapp','model',3,10000,1000000) as state`,
       [randomUUID()])).rows[0].state,'allowed','settlement refund restores cap headroom');
     await db.query("select update_ai_spending_caps('a','owner-a',100,24,'Asia/Kolkata')");
@@ -78,6 +86,17 @@ const { PGlite } = require('@electric-sql/pglite');
       [subscriptionId])).rows[0].id;
     assert.equal((await db.query('select included_used from ai_usage_cycles where id=$1',[renewedCycle])).rows[0].included_used,0,
       'already paid grace usage must not also reduce new included tokens');
+    await db.query("update ai_spending_policies set daily_cap_subpaise=null,cycle_cap_subpaise=null where brand_id='a'");
+    await db.query('update ai_usage_cycles set included_allowance=20 where id=$1',[renewedCycle]);
+    await db.query("update ai_trial_limits set ends_at=now()+interval '29 days' where brand_id='a'");
+    await db.query("update billing_subscriptions set paid_until=now()+interval '29 days',provider_status='active' where id=$1",[subscriptionId]);
+    const mixedId=randomUUID();
+    assert.equal((await db.query("select reserve_wallet_usage($1,'a','widget','model',40,1000000) as state",[mixedId])).rows[0].state,'allowed');
+    assert.equal((await db.query('select settle_wallet_usage($1,30) as state',[mixedId])).rows[0].state,'settled');
+    assert.deepEqual((await db.query(`select included_tokens_used,prepaid_tokens_used,
+      credit_spent_subpaise from ai_wallet_reservations where id=$1`,[mixedId])).rows[0],
+      {included_tokens_used:20,prepaid_tokens_used:10,credit_spent_subpaise:10});
+    await db.query('update ai_usage_cycles set included_allowance=1000000 where id=$1',[renewedCycle]);
     await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,
       tax_paise,total_paise,provider_order_id,provider_payment_id,status,review_required)
       values($1,'a','owner-a',10000,1800,11800,'order_disputed','pay_disputed','paid',true)`,[randomUUID()]);
