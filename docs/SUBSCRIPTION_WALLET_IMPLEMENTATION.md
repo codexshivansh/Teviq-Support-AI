@@ -65,6 +65,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Wallet quote integrity: the staging checkout requires the exact tax rate and total shown on the customer quote before creating an intent or calling Razorpay. Empty or malformed tax settings fail closed; explicitly configured zero remains valid. Recharge amounts that cannot be represented by the bigint wallet ledger are rejected, and reviewed open orders cannot be reopened. Tests cover stale and missing quote fields, reviewed orders, trial/expired denial, grace eligibility, and verified settlement/replay. Dashboard tests and its isolated build passed. The approved tax setting and a successful hosted paid/grace checkout still require verification.
 
+- Wallet quote checkout release: staging Render served `03a21a4` and rejected an unauthenticated recharge with 401. Dashboard commit `f5e4464` reached READY on staging Vercel preview `dpl_6jTBzEf8NbjY3pwp7spxU3m18kgK`. The companion wallet architecture now explicitly requires a refreshed quote if tax or total changes before order creation. No hosted recharge was created in this release check.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
