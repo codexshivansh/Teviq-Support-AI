@@ -7,10 +7,21 @@ const cycle={id:'cycle-a',brand_id:'a',cycle_kind:'paid',
  period_start:new Date(now-86400000).toISOString(),
  period_end:new Date(now+86400000).toISOString(),
  included_allowance:1000,included_used:200,included_reserved:50};
+const exactColumns={
+ ai_credit_accounts:['available_subpaise','reserved_subpaise'],
+ ai_usage_cycles:['included_allowance','included_used','included_reserved'],
+ ai_spending_policies:['daily_cap_subpaise','cycle_cap_subpaise'],
+ ai_credit_ledger:['amount_subpaise'],
+ ai_wallet_recharges:['net_paise','tax_paise','total_paise']
+};
 const db={
  from(table){
   const filters=[];
-  const query={select(){return this;},eq(key,value){filters.push([key,value]);return this;},
+  const query={select(columns){
+    if(columns!=='id')for(const column of exactColumns[table]||[])
+     assert.ok(columns.split(',').includes(`${column}::text`));
+    return this;
+   },eq(key,value){filters.push([key,value]);return this;},
    lte(key,value){filters.push([key,`lte:${value}`]);return this;},
    gt(key,value){filters.push([key,`gt:${value}`]);return this;},
    order(){return this;},limit(){return this;},maybeSingle(){return this;},
@@ -21,11 +32,11 @@ const db={
     if(brand==='a'&&table==='billing_subscriptions'&&owner==='owner-a')data=subscription;
     if(brand==='a'&&table==='ai_usage_cycles'&&
      Date.parse(cycle.period_start)<=now&&Date.parse(cycle.period_end)>now)data=cycle;
-    if(brand==='a'&&table==='ai_credit_accounts')data={available_subpaise:500000,
+    if(brand==='a'&&table==='ai_credit_accounts')data={available_subpaise:'9007199254740993',
      reserved_subpaise:1000};
     if(brand==='a'&&table==='ai_spending_policies')data={daily_cap_subpaise:0,
      cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata'};
-    if(brand==='a'&&table==='ai_credit_ledger')data=[{id:'entry',amount_subpaise:-1000}];
+    if(brand==='a'&&table==='ai_credit_ledger')data=[{id:'entry',amount_subpaise:'-9007199254740993'}];
     if(brand==='a'&&table==='ai_wallet_recharges')
      data=filters.some(([key])=>key==='review_required')?null:[];
     return Promise.resolve({data,error:null}).then(resolve);
@@ -38,10 +49,10 @@ const db={
  await assert.rejects(wallet.summary({brandId:'a',userId:'other'},{db}),/subscription_not_found/);
  const state=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
- assert.equal(state.balance.availableSubpaise,'500000');
+ assert.equal(state.balance.availableSubpaise,'9007199254740993');
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
  assert.equal(state.prepaidSpendHold,false);
- assert.equal(state.transactions[0].amount_subpaise,'-1000');
+ assert.equal(state.transactions[0].amount_subpaise,'-9007199254740993');
  cycle.period_end=new Date(now-1000).toISOString();
  subscription.paid_until=cycle.period_end;
  db.rpc=async(name)=>({data:name==='billing_grace_eligible',error:null});

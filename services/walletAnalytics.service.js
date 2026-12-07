@@ -42,7 +42,7 @@ async function analytics({brandId,userId,from,to},deps=dependencies()){
   for(let index=0;index<completed.length;index+=100){
    const ids=completed.slice(index,index+100).map(row=>row.id);
    const result=await db.from('ai_wallet_reservations')
-    .select('id,status,actual_tokens,included_tokens_used,prepaid_tokens_used,credit_spent_subpaise')
+    .select('id,status,actual_tokens,included_tokens_used,prepaid_tokens_used,credit_spent_subpaise::text')
     .eq('brand_id',brandId).in('id',ids);
    if(result.error)throw result.error;
    for(const row of result.data||[])funding.set(row.id,row);
@@ -67,6 +67,8 @@ async function analytics({brandId,userId,from,to},deps=dependencies()){
         reservation.credit_spent_subpaise===null)throw new Error('inconsistent_funded_usage');
      const usedIncluded=BigInt(reservation.included_tokens_used);
      const usedPrepaid=BigInt(reservation.prepaid_tokens_used);
+     if(typeof reservation.credit_spent_subpaise!=='string'||
+        !/^\d+$/.test(reservation.credit_spent_subpaise))throw new Error('inconsistent_funded_usage');
      const spent=BigInt(reservation.credit_spent_subpaise);
      if(usedIncluded<0n||usedPrepaid<0n||spent<0n||usedIncluded+usedPrepaid!==amount)
       throw new Error('inconsistent_funded_usage');

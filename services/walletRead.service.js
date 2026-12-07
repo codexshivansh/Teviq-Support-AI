@@ -19,16 +19,16 @@ async function summary({brandId,userId},deps=dependencies()){
  if(!subscription)throw new Error('subscription_not_found');
  const now=Date.now();
  const [account,activeCycle,policy,ledger,recharges,spendHold]=await Promise.all([
-  result(db.from('ai_credit_accounts').select('available_subpaise,reserved_subpaise')
+  result(db.from('ai_credit_accounts').select('available_subpaise::text,reserved_subpaise::text')
    .eq('brand_id',brandId).maybeSingle()),
-  result(db.from('ai_usage_cycles').select('id,period_start,period_end,cycle_kind,included_allowance,included_used,included_reserved')
+  result(db.from('ai_usage_cycles').select('id,period_start,period_end,cycle_kind,included_allowance::text,included_used::text,included_reserved::text')
    .eq('brand_id',brandId).lte('period_start',new Date(now).toISOString())
    .gt('period_end',new Date(now).toISOString()).maybeSingle()),
-  result(db.from('ai_spending_policies').select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
+  result(db.from('ai_spending_policies').select('daily_cap_subpaise::text,cycle_cap_subpaise::text,business_timezone,updated_at')
    .eq('brand_id',brandId).maybeSingle()),
-  result(db.from('ai_credit_ledger').select('id,entry_type,amount_subpaise,reference,created_at')
+  result(db.from('ai_credit_ledger').select('id,entry_type,amount_subpaise::text,reference,created_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(50)),
-  result(db.from('ai_wallet_recharges').select('id,net_paise,tax_paise,total_paise,status,review_required,created_at,paid_at')
+  result(db.from('ai_wallet_recharges').select('id,net_paise::text,tax_paise::text,total_paise::text,status,review_required,created_at,paid_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20)),
   result(db.from('ai_wallet_recharges').select('id').eq('brand_id',brandId)
    .eq('status','paid').eq('review_required',true).limit(1).maybeSingle())

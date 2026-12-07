@@ -10,14 +10,17 @@ const events=[
  {id:'6',brand_id:'a',usage_day:'2026-12-07',channel:'widget',status:'completed',total_tokens:10}
 ];
 const reservations=[
- {id:'1',brand_id:'a',status:'settled',actual_tokens:80,included_tokens_used:80,prepaid_tokens_used:0,credit_spent_subpaise:0},
- {id:'2',brand_id:'a',status:'settled',actual_tokens:120,included_tokens_used:50,prepaid_tokens_used:70,credit_spent_subpaise:14},
+ {id:'1',brand_id:'a',status:'settled',actual_tokens:80,included_tokens_used:80,prepaid_tokens_used:0,credit_spent_subpaise:'0'},
+ {id:'2',brand_id:'a',status:'settled',actual_tokens:120,included_tokens_used:50,prepaid_tokens_used:70,credit_spent_subpaise:'9007199254740993'},
  {id:'3',brand_id:'a',status:'settled',actual_tokens:60,included_tokens_used:null,prepaid_tokens_used:null,credit_spent_subpaise:null},
- {id:'5',brand_id:'b',status:'settled',actual_tokens:99999,included_tokens_used:99999,prepaid_tokens_used:0,credit_spent_subpaise:0}
+ {id:'5',brand_id:'b',status:'settled',actual_tokens:99999,included_tokens_used:99999,prepaid_tokens_used:0,credit_spent_subpaise:'0'}
 ];
 const db={from(table){
  const filters=[];
- const query={select(){return this;},eq(key,value){filters.push([key,'eq',value]);return this;},
+ const query={select(columns){
+  if(table==='ai_wallet_reservations')assert.ok(columns.split(',').includes('credit_spent_subpaise::text'));
+  return this;
+ },eq(key,value){filters.push([key,'eq',value]);return this;},
   in(key,values){filters.push([key,'in',values]);return this;},
   gte(key,value){filters.push([key,'gte',value]);return this;},
   lte(key,value){filters.push([key,'lte',value]);return this;},
@@ -50,7 +53,7 @@ const db={from(table){
  assert.equal(result.completedRequests,4);
  assert.equal(result.pendingRequests,1);
  assert.deepEqual(result.funding,{includedTokens:'130',prepaidTokens:'70',
-  unclassifiedTokens:'70',creditSpentSubpaise:'14'});
+  unclassifiedTokens:'70',creditSpentSubpaise:'9007199254740993'});
  assert.deepEqual(result.channels,{widget:'90',whatsapp:'120',instagram:'60',unattributed:'0'});
  assert.deepEqual(result.daily,[{day:'2026-12-06',tokens:'200'},
   {day:'2026-12-07',tokens:'70'}]);
@@ -61,5 +64,8 @@ const db={from(table){
  await assert.rejects(analytics({brandId:'a',userId:'owner-a',from:'2026-12-06',to:'2026-12-07'},{db}),
   /inconsistent_funded_usage/);
  reservations[1].actual_tokens=120;
+ reservations[1].credit_spent_subpaise=Number('9007199254740993');
+ await assert.rejects(analytics({brandId:'a',userId:'owner-a',from:'2026-12-06',to:'2026-12-07'},{db}),
+  /inconsistent_funded_usage/);
  console.log('PASS wallet analytics: owner isolation, settled-only totals, channel and daily breakdown');
 })().catch(error=>{console.error(error);process.exitCode=1});
