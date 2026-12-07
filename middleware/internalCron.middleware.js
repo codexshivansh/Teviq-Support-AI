@@ -24,6 +24,7 @@ function requireInternalCronSecret(req, res, next) {
       /^[a-f0-9]{64}$/.test(billingSecret) && billingSecret !== expected &&
       matchesSecret(provided, billingSecret)) {
     res.locals.billingScheduler = true;
+    res.set("Cache-Control", "no-store");
     return next();
   }
 

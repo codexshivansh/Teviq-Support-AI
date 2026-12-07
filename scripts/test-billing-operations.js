@@ -104,6 +104,18 @@ service.reconcile = async () => {};
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
     assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
+    const workingDependencies = service.dependencies;
+    service.dependencies = () => { throw new Error('private provider error details'); };
+    try {
+      for (const [endpoint, method] of [[url, 'GET'], [reconciliationUrl, 'POST']]) {
+        const failed = await fetch(endpoint, { method, headers: schedulerHeaders });
+        assert.equal(failed.status, 503);
+        assert.equal(failed.headers.get('cache-control'), 'no-store');
+        assert.deepEqual(await failed.json(), { message: 'Billing scheduler could not complete the request.' });
+      }
+    } finally {
+      service.dependencies = workingDependencies;
+    }
     for (const [path, method] of [
       ['/internal/run-delay-check', 'POST'],
       ['/internal/refresh-instagram-tokens', 'POST'],

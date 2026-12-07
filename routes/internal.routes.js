@@ -63,7 +63,11 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   const report = await listBillingIssues(service);
   res.set('Cache-Control', 'no-store');
   if (res.locals.billingScheduler) {
-    return res.json({ ...report, issues: report.issues.map(({ severity }) => ({ severity })) });
+    return res.json({
+      scanned: report.scanned,
+      truncated: report.truncated,
+      issues: report.issues.map(({ severity }) => ({ severity }))
+    });
   }
   return res.json(report);
 }));
@@ -78,4 +82,9 @@ router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
   const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
   res.json(await listStaleReservations(db));
 }));
+router.use((error, req, res, next) => {
+  if (!res.locals.billingScheduler || res.headersSent) return next(error);
+  console.error('[billingScheduler] Request failed:', req.method, req.path);
+  return res.status(503).json({ message: 'Billing scheduler could not complete the request.' });
+});
 module.exports = router;
