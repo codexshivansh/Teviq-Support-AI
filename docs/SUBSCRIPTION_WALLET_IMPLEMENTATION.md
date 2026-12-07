@@ -61,6 +61,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Subscription reconciliation race protection: the existing internal job, webhooks and manual refresh share the same reconciliation service. Updates now bind to the provider mandate used for read-back; ambiguous create recovery also binds to the attempt number. Migration `20261207122649_bind_subscription_reconciliation_mandate.sql` locks and rechecks that mandate immediately before trial and payment writes. Existing RPCs remain available during rollout. The full billing suite passed, including a replacement during provider read-back and rejection of old-mandate trial/payment mutations. Both new RPCs were applied to isolated staging and verified service-only. This does not prove a scheduled job invocation or a provider recurring debit.
 
+- Hosted reconciliation verification: Render revision `1be513b` rejected an unauthenticated job request, then a single authorized staging invocation reconciled 2 records with 0 pending. Both hosted RPCs rejected nonexistent mandates before mutation. GitHub exposes the billing reconciliation workflow, but its staging enable variable, destination and credential are unconfigured. Manual invocation proves that the job can run on the staged release. Automatic invocation, signed provider delivery and actual first debit remain separate acceptance gates.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
