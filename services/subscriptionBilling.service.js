@@ -149,8 +149,19 @@ async function reconcile(s,{db,gateway}){
   let verified;
   try{verified=verifyInvoice(s,invoice,payment);}
   catch(error){await flagPaymentReview(db,s);throw error;}
-  try{await result(db.rpc('apply_subscription_payment_for_mandate',{...verified,p_provider:s.provider_subscription_id}));}
-  catch(error){await flagPaymentReview(db,s);throw error;}
+  const paidAtMs = invoice.paid_at * 1000;
+  const providerPaidAt = Number.isSafeInteger(invoice.paid_at) && paidAtMs > 0 && paidAtMs <= Date.now()
+   ? new Date(paidAtMs).toISOString() : null;
+  let paymentState;
+  try {
+   paymentState = await result(db.rpc('apply_verified_subscription_payment',{
+    ...verified,p_provider:s.provider_subscription_id,p_provider_paid_at:providerPaidAt
+   }));
+  } catch(error) {
+   await flagPaymentReview(db,s);
+   throw error;
+  }
+  if(paymentState==='renewal_review_required')throw new Error('renewal_charge_after_cancellation_requires_review');
   if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true'){
    await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
   }

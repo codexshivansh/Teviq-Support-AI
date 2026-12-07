@@ -78,6 +78,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Phase 2 cancellation read-back: unactivated checkouts stay held until Razorpay returns the matching terminal mandate and a complete invoice history with no recurring charge. A cancellation POST response alone cannot release the checkout. A charged or ambiguous history reaches billing review, while an authorization-only invoice allows closure. The billing suite passed, including wrong-mandate responses, delayed provider closure, incomplete invoice history and charged checkouts. No migration or provider transaction was required for this change. Render staging served revision `e8c9192` and returned 401 on an unauthenticated cancellation request. A fresh hosted Razorpay cancellation remains pending.
 
+- Phase 2 paid cancellation and renewal race: migration `20261207194131_guard_paid_renewal_after_cancellation.sql` locks the current subscription before applying a matched, verified invoice. When a cancellation is already recorded, an unposted renewal must have provider paid-time evidence from an earlier second. Missing, same-second and later evidence goes to operator review atomically without extending or revoking current paid access. Matching previously posted invoices remain idempotent. The full billing suite passed, including the classifier and operator queue. The isolated staging migration applied with no existing payment rows to backfill. A provider-originated paid invoice and refund resolution are still acceptance gates.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.

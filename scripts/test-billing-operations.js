@@ -14,6 +14,7 @@ const rows = [
   { id: 'd', brand_id: 'authorize', provider_status: 'created', trial_ends_at: '2026-11-21T13:00:00Z' },
   { id: 'h', brand_id: 'late-authorize', provider_status: 'created', trial_ends_at: '2026-11-21T10:00:00Z' },
   { id: 'e', brand_id: 'paid', provider_status: 'active', trial_ends_at: '2026-11-17T00:00:00Z', paid_until: '2026-12-17T00:00:00Z' },
+  { id: 'charged-after-cancel', brand_id: 'paid-cancelled', provider_status: 'cancelled', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-12-17T00:00:00Z', cancelled_at: '2026-11-18T11:00:00Z', renewal_charge_review_required: true },
   { id: 'f', brand_id: 'cancelled', provider_status: 'cancelled', trial_ends_at: '2026-11-17T00:00:00Z', cancelled_at: '2026-11-16T00:00:00Z' },
   { id: 'g', brand_id: 'renewal', provider_status: 'active', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-11-18T11:00:00Z' },
   { id: 'i', brand_id: 'last-cycle', provider_status: 'completed', trial_ends_at: '2026-10-17T00:00:00Z', paid_until: '2026-12-18T11:00:00Z' },
@@ -24,7 +25,7 @@ assert.deepEqual(findBillingIssues(rows, now).map(issue => issue.reason), [
   'manual_payment_review', 'cancellation_unconfirmed',
   'trial_ended_without_verified_paid_period', 'authorization_deadline_approaching',
   'authorization_window_missed',
-  'paid_period_ended_without_verified_renewal', 'mandate_completed_before_paid_access_end',
+  'manual_payment_review', 'paid_period_ended_without_verified_renewal', 'mandate_completed_before_paid_access_end',
   'renewal_mandate_halted', 'renewal_payment_pending'
 ]);
 
@@ -35,7 +36,7 @@ let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, 
 service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
   select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
-    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true');
+    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true');
     this.scanCandidates = true;
     return this;
   },
@@ -45,7 +46,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
   limit(count) {
     if (this.scanCandidates) return Promise.resolve({
-      data: rows.filter(row => !row.cancelled_at || row.review_required).slice(0, count), error: null
+      data: rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required).slice(0, count), error: null
     });
     return Promise.resolve({ data: table === 'billing_issue_actions' ? recordedActions : ['billing_subscription_payments','billing_subscription_attempt_archive','billing_mandate_replacements'].includes(table) ? [] : rows, error: null }); }
 }; } } });
@@ -76,8 +77,9 @@ service.reconcile = async () => {};
     const response = await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } });
     assert.equal(response.status, 200);
     const data = await response.json();
-    assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required).length);
-    assert.equal(data.issues.length, 9);
+    assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required).length);
+    assert.equal(data.issues.length, 10);
+    assert.equal(data.issues.find(issue => issue.subscriptionId === 'charged-after-cancel').reason, 'manual_payment_review');
     assert.equal(data.issues.find(issue => issue.reason === 'mandate_completed_before_paid_access_end').severity, 'warning');
     assert.equal(data.issues.find(issue => issue.reason === 'renewal_mandate_halted').severity, 'warning');
     assert.equal(data.issues.find(issue => issue.reason === 'authorization_window_missed').severity, 'critical');

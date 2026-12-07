@@ -12,7 +12,7 @@ function findBillingIssues(rows, now = Date.now()) {
     const paidUntil = Date.parse(row.paid_until);
     const base = { subscriptionId: row.id, brandId: row.brand_id, providerStatus: row.provider_status,
       trialEndsAt: row.trial_ends_at, paidUntil: row.paid_until || null, cancelRequestedAt: row.cancel_requested_at || null };
-    if (row.review_required) {
+    if (row.review_required || row.renewal_charge_review_required) {
       issues.push({ ...base, reason: 'manual_payment_review', severity: 'critical' });
       continue;
     }
@@ -60,9 +60,10 @@ function findBillingIssues(rows, now = Date.now()) {
 async function listBillingIssues(service, limit = 200) {
   const { db } = service.dependencies();
   const rows = await service.result(db.from('billing_subscriptions')
-    .select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,paid_until,access_started_at,retry_required')
-    .or('cancelled_at.is.null,review_required.eq.true')
+    .select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,paid_until,access_started_at,retry_required')
+    .or('cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true')
     .order('review_required', { ascending: false })
+    .order('renewal_charge_review_required', { ascending: false })
     .order('trial_ends_at', { ascending: true })
     .order('id', { ascending: true })
     .limit(limit + 1));
@@ -81,7 +82,7 @@ async function recordBillingIssueAction(service, { subscriptionId, reason, actio
   }
   const { db, gateway } = service.dependencies();
   const row = await service.result(db.from('billing_subscriptions')
-    .select('id,brand_id,currency,amount_paise,provider_start_at,provider_subscription_id,provider_plan_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,paid_until,access_started_at,retry_required')
+    .select('id,brand_id,currency,amount_paise,provider_start_at,provider_subscription_id,provider_plan_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,paid_until,access_started_at,retry_required')
     .eq('id', subscriptionId).maybeSingle());
   if (!row || !findBillingIssues([row]).some(issue => issue.reason === reason)) {
     const error = new Error('This issue is no longer in the current review queue. Refresh before recording an action.');

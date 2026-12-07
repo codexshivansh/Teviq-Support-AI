@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');const {ra
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
- for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
  await db.exec("insert into brands values ('linked-one'), ('linked-two'), ('linked-three')");
  await db.query('insert into billing_verified_businesses(id) values($1)',[businessId]);
@@ -85,6 +85,29 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await assert.rejects(db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7)',[id,'pay_gap','inv_gap',99900,'INR',new Date(end*1000+86400000).toISOString(),new Date(end*1000+31*86400000).toISOString()]),'a later invoice cannot grant an unpaid service gap');
  assert.equal((await db.query('select paid_until from billing_subscriptions where id=$1',[id])).rows[0].paid_until.getTime(),end*1000);
  assert.equal((await db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7) as state',[id,'pay_next','inv_next',99900,'INR',new Date(end*1000).toISOString(),new Date(end*1000+30*86400000).toISOString()])).rows[0].state,'paid');
+ await db.exec('begin');
+ const renewalStart=new Date((end+30*86400)*1000);
+ const renewalEnd=new Date((end+60*86400)*1000);
+ const cancelTime=new Date(Math.floor(Date.now()/1000)*1000-3600000+500);
+ await db.query(`update billing_subscriptions set trial_started_at=trial_started_at-interval '120 days',
+  trial_ends_at=trial_ends_at-interval '120 days', access_started_at=access_started_at-interval '120 days',
+  cancel_requested_at=$2 where id=$1`,[id,cancelTime]);
+ const reviewCharge=(providerPaidAt, paymentId='pay_third', invoiceId='inv_third', periodStart=renewalStart, periodEnd=renewalEnd)=>
+  db.query('select apply_verified_subscription_payment($1,$2,$3,$4,$5,$6,$7,$8,$9) as state',
+   [id,'sub_fixture',paymentId,invoiceId,99900,'INR',periodStart,periodEnd,providerPaidAt]);
+ for(const providerPaidAt of [null,cancelTime,new Date(cancelTime.getTime()-500)]){
+  assert.equal((await reviewCharge(providerPaidAt)).rows[0].state,'renewal_review_required');
+ }
+ const paidState=(await db.query('select paid_until,review_required,renewal_charge_review_required from billing_subscriptions where id=$1',[id])).rows[0];
+ assert.equal(paidState.paid_until.getTime(),renewalStart.getTime());
+ assert.equal(paidState.renewal_charge_review_required,true);
+ assert.equal(paidState.review_required,false);
+ assert.equal((await reviewCharge(null,'pay_next','inv_next',new Date(end*1000),renewalStart)).rows[0].state,'already_applied');
+ const paidBeforeCancel=new Date(cancelTime.getTime()-1500);
+ assert.equal((await reviewCharge(paidBeforeCancel)).rows[0].state,'paid');
+ const appliedRenewal=(await db.query("select provider_paid_at from billing_subscription_payments where payment_id='pay_third'")).rows[0];
+ assert.equal(appliedRenewal.provider_paid_at.getTime(),paidBeforeCancel.getTime());
+ await db.exec('rollback');
  assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments')).rows[0].n,2);
  assert.deepEqual((await db.query('select distinct provider_subscription_id from billing_subscription_payments where subscription_id=$1',[id])).rows.map(row=>row.provider_subscription_id),['sub_fixture']);
  await db.query("update billing_subscriptions set provider_status='completed' where id=$1",[id]);
