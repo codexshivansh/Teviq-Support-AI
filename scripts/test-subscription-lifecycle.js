@@ -1,8 +1,8 @@
 const assert=require('node:assert/strict');const fs=require('node:fs');const {randomUUID}=require('node:crypto');const {PGlite}=require('@electric-sql/pglite');
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
- await db.exec("create role anon;create role authenticated;create role service_role;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
- for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
+ for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  const id=randomUUID();await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at) values($1,'client','owner','starter-test-v1','plan_fixture','sub_fixture',99900,'INR','["widget"]',30,30000,'test',date_trunc('second',now()),date_trunc('second',now())+interval '78 hours')`,[id]);
  await assert.rejects(db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','acknowledged','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]));
  await db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','provider_checked','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]);
@@ -59,9 +59,20 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query('select create_renewal_mandate_intent($1,$2,$3)',[id,renewalId,'renewal-consent']);
  await assert.rejects(db.query('select create_renewal_mandate_intent($1,$2,$3)',[id,randomUUID(),'duplicate']),'only one pending mandate can exist');
  await db.query("update billing_mandate_replacements set provider_subscription_id='sub_renewal',provider_status='authenticated' where id=$1",[renewalId]);
- await db.query('update billing_mandate_replacements set cancel_requested_at=now() where id=$1',[renewalId]);
+ const requestCancel=(owner='owner')=>db.query("select request_subscription_cancellation('client',$1) as subscription",[owner]);
+ await db.exec('set role authenticated');
+ await assert.rejects(requestCancel());
+ await db.exec('reset role');
+ await db.exec('begin; set local role service_role');
+ assert.equal((await requestCancel('other-owner')).rows[0].subscription,null);
+ const cancelled=(await requestCancel()).rows[0].subscription;
+ assert.ok(cancelled.cancel_requested_at);
+ assert.equal(Date.parse(cancelled.paid_until),(end+30*86400)*1000);
+ assert.equal((await requestCancel()).rows[0].subscription.cancel_requested_at,cancelled.cancel_requested_at);
+ const cancelledIntent=(await db.query('select cancel_requested_at from billing_mandate_replacements where id=$1',[renewalId])).rows[0];
+ assert.equal(cancelledIntent.cancel_requested_at.getTime(),Date.parse(cancelled.cancel_requested_at));
  await assert.rejects(db.query('select activate_renewal_mandate($1)',[renewalId]),'a cancellation request must prevent renewal activation');
- await db.query('update billing_mandate_replacements set cancel_requested_at=null where id=$1',[renewalId]);
+ await db.exec('rollback');
  await db.query('select activate_renewal_mandate($1)',[renewalId]);
  await db.query('select activate_renewal_mandate($1)',[renewalId]);
  const renewed=(await db.query('select provider_subscription_id,provider_start_at,paid_until,trial_ends_at from billing_subscriptions where id=$1',[id])).rows[0];

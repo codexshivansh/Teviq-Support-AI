@@ -77,3 +77,5 @@ When funded usage is enabled outside production, reservations still in `reserved
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
 - Production Groq cost and proposed ₹199/M rate, GST calculation, invoice treatment.
 - Verified-business identity method, retention deletion scope and dispute suspension policy.
+
+- Phase 2 mandate cancellation: migration `20261207123800_request_subscription_cancellation_atomically.sql` records a customer's cancellation request on the current subscription and any open renewal mandate in one transaction. It uses the same lock order as renewal activation and keeps the original timestamp on retry. Refresh repairs older partial cancellations and verifies provider closure before marking the replacement closed. The full billing suite passed for owner isolation, RPC permissions, retry, retained paid period and blocked replacement activation. The migration is applied to isolated staging and execute remains service-only. This covers cancellation safety for existing renewal mandates. Cross-plan checkout and hosted payment validation remain open.

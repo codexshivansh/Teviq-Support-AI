@@ -115,9 +115,14 @@ router.get('/:brandId/payments',async(req,res)=>{
 router.post('/:brandId',async(req,res)=>{try{const deps=service.dependencies();const s=await service.start({brandId:req.params.brandId,userId:req.auth.userId,planId:req.body.planId,consentVersion:req.body.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'Subscription setup could not finish. Check billing status before trying again; contact support if it remains pending.'});}});
 router.post('/:brandId/restart',async(req,res)=>{try{const deps=service.dependencies();const s=await service.restart({planId:req.body?.planId,brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'The old mandate must be confirmed closed and free of recurring charges before a new authorization can begin. Refresh billing status or contact support.'});}});
 for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async(req,res)=>{
- try{const deps=service.dependencies();let s=await service.result(deps.db.from('billing_subscriptions').select('*').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());if(!s)return res.sendStatus(404);
- if(action==='cancel'&&!s.cancel_requested_at){s=await service.result(deps.db.from('billing_subscriptions').update({cancel_requested_at:new Date().toISOString()}).eq('id',s.id).select().single());}
- if(action==='cancel')await renewal.cancelPending({brandId:req.params.brandId,userId:req.auth.userId},deps);
+ try{
+ const deps=service.dependencies();
+ const brandId=req.params.brandId,userId=req.auth.userId;
+ let s=await service.result(action==='cancel'
+  ? deps.db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId})
+  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ if(!s)return res.sendStatus(404);
+ if(s.cancel_requested_at)await renewal.refresh({brandId,userId},deps);
  s=await service.reconcile(s,deps);res.json({subscription:service.publicState(s)});
  }catch{res.status(503).json({message:action==='cancel'?'Cancellation request recorded if received. Confirmation is still pending; refresh status or contact support before the charge deadline.':'Verification pending. Retry status; do not start another payment.'});}
 });

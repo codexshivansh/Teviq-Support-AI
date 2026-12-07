@@ -26,6 +26,13 @@ const db={
     provider_subscription_id:null,provider_plan_id:s.provider_plan_id,plan_version:s.plan_version,
     scheduled_start_at:s.paid_until,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
   }
+  if(name==='request_subscription_cancellation'){
+   assert.equal(args.p_brand,s.brand_id);
+   assert.equal(args.p_owner,s.owner_user_id);
+   s.cancel_requested_at ||= new Date().toISOString();
+   if(intent&&!intent.activated_at&&!intent.closed_at)intent.cancel_requested_at ||= s.cancel_requested_at;
+   return {data:{...s},error:null};
+  }
   if(name==='activate_renewal_mandate'){
    assert.equal(intent.provider_status,'authenticated');
    s.provider_subscription_id=intent.provider_subscription_id;
@@ -85,15 +92,18 @@ billing.reconcile=async row=>row;
  assert.equal(createCount,1);
  s.provider_subscription_id='sub_old';s.provider_start_at=s.trial_ends_at;s.provider_status='completed';intent=null;remoteStatus='created';
  await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
- const cancelled=await renewal.cancelPending({brandId:'client',userId:'owner'},deps);
+ // Repair a cancellation recorded by the previous separate-write flow.
+ s.cancel_requested_at=new Date().toISOString();
+ const cancelled=await renewal.refresh({brandId:'client',userId:'owner'},deps);
  assert.equal(cancelled.provider_status,'cancelled');
  assert.ok(cancelled.closed_at);
- assert.ok(cancelled.cancel_requested_at);
+ assert.equal(cancelled.cancel_requested_at,s.cancel_requested_at);
  assert.equal(s.provider_subscription_id,'sub_old','cancelling pending renewal must leave the old mandate record intact');
- intent=null;remoteStatus='created';s.review_required=false;
+ intent=null;remoteStatus='created';s.review_required=false;s.cancel_requested_at=null;
  await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
  remoteStatus='completed';
- const completedDuringCancel=await renewal.cancelPending({brandId:'client',userId:'owner'},deps);
+ await db.rpc('request_subscription_cancellation',{p_brand:'client',p_owner:'owner'});
+ const completedDuringCancel=await renewal.refresh({brandId:'client',userId:'owner'},deps);
  assert.equal(completedDuringCancel.provider_status,'completed');
  assert.ok(completedDuringCancel.closed_at);
  assert.equal(s.review_required,true,'a completed unactivated renewal must enter review even during cancellation');

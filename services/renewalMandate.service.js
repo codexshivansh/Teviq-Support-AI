@@ -52,6 +52,7 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
  intent=await billing.result(db.from('billing_mandate_replacements')
   .update({provider_subscription_id:created.id,provider_status:created.status})
   .eq('id',id).is('provider_subscription_id',null).select().single());
+ if(intent.cancel_requested_at)throw new Error('renewal_cancellation_pending');
  return intent;
 }
 async function refresh({brandId,userId},deps=billing.dependencies()){
@@ -60,6 +61,11 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
  let intent=await openIntent(db,s.id);
  if(!intent)return null;
+ if(s.cancel_requested_at&&!intent.cancel_requested_at){
+  await billing.result(db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId}));
+  intent=await openIntent(db,s.id);
+  if(!intent)return null;
+ }
  if(!intent.provider_subscription_id){
   const recovered=await gateway.recoverRenewal(intent.id);
   if(!recovered)throw new Error('renewal_creation_requires_review');
@@ -107,14 +113,4 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  return intent;
 }
-async function cancelPending({brandId,userId},deps=billing.dependencies()){
- const {db}=deps;
- const s=await billing.result(db.from('billing_subscriptions').select('*')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).single());
- const intent=await openIntent(db,s.id);
- if(!intent)return null;
- if(!intent.cancel_requested_at)await billing.result(db.from('billing_mandate_replacements')
-  .update({cancel_requested_at:new Date().toISOString()}).eq('id',intent.id).is('cancel_requested_at',null));
- return refresh({brandId,userId},deps);
-}
-module.exports={CONSENT,publicState,openIntent,start,refresh,cancelPending};
+module.exports={CONSENT,publicState,openIntent,start,refresh};
