@@ -41,6 +41,22 @@ router.post('/wallet-recharge-issues/:rechargeId/recover-order', asyncHandler(as
     throw error;
   }
 }));
+router.post('/wallet-recharge-issues/:rechargeId/find-order', asyncHandler(async (req,res)=>{
+  if (!require('../services/walletRecharge.service').enabled())
+    return res.status(503).json({error:'wallet_recharge_unavailable'});
+  try {
+    const {recoverByReceipt}=require('../services/walletOrderRecovery.service');
+    return res.json(await recoverByReceipt({rechargeId:req.params.rechargeId,
+      operatorUserId:req.auth.userId}));
+  }catch(error){
+    if(error.message==='invalid_recovery_request')return res.sendStatus(400);
+    if(error.message==='recharge_not_found')return res.sendStatus(404);
+    if(['recharge_requires_review','recharge_recovery_conflict',
+      'provider_order_not_found','multiple_provider_orders_require_review'].includes(error.message))
+      return res.status(409).json({error:error.message});
+    throw error;
+  }
+}));
 
 router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
   return res.json({ actions: await listBillingIssueActions(service, req.params.subscriptionId) });

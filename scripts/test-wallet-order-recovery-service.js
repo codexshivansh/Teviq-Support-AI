@@ -3,7 +3,7 @@ process.env.NODE_ENV = 'test';
 process.env.BILLING_TEST_ENABLED = 'true';
 process.env.WALLET_RECHARGE_TEST_ENABLED = 'true';
 process.env.RAZORPAY_KEY_ID = 'rzp_test_fixture';
-const {recover} = require('../services/walletOrderRecovery.service');
+const {recover,recoverByReceipt} = require('../services/walletOrderRecovery.service');
 const id = 'aaaabbbb-cccc-dddd-eeee-ffffffffffff';
 let attached = 0;
 let remote = {id:'order_fixture',receipt:id,amount:11800,currency:'INR',status:'created'};
@@ -26,7 +26,10 @@ const db = {
     return {data:'attached',error:null};
   }
 };
-const deps={db,gateway:{order:async()=>remote}};
+let foundOrders=[];
+const deps={db,gateway:{order:async()=>remote,findOrdersByReceipt:async receipt=>{
+  assert.equal(receipt,id);return foundOrders;
+}}};
 (async()=>{
   const input={rechargeId:id,orderId:'order_fixture',operatorUserId:'admin-a'};
   await assert.rejects(recover({...input,orderId:'invalid'},deps),/invalid_recovery_request/);
@@ -40,5 +43,17 @@ const deps={db,gateway:{order:async()=>remote}};
   const recovered=await recover(input,deps);
   assert.equal(recovered.recharge.status,'order_created');
   assert.equal(attached,1);
+  row={...row,status:'intent',provider_order_id:null};
+  await assert.rejects(recoverByReceipt({rechargeId:id,operatorUserId:'admin-a'},deps),
+    /provider_order_not_found/);
+  assert.equal(row.status,'intent');
+  foundOrders=[remote,{...remote,id:'order_duplicate'}];
+  await assert.rejects(recoverByReceipt({rechargeId:id,operatorUserId:'admin-a'},deps),
+    /multiple_provider_orders_require_review/);
+  assert.equal(row.status,'intent');
+  foundOrders=[remote];
+  const discovered=await recoverByReceipt({rechargeId:id,operatorUserId:'admin-a'},deps);
+  assert.equal(discovered.recharge.provider_order_id,'order_fixture');
+  assert.equal(attached,2);
   console.log('PASS wallet recovery service: rejects invalid receipt/amount before audited attach');
 })().catch(error=>{console.error(error);process.exitCode=1});

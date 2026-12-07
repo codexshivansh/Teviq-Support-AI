@@ -32,6 +32,22 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
       return request(`orders/${orderId}`);
     },
+    findOrdersByReceipt: async (receipt) => {
+      if (!/^[0-9a-f-]{36}$/i.test(receipt || '')) throw new Error('invalid_receipt');
+      const matches = [];
+      for (let skip = 0; skip <= 1000; skip += 100) {
+        const page = await request(`orders?receipt=${encodeURIComponent(receipt)}&count=100&skip=${skip}`);
+        if (!Array.isArray(page.items) || !Number.isSafeInteger(page.count) ||
+            page.count !== page.items.length || page.items.length > 100)
+          throw new Error('incomplete_order_evidence');
+        for (const order of page.items) {
+          if (order.receipt === receipt) matches.push(order);
+        }
+        if (page.items.length < 100) return matches;
+        if (skip === 1000) throw new Error('order_search_truncated');
+      }
+      throw new Error('order_search_truncated');
+    },
     paymentsForOrder: async (orderId) => {
       if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
       const result = await request(`orders/${orderId}/payments`);

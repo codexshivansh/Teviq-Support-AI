@@ -38,4 +38,21 @@ async function recover({rechargeId, orderId, operatorUserId}, deps = wallet.depe
   return {recharge: latest.data, attached: attached.data};
 }
 
-module.exports = {recover};
+async function recoverByReceipt({rechargeId,operatorUserId},deps=wallet.dependencies()){
+  if (!wallet.enabled()) throw new Error('wallet_recharge_unavailable');
+  if (!/^[0-9a-f-]{36}$/i.test(rechargeId || '') ||
+      typeof operatorUserId !== 'string' || !operatorUserId.trim())
+    throw new Error('invalid_recovery_request');
+  const {data:row,error}=await deps.db.from('ai_wallet_recharges').select('*')
+    .eq('id',rechargeId).maybeSingle();
+  if(error)throw error;
+  if(!row)throw new Error('recharge_not_found');
+  if(row.review_required)throw new Error('recharge_requires_review');
+  if(row.status!=='intent'||row.provider_order_id)throw new Error('recharge_recovery_conflict');
+  const orders=await deps.gateway.findOrdersByReceipt(row.id);
+  if(orders.length===0)throw new Error('provider_order_not_found');
+  if(orders.length!==1)throw new Error('multiple_provider_orders_require_review');
+  return recover({rechargeId,orderId:orders[0].id,operatorUserId},deps);
+}
+
+module.exports = {recover,recoverByReceipt};
