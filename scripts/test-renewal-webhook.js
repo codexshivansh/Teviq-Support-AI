@@ -5,6 +5,8 @@ const billing = require('../services/subscriptionBilling.service');
 const renewal = require('../services/renewalMandate.service');
 
 let refreshed = 0;
+const receipts = new Map();
+let receiptWriteFails = false;
 let reviewRequired = false;
 let oldInvoiceRecorded = true;
 let currentMandate = 'sub_replacement';
@@ -17,6 +19,16 @@ const db = {
     let updating = null;
     let closedOnly = false;
     return {
+      async upsert(row, options) {
+        assert.equal(table, 'billing_subscription_webhook_receipts');
+        assert.deepEqual(options, { onConflict: 'body_sha256', ignoreDuplicates: true });
+        assert.deepEqual(Object.keys(row).sort(),
+          ['body_sha256', 'event_type', 'provider_event_id', 'provider_subscription_id']);
+        assert.match(row.body_sha256, /^[0-9a-f]{64}$/);
+        if (receiptWriteFails) return { error: new Error('receipt storage failed') };
+        if (!receipts.has(row.body_sha256)) receipts.set(row.body_sha256, row);
+        return { error: null };
+      },
       select() { return this; },
       eq(key, value) { filters.push([key, value]); return this; },
       is() { return this; },
@@ -73,17 +85,29 @@ renewal.refresh = async ({ brandId, userId }) => {
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = 'http://127.0.0.1:' + server.address().port + '/billing-webhook';
-  const post = (id, signed) => {
+  const post = (id, signed, eventId) => {
     const body = JSON.stringify({ event: 'subscription.authenticated', payload: { subscription: { entity: { id } } } });
     const headers = { 'Content-Type': 'application/json' };
+    if (eventId) headers['x-razorpay-event-id'] = eventId;
     if (signed) headers['x-razorpay-signature'] = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
     return fetch(url, { method: 'POST', headers, body });
   };
   try {
     assert.equal((await post('sub_replacement', false)).status, 401);
     assert.equal(refreshed, 0);
-    assert.equal((await post('sub_replacement', true)).status, 200);
+    assert.equal(receipts.size, 0);
+    assert.equal((await post('sub_replacement', true, 'event_original')).status, 200);
     assert.equal(refreshed, 1);
+    assert.equal(receipts.size, 1);
+    assert.equal([...receipts.values()][0].provider_event_id, 'event_original');
+    assert.equal((await post('sub_replacement', true, 'event_header_changed')).status, 200);
+    assert.equal(refreshed, 2);
+    assert.equal(receipts.size, 1);
+    assert.equal([...receipts.values()][0].provider_event_id, 'event_original');
+    receiptWriteFails = true;
+    assert.equal((await post('sub_old', true)).status, 503);
+    assert.equal(receipts.size, 1);
+    receiptWriteFails = false;
     assert.equal((await post('sub_old', true)).status, 200);
     assert.equal(reviewRequired, false);
     currentMandate = 'sub_secondrenewal';
@@ -109,7 +133,7 @@ renewal.refresh = async ({ brandId, userId }) => {
     archivedInvoiceAmount = 99900;
     assert.equal((await post('sub_closed', true)).status, 503);
     assert.equal(reviewRequired, true, 'a recurring charge on a closed replacement must enter review');
-    assert.equal(refreshed, 1, 'closed mandates must not run renewal activation');
+    assert.equal(refreshed, 2, 'closed mandates must not run renewal activation');
     console.log('PASS signed replacement and historical mandate webhook checks');
   } finally {
     server.closeAllConnections();

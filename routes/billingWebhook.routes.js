@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { createClient } = require('@supabase/supabase-js');
 const { verifyWebhookSignature } = require('../services/billingVerification.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
+const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWebhookReceipt.service');
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), process.env.RAZORPAY_WEBHOOK_SECRET)) return res.sendStatus(401);
@@ -10,7 +11,17 @@ router.post('/', async (req, res) => {
       const service = require('../services/subscriptionBilling.service');
       const deps = service.dependencies();
       const id = req.body.payload?.subscription?.entity?.id;
-      if (typeof id !== 'string') return res.sendStatus(400);
+      if (typeof id !== 'string' || !/^sub_[A-Za-z0-9_]{1,124}$/.test(id) ||
+          !/^subscription\.[a-z_]{1,48}$/.test(req.body.event)) return res.sendStatus(400);
+      async function acknowledge() {
+        await recordSubscriptionWebhookReceipt(deps.db, {
+          rawBody: req.rawBody,
+          eventType: req.body.event,
+          providerSubscriptionId: id,
+          eventId: req.get('x-razorpay-event-id')
+        });
+        return res.sendStatus(200);
+      }
       const subscription = await service.result(deps.db.from('billing_subscriptions').select('*').eq('provider_subscription_id', id).maybeSingle());
       if (!subscription) {
         const renewal = require('../services/renewalMandate.service');
@@ -50,15 +61,15 @@ router.post('/', async (req, res) => {
             await service.result(deps.db.from('billing_subscriptions').update({review_required:true}).eq('id',current.id));
             return res.sendStatus(503);
           }
-          return res.sendStatus(200);
+          return await acknowledge();
         }
         const owner = await service.result(deps.db.from('billing_subscriptions').select('brand_id,owner_user_id')
           .eq('id',replacement.subscription_id).single());
         await renewal.refresh({brandId:owner.brand_id,userId:owner.owner_user_id},deps);
-        return res.sendStatus(200);
+        return await acknowledge();
       }
       await service.reconcile(subscription, deps);
-      return res.sendStatus(200);
+      return await acknowledge();
     } catch { return res.sendStatus(503); }
   }
   if (req.body.event === 'refund.processed') {
