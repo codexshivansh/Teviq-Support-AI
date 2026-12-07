@@ -28,7 +28,7 @@ router.get('/:brandId',async(req,res)=>{try{const {db}=service.dependencies();co
 router.get('/:brandId/renewal',async(req,res)=>{try{
  const {db}=service.dependencies();
  const s=await service.result(db.from('billing_subscriptions').select('id').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
- res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT});
+ res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT,reactivationConsentVersion:renewal.reactivationEnabled()?renewal.REACTIVATION_CONSENT:null});
 }catch{res.status(503).json({message:'Could not load renewal status.'});}});
 router.post('/:brandId/renewal',async(req,res)=>{try{
  const deps=service.dependencies();

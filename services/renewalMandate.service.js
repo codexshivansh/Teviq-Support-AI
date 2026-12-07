@@ -1,13 +1,19 @@
 const {randomUUID}=require('node:crypto');
 const billing=require('./subscriptionBilling.service');
 const CONSENT='renewal-autopay-2026-11-21-v1';
+const REACTIVATION_CONSENT='expired-paid-reactivation-autopay-v1';
+function reactivationEnabled(){
+ return process.env.NODE_ENV==='staging' && process.env.BILLING_TEST_EXPIRED_REACTIVATION_ENABLED==='true';
+}
 const ID=/^sub_[a-zA-Z0-9]+$/;
 
 function publicState(intent){
  if(!intent)return null;
  return {id:intent.id,providerSubscriptionId:intent.provider_subscription_id||null,
   planId:intent.plan_version,scheduledStartAt:intent.scheduled_start_at,
-  authorizationDeadlineAt:new Date(Date.parse(intent.scheduled_start_at)-72*3600000).toISOString(),
+  authorizationDeadlineAt:intent.reactivation_checkout_expires_at||
+   new Date(Date.parse(intent.scheduled_start_at)-72*3600000).toISOString(),
+  immediateCharge:!!intent.reactivation_checkout_expires_at,
   status:intent.provider_status,authorized:!!intent.activated_at,closed:!!intent.closed_at,
   cancelRequested:!!intent.cancel_requested_at};
 }
@@ -25,21 +31,26 @@ function sameCancellation(subscription,intent){
   (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
 }
 async function start({brandId,userId,consentVersion},deps=billing.dependencies()){
- if(consentVersion!==CONSENT)throw new Error('renewal_consent_required');
+ const reactivation=consentVersion===REACTIVATION_CONSENT;
+ if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
+ if(!reactivation&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
  let s=await billing.result(db.from('billing_subscriptions').select('*')
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
  const existing=await openIntent(db,s.id);
  if(existing){
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
-  if(Date.now()>=Date.parse(existing.scheduled_start_at)-72*3600000)
+  if(reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
+  if(Date.now()>=Date.parse(publicState(existing).authorizationDeadlineAt))
    throw new Error('renewal_authorization_expired');
-  if(!closedMandateCanRenew(s)||!sameCancellation(s,existing)||s.provider_subscription_id!==existing.old_provider_subscription_id||s.paid_until!==existing.scheduled_start_at)
+  if(!closedMandateCanRenew(s)||!sameCancellation(s,existing)||s.provider_subscription_id!==existing.old_provider_subscription_id||
+   s.paid_until!==(reactivation?existing.previous_paid_until:existing.scheduled_start_at))
    throw new Error('renewal_not_ready');
   return existing;
  }
- if(!closedMandateCanRenew(s)||!s.access_started_at||
-  !s.paid_until||Date.parse(s.paid_until)<=Date.now()+72*3600000)
+ const paidUntil=Date.parse(s.paid_until);
+ if(!closedMandateCanRenew(s)||!s.access_started_at||!Number.isFinite(paidUntil)||
+  (reactivation ? paidUntil>Date.now() : paidUntil<=Date.now()+72*3600000))
   throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
  const oldStatus=s.provider_status;
@@ -51,22 +62,77 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
   remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))
   throw new Error('old_mandate_requires_review');
  const id=randomUUID();
- await billing.result(db.rpc('create_verified_renewal_mandate_intent',{
-  p_id:s.id,p_replacement:id,p_consent:CONSENT,p_provider:s.provider_subscription_id,
+ const createIntent=reactivation?'create_expired_subscription_reactivation':'create_verified_renewal_mandate_intent';
+ await billing.result(db.rpc(createIntent,{
+  p_id:s.id,p_replacement:id,p_consent:consentVersion,p_provider:s.provider_subscription_id,
   p_status:remote.status,p_paid_until:s.paid_until,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
  }));
  let intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',id).single());
  // The database intent precedes the provider call. A timeout is recovered by
  // its unique note; this route never repeats a create for the same intent.
- const created=await gateway.createRenewal(intent);
- if(!ID.test(created.id||'')||created.plan_id!==intent.provider_plan_id||
-  created.start_at*1000!==Date.parse(intent.scheduled_start_at))
+ const created=await (reactivation?gateway.createReactivation(intent):gateway.createRenewal(intent));
+ if(!ID.test(created.id||'')||!(reactivation
+  ? matchesReactivation(created,intent) && created.status==='created' && created.start_at===null
+  : created.plan_id===intent.provider_plan_id && created.start_at*1000===Date.parse(intent.scheduled_start_at)))
   throw new Error('renewal_creation_requires_review');
  intent=await billing.result(db.from('billing_mandate_replacements')
   .update({provider_subscription_id:created.id,provider_status:created.status})
   .eq('id',id).is('provider_subscription_id',null).select().single());
  if(intent.cancel_requested_at)throw new Error('renewal_cancellation_pending');
  return intent;
+}
+function matchesReactivation(remote,intent){
+ return remote.plan_id===intent.provider_plan_id && remote.quantity===1 &&
+  remote.expire_by*1000===Date.parse(intent.reactivation_checkout_expires_at) &&
+  remote.notes?.teviq_replacement_id===intent.id &&
+  remote.notes?.teviq_subscription_id===intent.subscription_id;
+}
+async function refreshReactivation(s,intent,{db,gateway}){
+ let remote=await gateway.get(intent.provider_subscription_id);
+ if(remote.id!==intent.provider_subscription_id||!matchesReactivation(remote,intent))
+  throw new Error('reactivation_mismatch');
+ if(intent.cancel_requested_at && !['cancelled','expired','completed'].includes(remote.status)){
+  await gateway.cancel(intent.provider_subscription_id);
+  remote=await gateway.get(intent.provider_subscription_id);
+  if(remote.id!==intent.provider_subscription_id||!matchesReactivation(remote,intent)||
+    !['cancelled','expired','completed'].includes(remote.status))throw new Error('renewal_cancellation_pending');
+ }
+ const history=await gateway.invoices(intent.provider_subscription_id);
+ if(!Array.isArray(history.items)||history.complete!==true)throw new Error('invoice_list_requires_review');
+ const paidInvoices=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,s.amount_paise));
+ if(paidInvoices.length===0 && !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,s.amount_paise)) &&
+   ['cancelled','expired'].includes(remote.status)){
+  return billing.result(db.from('billing_mandate_replacements').update({
+   provider_status:remote.status,closed_at:new Date().toISOString(),
+   ...(Number.isSafeInteger(remote.start_at)?{scheduled_start_at:new Date(remote.start_at*1000).toISOString()}:{})
+  }).eq('id',intent.id).is('activated_at',null).is('closed_at',null).select().single());
+ }
+ if(paidInvoices.length===0 && ['created','authenticated','active','pending','halted'].includes(remote.status)){
+  return billing.result(db.from('billing_mandate_replacements').update({provider_status:remote.status})
+   .eq('id',intent.id).is('activated_at',null).is('closed_at',null).select().single());
+ }
+ const invoice=paidInvoices.length===1?paidInvoices[0]:null;
+ const payment=invoice?.payment_id?await gateway.payment(invoice.payment_id):null;
+ try {
+  if(!invoice||intent.cancel_requested_at||remote.status!=='active'||
+    !Number.isSafeInteger(remote.start_at)||remote.start_at<=0||
+    !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0)
+   throw new Error('reactivation_payment_requires_review');
+  const {p_id,...verified}=billing.verifyInvoice({...s,provider_subscription_id:remote.id},invoice,payment);
+  await billing.result(db.rpc('apply_expired_subscription_reactivation',{
+   ...verified,p_replacement:intent.id,p_provider:remote.id,
+   p_provider_start:new Date(remote.start_at*1000).toISOString(),
+   p_provider_paid_at:new Date(invoice.paid_at*1000).toISOString(),
+   p_record_usage:process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
+  }));
+ } catch(error) {
+  if(error.code==='P0001'||error.message==='invoice_requires_review'||error.message==='reactivation_payment_requires_review'){
+   await billing.result(db.from('billing_subscriptions').update({renewal_charge_review_required:true})
+    .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
+  }
+  throw error;
+ }
+ return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
 async function refresh({brandId,userId},deps=billing.dependencies()){
  const {db,gateway}=deps;
@@ -82,13 +148,15 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  if(!intent.provider_subscription_id){
   const recovered=await gateway.recoverRenewal(intent.id);
   if(!recovered)throw new Error('renewal_creation_requires_review');
-  if(!ID.test(recovered.id||'')||recovered.plan_id!==intent.provider_plan_id||
-   recovered.start_at*1000!==Date.parse(intent.scheduled_start_at))
+  if(!ID.test(recovered.id||'')||!(intent.reactivation_checkout_expires_at
+   ? matchesReactivation(recovered,intent)
+   : recovered.plan_id===intent.provider_plan_id && recovered.start_at*1000===Date.parse(intent.scheduled_start_at)))
    throw new Error('renewal_mismatch');
   intent=await billing.result(db.from('billing_mandate_replacements')
    .update({provider_subscription_id:recovered.id,provider_status:recovered.status})
    .eq('id',intent.id).is('provider_subscription_id',null).select().single());
  }
+ if(intent.reactivation_checkout_expires_at)return refreshReactivation(s,intent,deps);
  let remote=await gateway.get(intent.provider_subscription_id);
  if(remote.id!==intent.provider_subscription_id||remote.plan_id!==intent.provider_plan_id||
   remote.quantity!==1||remote.start_at*1000!==Date.parse(intent.scheduled_start_at))
@@ -126,4 +194,4 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  return intent;
 }
-module.exports={CONSENT,publicState,openIntent,start,refresh};
+module.exports={CONSENT,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,publicState,openIntent,start,refresh};

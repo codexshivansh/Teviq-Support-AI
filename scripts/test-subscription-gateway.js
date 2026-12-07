@@ -27,6 +27,11 @@ const {newTrialWindow,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS}=require('../service
  assert.equal(requested.at(-1).body.notes.teviq_replacement_id,'replacement');
  assert.equal(requested.at(-1).body.start_at-requested.at(-1).body.expire_by,72*3600);
  assert.equal((await gateway.recoverRenewal('replacement')).id,'sub_renewal');
+ await gateway.createReactivation({id:'replacement',subscription_id:'local',provider_plan_id:'plan_fixture',
+  reactivation_checkout_expires_at:new Date(end).toISOString()});
+ assert.equal(Object.hasOwn(requested.at(-1).body,'start_at'),false);
+ assert.equal(requested.at(-1).body.expire_by,Math.floor(end/1000));
+
  const invoice=(n)=>({id:`inv_${n}`,subscription_id:'sub_history'});
  const offsets=[];
  const historyGateway=(getPage)=>createSubscriptionGateway({keyId:'rzp_test_fixture',keySecret:'fixture',fetchImpl:async(url)=>{

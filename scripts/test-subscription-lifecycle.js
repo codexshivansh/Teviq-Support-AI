@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');const {ra
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
- for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
  await db.exec("insert into brands values ('linked-one'), ('linked-two'), ('linked-three')");
  await db.query('insert into billing_verified_businesses(id) values($1)',[businessId]);
@@ -161,6 +161,44 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(resumedPaid.trial_ends_at.getTime(),closedPaid.trial_ends_at.getTime());
  const priorCancellation=(await db.query('select previous_cancelled_at from billing_mandate_replacements where id=$1',[paidResumeId])).rows[0];
  assert.equal(priorCancellation.previous_cancelled_at.getTime(),closedPaid.cancelled_at.getTime());
+ await db.exec('rollback');
+ await db.exec('begin');
+ const priorPaid=await db.query(`update billing_subscriptions set provider_status='cancelled',
+  trial_started_at=trial_started_at-interval '100 days',trial_ends_at=trial_ends_at-interval '100 days',
+  access_started_at=access_started_at-interval '100 days',paid_until=now()-interval '5 days',
+  cancelled_at=now()-interval '6 days',cancel_requested_at=now()-interval '6 days' where id=$1 returning *`,[id]);
+ const expired=priorPaid.rows[0], reactivationId=randomUUID();
+ await db.query("update ai_trial_limits set starts_at=$1::timestamptz-interval '30 days',ends_at=$1 where brand_id='client'",[expired.paid_until]);
+ const createReactivation=()=>db.query('select create_expired_subscription_reactivation($1,$2,$3,$4,$5,$6,$7,$8)',
+  [id,reactivationId,expired.provider_subscription_id,expired.provider_status,expired.paid_until,expired.cancel_requested_at,expired.cancelled_at,'reactivation-consent']);
+ await createReactivation();
+ await db.query("update billing_mandate_replacements set provider_subscription_id='sub_reactivated',provider_status='authenticated' where id=$1",[reactivationId]);
+ const checkout=(await db.query('select * from billing_mandate_replacements where id=$1',[reactivationId])).rows[0];
+ assert.equal(checkout.scheduled_start_at,null);
+ assert.equal(checkout.previous_paid_until.getTime(),expired.paid_until.getTime());
+ assert.equal((await db.query("select billing_channel_allowed('client','widget') as allowed")).rows[0].allowed,false);
+ const anchor=new Date(Math.floor(checkout.created_at.getTime()/1000)*1000);
+ const newEnd=new Date(anchor.getTime()+30*86400000);
+ const applyReactivation=(amount=99900,periodStart=anchor)=>db.query(
+  'select apply_expired_subscription_reactivation($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+  [reactivationId,'sub_reactivated',anchor,'pay_reactivation','inv_reactivation',amount,'INR',periodStart,newEnd,anchor,true]);
+ await db.exec('savepoint invalid_reactivation');
+ await assert.rejects(applyReactivation(1),/Invalid invoice/);
+ await db.exec('rollback to savepoint invalid_reactivation');
+ assert.equal((await db.query('select provider_subscription_id from billing_subscriptions where id=$1',[id])).rows[0].provider_subscription_id,'sub_renewal');
+ await db.exec('savepoint cancel_reactivation');
+ await requestCancel();
+ await assert.rejects(applyReactivation(),/reactivation_payment_requires_review/);
+ await db.exec('rollback to savepoint cancel_reactivation');
+ await applyReactivation();
+ await applyReactivation();
+ const reactivated=(await db.query('select * from billing_subscriptions where id=$1',[id])).rows[0];
+ assert.equal(reactivated.provider_subscription_id,'sub_reactivated');
+ assert.equal(reactivated.provider_start_at.getTime(),anchor.getTime());
+ assert.equal(reactivated.paid_until.getTime(),newEnd.getTime());
+ assert.equal(reactivated.access_started_at.getTime(),expired.access_started_at.getTime());
+ assert.equal((await db.query("select count(*)::int as n from ai_usage_cycles where source_payment_id='pay_reactivation'")).rows[0].n,1);
+ assert.equal((await db.query("select billing_channel_allowed('client','widget') as allowed")).rows[0].allowed,true);
  await db.exec('rollback');
  await db.query('update billing_subscriptions set cancel_requested_at=now() where id=$1',[id]);
  assert.equal((await db.query('select review_required from billing_subscriptions where id=$1',[id])).rows[0].review_required,true);

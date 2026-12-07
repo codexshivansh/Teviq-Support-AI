@@ -9,6 +9,11 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
   create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),
   createRenewal:r=>request('subscriptions',{plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(r.scheduled_start_at)/1000),expire_by:Math.floor(Date.parse(r.scheduled_start_at)/1000)-72*3600,notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}}),
+  createReactivation:r=>request('subscriptions',{
+   plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,
+   expire_by:Math.floor(Date.parse(r.reactivation_checkout_expires_at)/1000),
+   notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}
+  }),
   async recoverRenewal(replacementId) {
    const matches=[];
    for(let skip=0;skip<1000;skip+=100){

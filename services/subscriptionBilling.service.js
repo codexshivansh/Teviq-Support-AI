@@ -245,4 +245,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,isRecurringPaidInvoice,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};

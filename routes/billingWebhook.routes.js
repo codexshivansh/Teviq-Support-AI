@@ -35,7 +35,7 @@ router.post('/', async (req, res) => {
           const archived = historical ? null : await service.result(deps.db.from('billing_subscription_attempt_archive')
             .select('subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('provider_subscription_id',id).maybeSingle());
           const closed = historical || archived ? null : await service.result(deps.db.from('billing_mandate_replacements')
-            .select('subscription_id,provider_plan_id,scheduled_start_at')
+            .select('id,subscription_id,provider_plan_id,scheduled_start_at,reactivation_checkout_expires_at')
             .eq('provider_subscription_id',id).is('activated_at',null).not('closed_at','is',null).maybeSingle());
           const owner = historical || archived || closed;
           if (!owner) return res.sendStatus(503);
@@ -55,8 +55,13 @@ router.post('/', async (req, res) => {
           const terminal = historical ? [cancelledPredecessor ? 'cancelled' : 'completed']
             : closed ? ['cancelled','expired','completed'] : ['cancelled','expired'];
           const old = await deps.gateway.get(id);
-          if (old?.id !== id || !terminal.includes(old.status) || old.plan_id !== plan ||
-              old.quantity !== 1 || old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
+          if (old?.id !== id || !terminal.includes(old.status) || old.plan_id !== plan || old.quantity !== 1)
+            return res.sendStatus(503);
+          if (closed?.reactivation_checkout_expires_at) {
+            if (!renewal.matchesReactivation(old,closed) ||
+                (closed.scheduled_start_at === null ? old.start_at !== null : old.start_at * 1000 !== Date.parse(start)))
+              return res.sendStatus(503);
+          } else if (old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
           const ledger = await service.result(deps.db.from('billing_subscription_payments')
             .select('invoice_id,payment_id,provider_subscription_id,amount_paise,period_start,period_end')
             .eq('subscription_id',owner.subscription_id).eq('provider_subscription_id',id).limit(101));

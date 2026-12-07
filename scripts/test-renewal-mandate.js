@@ -8,7 +8,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  trial_ends_at:new Date(now-60*86400000).toISOString(),provider_start_at:new Date(now-60*86400000).toISOString(),
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
  review_required:false,cancel_requested_at:null,cancelled_at:null};
-let intent=null,createCount=0,remoteStatus='created';
+let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
 const db={
  from(table){const filters=[];let patch;
   const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},
@@ -20,14 +20,15 @@ const db={
   return q;
  },
  async rpc(name,args){
-  if(name==='create_verified_renewal_mandate_intent'){
+  if(['create_verified_renewal_mandate_intent','create_expired_subscription_reactivation'].includes(name)){
    assert.equal(intent,null);
    assert.equal(args.p_provider,s.provider_subscription_id);
    assert.equal(args.p_status,s.provider_status);
    assert.equal(args.p_paid_until,s.paid_until);
+   const immediate=name==='create_expired_subscription_reactivation';
    intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
     provider_subscription_id:null,provider_plan_id:s.provider_plan_id,plan_version:s.plan_version,
-    scheduled_start_at:s.paid_until,previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
+    scheduled_start_at:immediate?null:s.paid_until,previous_paid_until:immediate?s.paid_until:null,reactivation_checkout_expires_at:immediate?new Date(now+3600000).toISOString():null,previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
   }
   if(name==='request_subscription_cancellation'){
    assert.equal(args.p_brand,s.brand_id);
@@ -44,6 +45,14 @@ const db={
    s.cancel_requested_at=null;s.cancelled_at=null;
    intent.activated_at=new Date().toISOString();
   }
+  if(name==='apply_expired_subscription_reactivation'){
+   assert.equal(args.p_provider,'sub_reactivation');
+   assert.equal(args.p_start,args.p_provider_start);
+   assert.equal(args.p_amount,99900);
+   s.provider_subscription_id=args.p_provider;
+   s.paid_until=args.p_end;
+   intent.activated_at=new Date().toISOString();
+  }
   return {data:null,error:null};
  }
 };
@@ -51,7 +60,14 @@ const gateway={
  keyId:'rzp_test_fixture',
  get:async id=>id==='sub_old'
   ?{id,plan_id:s.provider_plan_id,quantity:1,status:s.provider_status,start_at:Date.parse(s.trial_ends_at)/1000}
-  :{id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000},
+  :intent.reactivation_checkout_expires_at ? {
+   id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:reactivationStart,
+   expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
+   notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
+  } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000},
+ createReactivation:async intent=>gateway.get('sub_reactivation'),
+ invoices:async()=>({complete:true,items:reactivationInvoices}),
+ payment:async()=>({id:'pay_reactivation',order_id:'order_reactivation',amount:99900,currency:'INR',status:'captured',amount_refunded:0}),
  createRenewal:async()=>{createCount++;throw new Error('ambiguous_timeout');},
  cancel:async()=>{remoteStatus='cancelled';return {status:'cancelled'};},
  recoverRenewal:async()=>({id:'sub_recovered',plan_id:intent.provider_plan_id,start_at:Date.parse(intent.scheduled_start_at)/1000,status:'created'})
@@ -129,5 +145,27 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.ok(resumedPaid.activated_at);
  assert.equal(s.cancelled_at,null);
  assert.equal(s.paid_until,paidAnchor);
+ intent=null;remoteStatus='created';s.provider_subscription_id='sub_old';s.provider_start_at=s.trial_ends_at;
+ s.provider_status='cancelled';s.cancelled_at=new Date(now-86400000).toISOString();
+ s.paid_until=new Date(now-3600000).toISOString();s.amount_paise=99900;s.currency='INR';
+ const expiredUntil=s.paid_until;
+ await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.REACTIVATION_CONSENT},deps),/reactivation_unavailable/);
+ process.env.NODE_ENV='staging';
+ process.env.BILLING_TEST_EXPIRED_REACTIVATION_ENABLED='true';
+
+ const paidCheckout=await renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.REACTIVATION_CONSENT},deps);
+ assert.equal(paidCheckout.provider_subscription_id,'sub_reactivation');
+ assert.equal(renewal.publicState(paidCheckout).immediateCharge,true);
+ remoteStatus='authenticated';
+ await renewal.refresh({brandId:'client',userId:'owner'},deps);
+ assert.equal(s.paid_until,expiredUntil);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ reactivationStart=Math.floor(now/1000);
+ remoteStatus='active';
+ reactivationInvoices=[{id:'inv_reactivation',subscription_id:'sub_reactivation',status:'paid',
+  amount:99900,currency:'INR',payment_id:'pay_reactivation',order_id:'order_reactivation',
+  paid_at:reactivationStart,billing_start:reactivationStart,billing_end:reactivationStart+30*86400}];
+ assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).activated_at);
+ assert.equal(s.provider_subscription_id,'sub_reactivation');
  console.log('PASS renewal timeout recovery, single mandate create and verified switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});
