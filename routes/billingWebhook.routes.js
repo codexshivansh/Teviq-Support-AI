@@ -2,6 +2,7 @@ const router = require('express').Router();
 const { createClient } = require('@supabase/supabase-js');
 const { verifyWebhookSignature } = require('../services/billingVerification.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
+const { inspectCurrentMandate } = require('../services/billingFinancialEvidence.service');
 const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWebhookReceipt.service');
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
@@ -29,7 +30,7 @@ router.post('/', async (req, res) => {
           .eq('provider_subscription_id',id).is('activated_at',null).is('closed_at',null).maybeSingle());
         if (!replacement) {
           const historical = await service.result(deps.db.from('billing_mandate_replacements')
-            .select('subscription_id').eq('old_provider_subscription_id',id)
+            .select('subscription_id,provider_plan_id,previous_cancelled_at').eq('old_provider_subscription_id',id)
             .not('activated_at','is',null).order('activated_at',{ascending:false}).limit(1).maybeSingle());
           const archived = historical ? null : await service.result(deps.db.from('billing_subscription_attempt_archive')
             .select('subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('provider_subscription_id',id).maybeSingle());
@@ -39,26 +40,38 @@ router.post('/', async (req, res) => {
           const owner = historical || archived || closed;
           if (!owner) return res.sendStatus(503);
           const current = await service.result(deps.db.from('billing_subscriptions')
-            .select('id,provider_subscription_id,provider_plan_id,amount_paise').eq('id',owner.subscription_id).single());
+            .select('id,provider_subscription_id,provider_plan_id,amount_paise,currency,trial_ends_at').eq('id',owner.subscription_id).single());
           // An activated replacement remains historical after later renewals.
           if (!current || current.provider_subscription_id === id) return res.sendStatus(503);
+          const priorReplacement = historical
+            ? await service.result(deps.db.from('billing_mandate_replacements')
+              .select('scheduled_start_at').eq('provider_subscription_id',id)
+              .eq('subscription_id',owner.subscription_id).not('activated_at','is',null).maybeSingle())
+            : null;
+          const plan = owner.provider_plan_id || current.provider_plan_id;
+          const start = owner.scheduled_start_at || owner.trial_ends_at ||
+            priorReplacement?.scheduled_start_at || current.trial_ends_at;
+          const cancelledPredecessor = Boolean(historical?.previous_cancelled_at);
+          const terminal = historical ? [cancelledPredecessor ? 'cancelled' : 'completed']
+            : closed ? ['cancelled','expired','completed'] : ['cancelled','expired'];
           const old = await deps.gateway.get(id);
-          if (old?.id !== id) return res.sendStatus(503);
-          if (archived || closed) {
-            const plan = closed ? closed.provider_plan_id : archived.provider_plan_id || current.provider_plan_id;
-            const start = closed ? closed.scheduled_start_at : archived.trial_ends_at;
-            const terminal = closed ? ['cancelled','expired','completed'] : ['cancelled','expired'];
-            if (!terminal.includes(old.status) || old.plan_id !== plan ||
-                old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
-          } else if (old.status !== 'completed') return res.sendStatus(503);
-          const invoices = await deps.gateway.invoices(id);
-          if (!Array.isArray(invoices.items) || invoices.complete !== true) return res.sendStatus(503);
-          const rows = await service.result(deps.db.from('billing_subscription_payments').select('invoice_id')
-            .eq('subscription_id',owner.subscription_id).eq('provider_subscription_id',id));
-          const recorded = new Set(rows.map(row=>row.invoice_id));
-          if (invoices.items.some(invoice => !recorded.has(invoice.id) &&
-            service.isRecurringPaidInvoice(invoice, archived?.amount_paise ?? current.amount_paise))) {
-            await service.result(deps.db.from('billing_subscriptions').update({review_required:true}).eq('id',current.id));
+          if (old?.id !== id || !terminal.includes(old.status) || old.plan_id !== plan ||
+              old.quantity !== 1 || old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
+          const ledger = await service.result(deps.db.from('billing_subscription_payments')
+            .select('invoice_id,payment_id,provider_subscription_id,amount_paise,period_start,period_end')
+            .eq('subscription_id',owner.subscription_id).eq('provider_subscription_id',id).limit(101));
+          const financial = await inspectCurrentMandate({
+            subscription: {...current,provider_subscription_id:id,amount_paise:archived?.amount_paise ?? current.amount_paise},
+            gateway:deps.gateway,ledger
+          });
+          const ledgerChanged = financial.missingProviderInvoiceIds.length > 0 ||
+            financial.nonPaidLedgerInvoiceIds.length > 0 || financial.paidInvoices.some(invoice =>
+              invoice.ledgerStatus==='mismatch' || (invoice.ledgerStatus==='matches' && invoice.refundedPaise>0));
+          const unexpectedCharge = financial.paidInvoices.some(invoice=>invoice.ledgerStatus==='not_recorded');
+          if(ledgerChanged || unexpectedCharge){
+            const review = cancelledPredecessor && !ledgerChanged
+              ? {renewal_charge_review_required:true} : {review_required:true};
+            await service.result(deps.db.from('billing_subscriptions').update(review).eq('id',current.id));
             return res.sendStatus(503);
           }
           return await acknowledge();

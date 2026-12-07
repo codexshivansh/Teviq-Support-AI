@@ -146,6 +146,19 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  assert.ok(estimate.quote.proration.includedTokenIncrement>=3333330 && estimate.quote.proration.includedTokenIncrement<=3333333);
  assert.equal(estimate.checkoutAvailable,false,'unapproved tax and payment terms cannot open checkout');
  assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=unknown')).status,409);
+ state.provider_status='completed';
+ const closedMandate={requireSettledMandate:true};
+ const priorInvoiceItems=invoiceItems;
+ for(const invoice of [
+  {status:'issued',amount:99900}, {status:'draft',amount:99900},
+  {status:'partially_paid',amount:500}, {status:'cancelled',amount:99900,amount_paid:50}
+ ]){
+  invoiceItems=[invoice];
+  await assert.rejects(service.reconcile({...state},service.dependencies(),closedMandate),/old_mandate_has_unresolved_invoice/);
+ }
+ invoiceItems=[{status:'cancelled',amount:99900,amount_paid:0}];
+ await service.reconcile({...state},service.dependencies(),closedMandate);
+ invoiceItems=priorInvoiceItems;
  const staleSnapshot={...state};
  const previous=service.dependencies();
  const racedDeps={...previous,gateway:{...previous.gateway,get:async id=>{

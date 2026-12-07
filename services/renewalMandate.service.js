@@ -43,7 +43,7 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
   throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
  const oldStatus=s.provider_status;
- s=await billing.reconcile(s,deps);
+ s=await billing.reconcile(s,deps,{requireSettledMandate:true});
  if(!closedMandateCanRenew(s)||s.provider_status!==oldStatus)throw new Error('renewal_not_ready');
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id||remote.plan_id!==s.provider_plan_id||

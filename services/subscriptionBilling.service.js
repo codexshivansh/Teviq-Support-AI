@@ -65,7 +65,7 @@ async function readMandate(gateway, subscription) {
  }
  return remote;
 }
-async function reconcile(s,{db,gateway}){
+async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  if(!s.provider_subscription_id){
   const recovered=await gateway.recover(s.id,s.attempt_no||1);
   if(!recovered)throw new Error('subscription_creation_requires_review');
@@ -166,6 +166,9 @@ async function reconcile(s,{db,gateway}){
    await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
   }
  }
+ if(requireSettledMandate && invoices.items.some(invoice=>renewalInvoiceUnresolved(invoice,s.amount_paise))){
+  throw new Error('old_mandate_has_unresolved_invoice');
+ }
  if(closureNeedsInvoiceCheck){
   const closed=await result(db.from('billing_subscriptions')
    .update({cancelled_at:new Date().toISOString()})
@@ -201,9 +204,17 @@ async function start({brandId,userId,planId,consentVersion},deps=dependencies())
  s=await result(db.from('billing_subscriptions').update({provider_subscription_id:remote.id,provider_status:remote.status}).eq('id',s.id).select().single());
  return s;
 }
-function isRecurringPaidInvoice(invoice, planAmount) {
- return invoice.status==='paid' &&
-  (invoice.amount===planAmount || Number.isSafeInteger(invoice.billing_start) || Number.isSafeInteger(invoice.billing_end));
+function isRecurringInvoice(invoice,planAmount) {
+ return invoice.amount===planAmount || Number.isSafeInteger(invoice.billing_start) ||
+  Number.isSafeInteger(invoice.billing_end);
+}
+function isRecurringPaidInvoice(invoice,planAmount) {
+ return invoice.status==='paid' && isRecurringInvoice(invoice,planAmount);
+}
+function renewalInvoiceUnresolved(invoice,planAmount) {
+ if(invoice.status==='paid')return false;
+ if(invoice.status==='partially_paid'||invoice.amount_paid>0||!Number.isSafeInteger(invoice.amount))return true;
+ return isRecurringInvoice(invoice,planAmount) && !['expired','cancelled','deleted'].includes(invoice.status);
 }
 async function restart({brandId,userId,consentVersion,planId},deps=dependencies()){
  if(consentVersion!==CONSENT)throw new Error('consent_required');

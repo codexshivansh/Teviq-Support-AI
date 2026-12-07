@@ -8,11 +8,26 @@ let refreshed = 0;
 const receipts = new Map();
 let receiptWriteFails = false;
 let reviewRequired = false;
+let renewalChargeReviewRequired = false;
+let oldStatus = 'completed';
+let oldWasCancelled = false;
+let oldRemoteDeltaSeconds = 0;
+let oldRefundedPaise = 0;
 let oldInvoiceRecorded = true;
 let currentMandate = 'sub_replacement';
 let completeHistory = true;
 let archivedInvoiceAmount = 500;
 const archivedEnd = '2026-11-20T00:00:00Z';
+const oldPeriodEnd = '2026-12-20T00:00:00Z';
+const oldInvoice = {
+  id: 'inv_old', subscription_id: 'sub_old', status: 'paid', amount: 99900, currency: 'INR',
+  payment_id: 'pay_old', order_id: 'order_old',
+  billing_start: Date.parse(archivedEnd)/1000, billing_end: Date.parse(oldPeriodEnd)/1000
+};
+const authorizationInvoice = (id, amount=500, suffix='auth') => ({
+  id: 'inv_'+suffix, subscription_id: id, status: 'paid', amount, currency:'INR',
+  payment_id:'pay_'+suffix, order_id:'order_'+suffix
+});
 const db = {
   from(table) {
     const filters = [];
@@ -42,7 +57,10 @@ const db = {
         const has = (key, value) => filters.some(([field, expected]) => field === key && expected === value);
         let data = null;
         if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_replacement')) data = { subscription_id: 'local' };
-        if (table === 'billing_mandate_replacements' && has('old_provider_subscription_id', 'sub_old')) data = { subscription_id: 'local', provider_subscription_id: 'sub_replacement' };
+        if (table === 'billing_mandate_replacements' && has('old_provider_subscription_id', 'sub_old')) data = {
+          subscription_id: 'local', provider_plan_id:'plan_fixture',
+          previous_cancelled_at:oldWasCancelled ? archivedEnd : null
+        };
         if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_closed') && closedOnly) {
           data = {subscription_id:'local',provider_plan_id:'plan_fixture',scheduled_start_at:archivedEnd};
         }
@@ -50,10 +68,14 @@ const db = {
           data = {subscription_id:'local',trial_ends_at:archivedEnd};
         }
         if (table === 'billing_subscriptions' && has('id', 'local')) {
-          if (updating) reviewRequired = updating.review_required === true;
-          data = { id: 'local', brand_id: 'client', owner_user_id: 'owner', provider_subscription_id: currentMandate, provider_plan_id: 'plan_fixture', amount_paise:99900 };
+          if (updating?.review_required) reviewRequired = true;
+          if (updating?.renewal_charge_review_required) renewalChargeReviewRequired = true;
+          data = { id: 'local', brand_id: 'client', owner_user_id: 'owner', provider_subscription_id: currentMandate, provider_plan_id: 'plan_fixture', amount_paise:99900, currency:'INR', trial_ends_at:archivedEnd };
         }
-        if (table === 'billing_subscription_payments') data = oldInvoiceRecorded ? [{ invoice_id: 'inv_old' }] : [];
+        if (table === 'billing_subscription_payments') data = oldInvoiceRecorded && has('provider_subscription_id','sub_old') ? [{
+          invoice_id:oldInvoice.id,payment_id:oldInvoice.payment_id,provider_subscription_id:'sub_old',
+          amount_paise:oldInvoice.amount,period_start:archivedEnd,period_end:oldPeriodEnd
+        }] : [];
         return Promise.resolve({ data, error: null }).then(resolve);
       },
     };
@@ -61,12 +83,21 @@ const db = {
 };
 const gateway = {
   get: async id => ['sub_archived','sub_closed'].includes(id)
-    ? {id,status:'cancelled',plan_id:'plan_fixture',start_at:Date.parse(archivedEnd)/1000}
-    : {id,status:'completed'},
+    ? {id,status:'cancelled',plan_id:'plan_fixture',quantity:1,start_at:Date.parse(archivedEnd)/1000}
+    : {id,status:oldStatus,plan_id:'plan_fixture',quantity:1,start_at:Date.parse(archivedEnd)/1000+oldRemoteDeltaSeconds},
   invoices: async id => ({
-    items: ['sub_archived','sub_closed'].includes(id) ? [{id:'inv_archived',status:'paid',amount:archivedInvoiceAmount}] : [{id:'inv_old',status:'paid',amount:99900},{id:'inv_oldauth',status:'paid',amount:500}],
+    items: ['sub_archived','sub_closed'].includes(id)
+      ? [authorizationInvoice(id,archivedInvoiceAmount,'archived')]
+      : [oldInvoice,authorizationInvoice(id)],
     complete: completeHistory
   }),
+  payment: async id => {
+    const invoice = id==='pay_old' ? oldInvoice
+      : id==='pay_archived' ? authorizationInvoice('sub_archived',archivedInvoiceAmount,'archived')
+      : authorizationInvoice('sub_old');
+    return {id,order_id:invoice.order_id,amount:invoice.amount,currency:'INR',status:'captured',
+      amount_refunded:id==='pay_old' ? oldRefundedPaise : 0};
+  },
 };
 billing.dependencies = () => ({ db, gateway });
 renewal.refresh = async ({ brandId, userId }) => {
@@ -119,6 +150,24 @@ renewal.refresh = async ({ brandId, userId }) => {
     oldInvoiceRecorded = false;
     assert.equal((await post('sub_old', true)).status, 503);
     assert.equal(reviewRequired, true, 'a late old-mandate charge must enter operator review');
+    reviewRequired = false;
+    oldStatus = 'cancelled';
+    assert.equal((await post('sub_old', true)).status, 503,'provider cancellation must match the recorded predecessor');
+    oldWasCancelled = true;
+    oldInvoiceRecorded = true;
+    oldRemoteDeltaSeconds = 1;
+    assert.equal((await post('sub_old', true)).status, 503,'provider mandate start must match the old local anchor');
+    oldRemoteDeltaSeconds = 0;
+    assert.equal((await post('sub_old', true)).status, 200,'verified replay belongs to the cancelled predecessor');
+    oldInvoiceRecorded = false;
+    assert.equal((await post('sub_old', true)).status, 503);
+    assert.equal(renewalChargeReviewRequired,true);
+    assert.equal(reviewRequired,false,'a new charge on a cancelled predecessor must preserve verified paid access');
+    oldInvoiceRecorded = true;
+    oldRefundedPaise = 100;
+    assert.equal((await post('sub_old', true)).status, 503);
+    assert.equal(reviewRequired,true,'a refund changes the evidence for a previously verified period');
+
     reviewRequired = false;
     currentMandate = null;
     assert.equal((await post('sub_archived', true)).status, 200);

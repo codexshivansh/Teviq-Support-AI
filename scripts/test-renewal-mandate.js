@@ -57,7 +57,10 @@ const gateway={
  recoverRenewal:async()=>({id:'sub_recovered',plan_id:intent.provider_plan_id,start_at:Date.parse(intent.scheduled_start_at)/1000,status:'created'})
 };
 const originalReconcile=billing.reconcile;
-billing.reconcile=async row=>row;
+billing.reconcile=async (row,_deps,options)=>{
+ assert.deepEqual(options,{requireSettledMandate:true});
+ return row;
+};
 (async()=>{
  const deps={db,gateway};
  await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
