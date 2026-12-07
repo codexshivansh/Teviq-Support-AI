@@ -20,14 +20,14 @@ const db={
   return q;
  },
  async rpc(name,args){
-  if(['create_verified_renewal_mandate_intent','create_expired_subscription_reactivation'].includes(name)){
+  if(['create_verified_renewal_mandate_intent','create_expired_subscription_reactivation','create_expired_reactivation_with_plan'].includes(name)){
    assert.equal(intent,null);
    assert.equal(args.p_provider,s.provider_subscription_id);
    assert.equal(args.p_status,s.provider_status);
    assert.equal(args.p_paid_until,s.paid_until);
-   const immediate=name==='create_expired_subscription_reactivation';
+   const immediate=name!=='create_verified_renewal_mandate_intent';
    intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
-    provider_subscription_id:null,provider_plan_id:s.provider_plan_id,plan_version:s.plan_version,
+    provider_subscription_id:null,provider_plan_id:args.p_plan?.provider_plan_id??s.provider_plan_id,plan_version:args.p_plan?.id??s.plan_version,reactivation_plan:args.p_plan,
     scheduled_start_at:immediate?null:s.paid_until,previous_paid_until:immediate?s.paid_until:null,reactivation_checkout_expires_at:immediate?new Date(now+3600000).toISOString():null,previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
   }
   if(name==='request_subscription_cancellation'){
@@ -48,7 +48,7 @@ const db={
   if(name==='apply_expired_subscription_reactivation'){
    assert.equal(args.p_provider,'sub_reactivation');
    assert.equal(args.p_start,args.p_provider_start);
-   assert.equal(args.p_amount,99900);
+   assert.equal(args.p_amount,249900);
    s.provider_subscription_id=args.p_provider;
    s.paid_until=args.p_end;
    intent.activated_at=new Date().toISOString();
@@ -67,7 +67,8 @@ const gateway={
   } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
  invoices:async()=>({complete:true,items:reactivationInvoices}),
- payment:async()=>({id:'pay_reactivation',order_id:'order_reactivation',amount:99900,currency:'INR',status:'captured',amount_refunded:0}),
+ plan:async()=>({period:'monthly',interval:1,item:{amount:249900,currency:'INR'}}),
+ payment:async()=>({id:'pay_reactivation',order_id:'order_reactivation',amount:249900,currency:'INR',status:'captured',amount_refunded:0}),
  createRenewal:async()=>{createCount++;throw new Error('ambiguous_timeout');},
  cancel:async()=>{remoteStatus='cancelled';return {status:'cancelled'};},
  recoverRenewal:async()=>({id:'sub_recovered',plan_id:intent.provider_plan_id,start_at:Date.parse(intent.scheduled_start_at)/1000,status:'created'})
@@ -153,7 +154,11 @@ billing.reconcile=async (row,_deps,options)=>{
  process.env.NODE_ENV='staging';
  process.env.BILLING_TEST_EXPIRED_REACTIVATION_ENABLED='true';
 
- const paidCheckout=await renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.REACTIVATION_CONSENT},deps);
+ process.env.RAZORPAY_TEST_PLAN_IDS=JSON.stringify({'standard-test-v1':'plan_standard'});
+ const targetCheckout={brandId:'client',userId:'owner',consentVersion:renewal.REACTIVATION_CONSENT,targetPlanId:'standard-test-v1'};
+ const paidCheckout=await renewal.start(targetCheckout,deps);
+ assert.equal(renewal.publicState(paidCheckout).amount,249900);
+ await assert.rejects(renewal.start({...targetCheckout,targetPlanId:'growth-test-v1'},deps),/reactivation_plan_already_selected/);
  assert.equal(paidCheckout.provider_subscription_id,'sub_reactivation');
  assert.equal(renewal.publicState(paidCheckout).immediateCharge,true);
  remoteStatus='authenticated';
@@ -163,7 +168,7 @@ billing.reconcile=async (row,_deps,options)=>{
  reactivationStart=Math.floor(now/1000);
  remoteStatus='active';
  reactivationInvoices=[{id:'inv_reactivation',subscription_id:'sub_reactivation',status:'paid',
-  amount:99900,currency:'INR',payment_id:'pay_reactivation',order_id:'order_reactivation',
+  amount:249900,currency:'INR',payment_id:'pay_reactivation',order_id:'order_reactivation',
   paid_at:reactivationStart,billing_start:reactivationStart,billing_end:reactivationStart+30*86400}];
  assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).activated_at);
  assert.equal(s.provider_subscription_id,'sub_reactivation');

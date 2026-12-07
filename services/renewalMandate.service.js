@@ -1,5 +1,6 @@
 const {randomUUID}=require('node:crypto');
 const billing=require('./subscriptionBilling.service');
+const {plans}=require('./billingCatalog.service');
 const CONSENT='renewal-autopay-2026-11-21-v1';
 const REACTIVATION_CONSENT='expired-paid-reactivation-autopay-v1';
 function reactivationEnabled(){
@@ -10,7 +11,7 @@ const ID=/^sub_[a-zA-Z0-9]+$/;
 function publicState(intent){
  if(!intent)return null;
  return {id:intent.id,providerSubscriptionId:intent.provider_subscription_id||null,
-  planId:intent.plan_version,scheduledStartAt:intent.scheduled_start_at,
+  planId:intent.plan_version,amount:intent.reactivation_plan?.amount_paise??null,scheduledStartAt:intent.scheduled_start_at,
   authorizationDeadlineAt:intent.reactivation_checkout_expires_at||
    new Date(Date.parse(intent.scheduled_start_at)-72*3600000).toISOString(),
   immediateCharge:!!intent.reactivation_checkout_expires_at,
@@ -30,9 +31,10 @@ function sameCancellation(subscription,intent){
  return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&
   (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
 }
-async function start({brandId,userId,consentVersion},deps=billing.dependencies()){
+async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
+ if(targetPlanId!==undefined&&!reactivation)throw new Error('renewal_plan_change_unavailable');
  if(!reactivation&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
  let s=await billing.result(db.from('billing_subscriptions').select('*')
@@ -40,6 +42,7 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
  const existing=await openIntent(db,s.id);
  if(existing){
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
+  if(targetPlanId!==undefined&&targetPlanId!==existing.plan_version)throw new Error('reactivation_plan_already_selected');
   if(reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
   if(Date.now()>=Date.parse(publicState(existing).authorizationDeadlineAt))
    throw new Error('renewal_authorization_expired');
@@ -62,11 +65,20 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
   remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))
   throw new Error('old_mandate_requires_review');
  const id=randomUUID();
- const createIntent=reactivation?'create_expired_subscription_reactivation':'create_verified_renewal_mandate_intent';
- await billing.result(db.rpc(createIntent,{
+ const args={
   p_id:s.id,p_replacement:id,p_consent:consentVersion,p_provider:s.provider_subscription_id,
   p_status:remote.status,p_paid_until:s.paid_until,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
- }));
+ };
+ if(reactivation && targetPlanId!==undefined && targetPlanId!==s.plan_version){
+  const target=plans.find(plan=>plan.id===targetPlanId);
+  if(!target)throw new Error('invalid_reactivation_plan');
+  await billing.result(db.rpc('create_expired_reactivation_with_plan',{
+   ...args,p_plan:{...target,provider_plan_id:await billing.verifiedProviderPlan(target,gateway)}
+  }));
+ }else{
+  const createIntent=reactivation?'create_expired_subscription_reactivation':'create_verified_renewal_mandate_intent';
+  await billing.result(db.rpc(createIntent,args));
+ }
  let intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',id).single());
  // The database intent precedes the provider call. A timeout is recovered by
  // its unique note; this route never repeats a create for the same intent.
@@ -99,8 +111,11 @@ async function refreshReactivation(s,intent,{db,gateway}){
  }
  const history=await gateway.invoices(intent.provider_subscription_id);
  if(!Array.isArray(history.items)||history.complete!==true)throw new Error('invoice_list_requires_review');
- const paidInvoices=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,s.amount_paise));
- if(paidInvoices.length===0 && !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,s.amount_paise)) &&
+ const expectedPayment={...s,provider_subscription_id:remote.id,
+  amount_paise:intent.reactivation_plan?.amount_paise??s.amount_paise,
+  currency:intent.reactivation_plan?.currency??s.currency};
+ const paidInvoices=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,expectedPayment.amount_paise));
+ if(paidInvoices.length===0 && !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,expectedPayment.amount_paise)) &&
    ['cancelled','expired'].includes(remote.status)){
   return billing.result(db.from('billing_mandate_replacements').update({
    provider_status:remote.status,closed_at:new Date().toISOString(),
@@ -118,7 +133,7 @@ async function refreshReactivation(s,intent,{db,gateway}){
     !Number.isSafeInteger(remote.start_at)||remote.start_at<=0||
     !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0)
    throw new Error('reactivation_payment_requires_review');
-  const {p_id,...verified}=billing.verifyInvoice({...s,provider_subscription_id:remote.id},invoice,payment);
+  const {p_id,...verified}=billing.verifyInvoice(expectedPayment,invoice,payment);
   await billing.result(db.rpc('apply_expired_subscription_reactivation',{
    ...verified,p_replacement:intent.id,p_provider:remote.id,
    p_provider_start:new Date(remote.start_at*1000).toISOString(),

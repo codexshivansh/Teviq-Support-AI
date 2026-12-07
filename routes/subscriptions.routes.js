@@ -32,13 +32,15 @@ router.get('/:brandId/renewal',async(req,res)=>{try{
 }catch{res.status(503).json({message:'Could not load renewal status.'});}});
 router.post('/:brandId/renewal',async(req,res)=>{try{
  const deps=service.dependencies();
- const intent=await renewal.start({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion},deps);
+ const intent=await renewal.start({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion,targetPlanId:req.body?.targetPlanId},deps);
  res.json({renewal:renewal.publicState(intent),keyId:deps.gateway.keyId});
 }catch(error){res.status(409).json({message:error.message==='renewal_authorization_expired'
  ? 'The mandate authorization window has closed. Refresh renewal status; do not authorize the expired mandate.'
  : error.message==='old_mandate_has_unresolved_invoice'
  ? 'The previous mandate has a payment still being reconciled. Refresh billing status before starting a new mandate.'
- : 'Renewal setup needs verified paid access and a closed old mandate. Refresh status or contact support.'});}});
+ : error.message==='reactivation_plan_already_selected'
+ ? 'A checkout is already open for another plan. Cancel that checkout before choosing a different plan.'
+ : 'Renewal setup needs a verified billing history and a closed old mandate. Refresh status or contact support.'});}});
 router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
  const intent=await renewal.refresh({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
  res.json({renewal:renewal.publicState(intent)});
