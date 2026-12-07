@@ -2,7 +2,7 @@ const assert=require('node:assert/strict');const fs=require('node:fs');const {ra
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
- for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  const id=randomUUID();await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at) values($1,'client','owner','starter-test-v1','plan_fixture','sub_fixture',99900,'INR','["widget"]',30,30000,'test',date_trunc('second',now()),date_trunc('second',now())+interval '78 hours')`,[id]);
  await assert.rejects(db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','acknowledged','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]));
  await db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','provider_checked','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]);
@@ -11,7 +11,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal((await db.query('select access_started_at from billing_subscriptions where id=$1',[id])).rows[0].access_started_at,null);
  assert.equal((await db.query("select count(*)::int as n from ai_trial_limits where brand_id='client'")).rows[0].n,0);
  await db.query("update billing_subscriptions set provider_status='authenticated' where id=$1",[id]);
- await db.query('select start_subscription_trial($1)',[id]);
+ await assert.rejects(db.query('select start_subscription_trial_for_mandate($1,$2)',[id,'sub_replaced']),/subscription_mandate_changed/);
+ assert.equal((await db.query('select access_started_at from billing_subscriptions where id=$1',[id])).rows[0].access_started_at,null);
+ await db.query('select start_subscription_trial_for_mandate($1,$2)',[id,'sub_fixture']);
  const s=(await db.query('select * from billing_subscriptions where id=$1',[id])).rows[0];
  assert.ok(s.access_started_at,'actual access start must be recorded after authorization');
  assert.ok(publicState(s).accessStartedAt);
@@ -40,7 +42,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.throws(()=>verifyInvoice(s,{...invoice,billing_start:start-1},payment));
  const verified=verifyInvoice(s,invoice,payment);
  const params=Object.values(verified);
- const apply=()=>db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7) as state',params);
+ const apply=(mandate='sub_fixture')=>db.query('select apply_subscription_payment_for_mandate($1,$2,$3,$4,$5,$6,$7,$8) as state',[params[0],mandate,...params.slice(1)]);
+ await assert.rejects(apply('sub_replaced'),/subscription_mandate_changed/);
+ assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments where subscription_id=$1',[id])).rows[0].n,0);
  await assert.rejects(apply(),'a pre-deadline cancellation must block paid access at the database boundary');
  assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments')).rows[0].n,0);
  await db.query('update billing_subscriptions set cancel_requested_at=null,cancelled_at=null where id=$1',[id]);

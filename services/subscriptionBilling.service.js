@@ -12,7 +12,14 @@ function newTrialWindow(now=Date.now()){
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true' && process.env.NODE_ENV!=='production' && process.env.AI_TRIAL_METERING_ENABLED==='true';}
 function dependencies(){if(!enabled())throw new Error('billing_unavailable');return {db:createClient(process.env.SUPABASE_URL,process.env.SUPABASE_SERVICE_ROLE_KEY),gateway:createSubscriptionGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET})};}
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
-async function flagPaymentReview(db,id){await result(db.from('billing_subscriptions').update({review_required:true}).eq('id',id));}
+async function flagPaymentReview(db,s){
+ await result(db.from('billing_subscriptions').update({review_required:true})
+  .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
+}
+function requireSameMandate(snapshot,current){
+ if(!current || current.provider_subscription_id!==snapshot.provider_subscription_id)
+  throw new Error('subscription_mandate_changed');
+}
 function publicState(s){
  const trialAccessEndsAt=s.access_started_at
   ? new Date(Math.min(new Date(s.trial_ends_at).getTime(),new Date(s.access_started_at).getTime()+FULL_TRIAL_MS)).toISOString()
@@ -53,20 +60,25 @@ async function reconcile(s,{db,gateway}){
   const recovered=await gateway.recover(s.id,s.attempt_no||1);
   if(!recovered)throw new Error('subscription_creation_requires_review');
   if(recovered.plan_id!==s.provider_plan_id || recovered.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
-  s=await result(db.from('billing_subscriptions').update({provider_subscription_id:recovered.id}).eq('id',s.id).select().single());
+  const attached=await result(db.from('billing_subscriptions').update({provider_subscription_id:recovered.id})
+   .eq('id',s.id).eq('attempt_no',s.attempt_no||1).is('provider_subscription_id',null).select().maybeSingle());
+  if(!attached)throw new Error('subscription_mandate_changed');
+  s=attached;
  }
  let remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.quantity!==1 || remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
  // Fetch a fresh cancellation intent: webhook work must not overwrite a concurrent request.
  let fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ requireSameMandate(s,fresh);
  // A late mandate must never shorten the promised usable trial. Request
  // cancellation before any trial grant, even when the provider reports auth.
  const late=!fresh.access_started_at && !fresh.paid_until && !fresh.cancel_requested_at &&
   Date.now()>Date.parse(fresh.trial_ends_at)-FULL_TRIAL_MS;
  if(late && ['created','authenticated','pending'].includes(remote.status)){
   const updated=await result(db.from('billing_subscriptions').update({cancel_requested_at:new Date().toISOString(),retry_required:true})
-   .eq('id',s.id).is('cancel_requested_at',null).select().maybeSingle());
+   .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id).is('cancel_requested_at',null).select().maybeSingle());
   fresh=updated||await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+  requireSameMandate(s,fresh);
  }
  if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))remote=await gateway.cancel(s.provider_subscription_id);
  if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))throw new Error('cancellation_pending');
@@ -77,22 +89,24 @@ async function reconcile(s,{db,gateway}){
  // charge on that subscription; otherwise keep renewal monitoring visible.
  if(remote.status==='cancelled' || (fresh.cancel_requested_at && ['completed','expired'].includes(remote.status)))
   patch.cancelled_at=fresh.cancelled_at||new Date().toISOString();
- await result(db.from('billing_subscriptions').update(patch).eq('id',s.id));
+ const patched=await result(db.from('billing_subscriptions').update(patch)
+  .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id).select('*').maybeSingle());
+ requireSameMandate(s,patched);
  // Creating a subscription is only an intent. Do not grant AI usage until the
  // provider confirms the customer's autopay authorization.
  if(remote.status==='authenticated' && !fresh.cancel_requested_at && !fresh.cancelled_at && !fresh.paid_until && !fresh.retry_required && Date.now()+FULL_TRIAL_MS<=Date.parse(fresh.trial_ends_at)){
-  await result(db.rpc('start_subscription_trial',{p_id:s.id}));
+  await result(db.rpc('start_subscription_trial_for_mandate',{p_id:s.id,p_provider:s.provider_subscription_id}));
   fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  }
  if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true' && fresh.access_started_at){
   await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id}));
  }
  const invoices=await gateway.invoices(s.provider_subscription_id).catch(async error=>{
-  if(error.message==='invoice_list_requires_review')await flagPaymentReview(db,s.id);
+  if(error.message==='invoice_list_requires_review')await flagPaymentReview(db,s);
   throw error;
  });
  if(!Array.isArray(invoices.items) || invoices.complete!==true){
-  await flagPaymentReview(db,s.id);
+  await flagPaymentReview(db,s);
   throw new Error('invoice_list_requires_review');
  }
  const orderedInvoices=[...invoices.items].sort((a,b)=>
@@ -101,27 +115,27 @@ async function reconcile(s,{db,gateway}){
  for(const invoice of orderedInvoices){
   if(invoice.status!=='paid')continue;
   if(!fresh.access_started_at && !fresh.paid_until && invoice.amount===s.amount_paise){
-   await flagPaymentReview(db,s.id);
+   await flagPaymentReview(db,s);
    throw new Error('trial_access_missing_requires_review');
   }
   // Mandate authorization is not a recurring paid period.
   if(!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end)){
    if(paidPlanInvoiceMissingPeriod(s,invoice)){
-    await flagPaymentReview(db,s.id);
+    await flagPaymentReview(db,s);
     throw new Error('invoice_requires_review');
    }
    continue;
   }
   const payment=await gateway.payment(invoice.payment_id);
   if(paidInvoiceNeedsReview(fresh,invoice,payment)) {
-    await flagPaymentReview(db,s.id);
+    await flagPaymentReview(db,s);
     throw new Error('payment_requires_review');
   }
   let verified;
   try{verified=verifyInvoice(s,invoice,payment);}
-  catch(error){await flagPaymentReview(db,s.id);throw error;}
-  try{await result(db.rpc('apply_subscription_payment',verified));}
-  catch(error){await flagPaymentReview(db,s.id);throw error;}
+  catch(error){await flagPaymentReview(db,s);throw error;}
+  try{await result(db.rpc('apply_subscription_payment_for_mandate',{...verified,p_provider:s.provider_subscription_id}));}
+  catch(error){await flagPaymentReview(db,s);throw error;}
   if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true'){
    await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
   }
@@ -168,7 +182,7 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  const invoices=await gateway.invoices(s.provider_subscription_id);
  if(!Array.isArray(invoices.items)||invoices.complete!==true)throw new Error('invoice_list_requires_review');
  if(invoices.items.some(invoice=>isRecurringPaidInvoice(invoice,s.amount_paise))){
-  await flagPaymentReview(db,s.id);throw new Error('payment_requires_review');
+  await flagPaymentReview(db,s);throw new Error('payment_requires_review');
  }
  const changingPlan=planId !== undefined && planId !== s.plan_version;
  const plan=plans.find(item=>item.id===planId);

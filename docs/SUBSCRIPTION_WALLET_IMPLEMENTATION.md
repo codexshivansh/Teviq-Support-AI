@@ -59,6 +59,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Staging release verification: Render health served backend `92b1819`, including subscription webhook receipts and verified-period proration. The hosted unsigned webhook and unauthenticated quote returned 401. Dashboard `e0451cf` reached READY on staging Vercel preview `dpl_EB76Y5FRcRaLTv8QVDbLCSv5Xcwb`. Positive hosted quote with a paid test cycle, provider-originated receipt and first recurring payment are still outstanding.
 
+- Subscription reconciliation race protection: the existing internal job, webhooks and manual refresh share the same reconciliation service. Updates now bind to the provider mandate used for read-back; ambiguous create recovery also binds to the attempt number. Migration `20261207122649_bind_subscription_reconciliation_mandate.sql` locks and rechecks that mandate immediately before trial and payment writes. Existing RPCs remain available during rollout. The full billing suite passed, including a replacement during provider read-back and rejection of old-mandate trial/payment mutations. Both new RPCs were applied to isolated staging and verified service-only. This does not prove a scheduled job invocation or a provider recurring debit.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
