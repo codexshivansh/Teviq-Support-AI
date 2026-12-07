@@ -17,13 +17,13 @@ jobs:
       - name: Retry test subscription verification and cancellations
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
-          INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
+          BILLING_TEST_INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
         run: |
           set -euo pipefail
-          test -n "$INTERNAL_CRON_SECRET"
-          case "$BILLING_TEST_BASE_URL" in https://*) ;; *) exit 1 ;; esac
+          test -n "$BILLING_TEST_INTERNAL_CRON_SECRET"
+          test "$BILLING_TEST_BASE_URL" = "https://teviq-support-ai-staging.onrender.com"
           response="$(curl --fail --silent --show-error --max-time 120 --request POST \
-            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
+            --header "Authorization: Bearer $BILLING_TEST_INTERNAL_CRON_SECRET" \
             "$BILLING_TEST_BASE_URL/internal/reconcile-billing")"
           BILLING_RECONCILE_JSON="$response" node - <<'NODE'
           const payload = JSON.parse(process.env.BILLING_RECONCILE_JSON);
@@ -45,13 +45,13 @@ jobs:
         if: ${{ !cancelled() }}
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
-          INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
+          BILLING_TEST_INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
         run: |
           set -euo pipefail
-          test -n "$INTERNAL_CRON_SECRET"
-          case "$BILLING_TEST_BASE_URL" in https://*) ;; *) exit 1 ;; esac
+          test -n "$BILLING_TEST_INTERNAL_CRON_SECRET"
+          test "$BILLING_TEST_BASE_URL" = "https://teviq-support-ai-staging.onrender.com"
           response="$(curl --fail --silent --show-error --max-time 45 \
-            --header "Authorization: Bearer $INTERNAL_CRON_SECRET" \
+            --header "Authorization: Bearer $BILLING_TEST_INTERNAL_CRON_SECRET" \
             "$BILLING_TEST_BASE_URL/internal/billing-issues")"
           BILLING_ISSUES_JSON="$response" node - <<'NODE'
           const payload = JSON.parse(process.env.BILLING_ISSUES_JSON);

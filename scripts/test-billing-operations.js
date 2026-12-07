@@ -33,7 +33,7 @@ let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
 service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
-  select() { return this; }, order() { return this; },
+  select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
     assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true');
     this.scanCandidates = true;
@@ -51,6 +51,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
 }; } } });
 const originalNow = Date.now;
 Date.now = () => now;
+service.reconcile = async () => {};
 
 (async () => {
   process.env.NODE_ENV = 'test';
@@ -84,6 +85,37 @@ Date.now = () => now;
     assert.equal(data.issues.find(issue => issue.reason === 'paid_period_ended_without_verified_renewal').severity, 'critical');
     assert.equal(data.issues.find(issue => issue.reason === 'trial_ended_without_verified_paid_period').severity, 'critical');
     assert.equal(data.truncated, false);
+    const schedulerSecret = 'a'.repeat(64);
+    const schedulerHeaders = { Authorization: `Bearer ${schedulerSecret}` };
+    const reconciliationUrl = new URL('/internal/reconcile-billing', url);
+    process.env.BILLING_TEST_INTERNAL_CRON_SECRET = schedulerSecret;
+    for (const runtime of ['test', 'production']) {
+      process.env.NODE_ENV = runtime;
+      assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
+    }
+    process.env.NODE_ENV = 'staging';
+    const schedulerScan = await fetch(url, { headers: schedulerHeaders });
+    assert.equal(schedulerScan.status, 200);
+    assert.equal(schedulerScan.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await schedulerScan.json(), {
+      scanned: data.scanned, truncated: data.truncated,
+      issues: data.issues.map(({ severity }) => ({ severity }))
+    });
+    const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
+    assert.equal(schedulerRun.status, 200);
+    assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
+    for (const [path, method] of [
+      ['/internal/run-delay-check', 'POST'],
+      ['/internal/refresh-instagram-tokens', 'POST'],
+      ['/internal/ai-usage-issues', 'GET'],
+      ['/internal/billing-issues', 'POST'],
+      ['/internal/reconcile-billing', 'GET']
+    ]) {
+      assert.equal((await fetch(new URL(path, url), { method, headers: schedulerHeaders })).status, 401);
+    }
+    process.env.AI_TRIAL_METERING_ENABLED = 'false';
+    assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
+    process.env.AI_TRIAL_METERING_ENABLED = 'true';
     assert.equal((await fetch(adminUrl)).status, 403);
     assert.equal((await fetch(adminUrl, { headers: { 'x-test-user': 'admin', 'x-test-demo': 'true' } })).status, 403);
     const adminResponse = await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } });
@@ -121,6 +153,7 @@ Date.now = () => now;
     assert.equal(history.status, 200);
     assert.equal((await history.json()).actions.length, 2);
     process.env.BILLING_TEST_ENABLED = 'false';
+    assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
     assert.equal((await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } })).status, 503);
     assert.equal((await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } })).status, 503);
     console.log('PASS billing issue classification, admin action audit and access gates');

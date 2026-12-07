@@ -60,7 +60,12 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   const service = require('../services/subscriptionBilling.service');
   if (!service.enabled()) return res.status(503).json({ message: 'Subscription billing is not enabled.' });
   const { listBillingIssues } = require('../services/billingOperations.service');
-  res.json(await listBillingIssues(service));
+  const report = await listBillingIssues(service);
+  res.set('Cache-Control', 'no-store');
+  if (res.locals.billingScheduler) {
+    return res.json({ ...report, issues: report.issues.map(({ severity }) => ({ severity })) });
+  }
+  return res.json(report);
 }));
 router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
   if (process.env.NODE_ENV === 'production' ||
