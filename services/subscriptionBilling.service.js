@@ -20,9 +20,12 @@ function requireSameMandate(snapshot,current){
  if(!current || current.provider_subscription_id!==snapshot.provider_subscription_id)
   throw new Error('subscription_mandate_changed');
 }
+function trialAccessEnd(s){
+ return Math.min(new Date(s.trial_ends_at).getTime(),new Date(s.access_started_at).getTime()+FULL_TRIAL_MS);
+}
 function publicState(s){
  const trialAccessEndsAt=s.access_started_at
-  ? new Date(Math.min(new Date(s.trial_ends_at).getTime(),new Date(s.access_started_at).getTime()+FULL_TRIAL_MS)).toISOString()
+  ? new Date(trialAccessEnd(s)).toISOString()
   : null;
  return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,
   amount:s.amount_paise,currency:s.currency,accessStartedAt:s.access_started_at||null,
@@ -33,7 +36,7 @@ function publicState(s){
   reviewRequired:s.review_required,renewalChargeReviewRequired:!!s.renewal_charge_review_required};
 }
 function verifyInvoice(s,invoice,payment){
- if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.trial_ends_at))throw new Error('invoice_requires_review');
+ if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.direct_paid_conversion_at||s.trial_ends_at))throw new Error('invoice_requires_review');
  return {p_id:s.id,p_payment:payment.id,p_invoice:invoice.id,p_amount:payment.amount,p_currency:payment.currency,p_start:new Date(invoice.billing_start*1000).toISOString(),p_end:new Date(invoice.billing_end*1000).toISOString()};
 }
 function paidInvoiceNeedsReview(s, invoice, payment) {
@@ -113,7 +116,7 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   await result(db.rpc('start_subscription_trial_for_mandate',{p_id:s.id,p_provider:s.provider_subscription_id}));
   fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  }
- if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true' && fresh.access_started_at){
+ if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true' && fresh.access_started_at && !fresh.direct_paid_conversion_at){
   await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id}));
  }
  const invoices=await gateway.invoices(s.provider_subscription_id).catch(async error=>{
@@ -245,4 +248,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};

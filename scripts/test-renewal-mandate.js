@@ -172,5 +172,17 @@ billing.reconcile=async (row,_deps,options)=>{
   paid_at:reactivationStart,billing_start:reactivationStart,billing_end:reactivationStart+30*86400}];
  assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).activated_at);
  assert.equal(s.provider_subscription_id,'sub_reactivation');
+ intent=null;remoteStatus='created';reactivationStart=null;reactivationInvoices=[];
+ s.provider_subscription_id='sub_old';s.provider_start_at=s.trial_ends_at=new Date(now+3600000).toISOString();
+ s.provider_status='cancelled';s.paid_until=null;s.cancelled_at=new Date(now).toISOString();
+ const usedTrial=await renewal.start(targetCheckout,deps);
+ assert.equal(usedTrial.previous_paid_until,null);
+ reactivationStart=Math.floor(now/1000);
+ remoteStatus='active';
+ reactivationInvoices=[{id:'inv_reactivation',subscription_id:'sub_reactivation',status:'paid',
+  amount:249900,currency:'INR',payment_id:'pay_reactivation',order_id:'order_reactivation',
+  paid_at:reactivationStart,billing_start:reactivationStart,billing_end:reactivationStart+30*86400}];
+ assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).activated_at);
+
  console.log('PASS renewal timeout recovery, single mandate create and verified switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});

@@ -52,9 +52,12 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   return existing;
  }
  const paidUntil=Date.parse(s.paid_until);
- if(!closedMandateCanRenew(s)||!s.access_started_at||!Number.isFinite(paidUntil)||
-  (reactivation ? paidUntil>Date.now() : paidUntil<=Date.now()+72*3600000))
-  throw new Error('renewal_not_ready');
+ const eligibleTrialConversion=!s.paid_until && Boolean(s.access_started_at) &&
+  (Boolean(s.cancelled_at)||billing.trialAccessEnd(s)<=Date.now());
+ const eligiblePeriod=reactivation
+  ? eligibleTrialConversion || (Number.isFinite(paidUntil)&&paidUntil<=Date.now())
+  : Number.isFinite(paidUntil)&&paidUntil>Date.now()+72*3600000;
+ if(!closedMandateCanRenew(s)||!s.access_started_at||!eligiblePeriod)throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
  const oldStatus=s.provider_status;
  s=await billing.reconcile(s,deps,{requireSettledMandate:true});
@@ -67,7 +70,7 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  const id=randomUUID();
  const args={
   p_id:s.id,p_replacement:id,p_consent:consentVersion,p_provider:s.provider_subscription_id,
-  p_status:remote.status,p_paid_until:s.paid_until,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
+  p_status:remote.status,p_paid_until:s.paid_until||null,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
  };
  if(reactivation && targetPlanId!==undefined && targetPlanId!==s.plan_version){
   const target=plans.find(plan=>plan.id===targetPlanId);
@@ -133,10 +136,13 @@ async function refreshReactivation(s,intent,{db,gateway}){
     !Number.isSafeInteger(remote.start_at)||remote.start_at<=0||
     !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0)
    throw new Error('reactivation_payment_requires_review');
-  const {p_id,...verified}=billing.verifyInvoice(expectedPayment,invoice,payment);
+  const providerStartAt=new Date(remote.start_at*1000).toISOString();
+  const paymentTerms=intent.previous_paid_until===null
+   ? {...expectedPayment,direct_paid_conversion_at:providerStartAt}:expectedPayment;
+  const {p_id,...verified}=billing.verifyInvoice(paymentTerms,invoice,payment);
   await billing.result(db.rpc('apply_expired_subscription_reactivation',{
    ...verified,p_replacement:intent.id,p_provider:remote.id,
-   p_provider_start:new Date(remote.start_at*1000).toISOString(),
+   p_provider_start:providerStartAt,
    p_provider_paid_at:new Date(invoice.paid_at*1000).toISOString(),
    p_record_usage:process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
   }));
