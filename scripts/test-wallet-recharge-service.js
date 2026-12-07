@@ -9,8 +9,18 @@ assert.throws(()=>wallet.quote('10000'),/minimum_recharge_100_rupees/);
 assert.deepEqual(wallet.quote(10001),{netPaise:10001,taxPaise:1800,
  totalPaise:11801,currency:'INR',taxBps:1800});
 assert.throws(()=>wallet.quote(Number.MAX_SAFE_INTEGER),/invalid_recharge_amount/);
+for(const invalid of ['', ' ', '0x10', '1e2', '10001']){
+ process.env.WALLET_RECHARGE_TAX_BPS=invalid;
+ assert.throws(()=>wallet.quote(10000),/wallet_tax_unconfigured/);
+}
+delete process.env.WALLET_RECHARGE_TAX_BPS;
+assert.throws(()=>wallet.quote(10000),/wallet_tax_unconfigured/);
+process.env.WALLET_RECHARGE_TAX_BPS='0';
+assert.equal(wallet.quote(10000).totalPaise,10000);
+assert.throws(()=>wallet.quote(922337203685478),/invalid_recharge_amount/);
+process.env.WALLET_RECHARGE_TAX_BPS='1800';
 
-let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;
+let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -33,6 +43,10 @@ const db={
   };return q;
  },
  rpc:async(name,args)=>{
+  if(name==='billing_grace_eligible'){
+   assert.equal(args.p_brand,'a');
+   return {data:grace&&args.p_channel==='widget',error:null};
+  }
   assert.equal(name,'post_verified_wallet_recharge');
   assert.equal(args.p_amount,11800);posted++;recharge.status='paid';
   recharge.provider_payment_id=args.p_payment;return {data:'posted',error:null};
@@ -50,12 +64,24 @@ const gateway={
 };
 (async()=>{
  const deps={db,gateway};
- await assert.rejects(wallet.create({brandId:'a',userId:'other',netPaise:10000},deps),/workspace_not_owned/);
- const created=await wallet.create({brandId:'a',userId:'owner-a',netPaise:10000},deps);
+ const correctQuote={netPaise:10000,expectedTotalPaise:11800,expectedTaxBps:1800};
+ const createWithQuote=(patch={})=>wallet.create({brandId:'a',userId:'owner-a',...correctQuote,...patch},deps);
+ await assert.rejects(createWithQuote({userId:'other'}),/workspace_not_owned/);
+ await assert.rejects(createWithQuote({expectedTotalPaise:11799}),/recharge_quote_changed/);
+ await assert.rejects(createWithQuote({expectedTaxBps:undefined}),/recharge_quote_changed/);
+ process.env.WALLET_RECHARGE_TAX_BPS='1900';
+ await assert.rejects(createWithQuote(),/recharge_quote_changed/);
+ assert.equal(recharge,null);assert.equal(createCalls,0);
+ process.env.WALLET_RECHARGE_TAX_BPS='1800';
+ const created=await createWithQuote();
  assert.equal(created.status,'order_created');
- const repeated=await wallet.create({brandId:'a',userId:'owner-a',netPaise:10000},deps);
+ const repeated=await createWithQuote();
  assert.equal(repeated.id,created.id);assert.equal(createCalls,1);
- await assert.rejects(wallet.create({brandId:'a',userId:'owner-a',netPaise:20000},deps),/pending_recharge_exists/);
+ await assert.rejects(createWithQuote({netPaise:20000,expectedTotalPaise:23600}),/pending_recharge_exists/);
+ recharge.review_required=true;
+ await assert.rejects(createWithQuote(),/recharge_creation_requires_review/);
+ assert.equal(createCalls,1);
+ recharge.review_required=false;
  const paid=await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
  assert.equal(paid.status,'paid');assert.equal(posted,1);
  await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
@@ -65,5 +91,14 @@ const gateway={
  assert.equal(recharge.review_required,true);
  assert.equal(recharge.review_reason,'duplicate_captured_payments');
  assert.equal(posted,1);
+ recharge=null;
+ subscription.paid_until=null;
+ await assert.rejects(createWithQuote(),/paid_subscription_required/);
+ subscription.paid_until=new Date(Date.now()-3600000).toISOString();
+ await assert.rejects(createWithQuote(),/paid_subscription_required/);
+ assert.equal(createCalls,1);
+ grace=true;
+ assert.equal((await createWithQuote()).status,'order_created');
+ assert.equal(createCalls,2);
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
 })().catch(error=>{console.error(error);process.exitCode=1});

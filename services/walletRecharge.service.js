@@ -7,12 +7,15 @@ function enabled(){
   process.env.WALLET_RECHARGE_TEST_ENABLED==='true' && /^rzp_test_/.test(process.env.RAZORPAY_KEY_ID||'');
 }
 function quote(netPaise){
- const taxBps=Number(process.env.WALLET_RECHARGE_TAX_BPS);
- if(!Number.isSafeInteger(taxBps)||taxBps<0||taxBps>10000)throw new Error('wallet_tax_unconfigured');
+ const configuredTax=process.env.WALLET_RECHARGE_TAX_BPS;
+ if(!/^(?:[0-9]{1,4}|10000)$/.test(configuredTax||''))throw new Error('wallet_tax_unconfigured');
+ const taxBps=Number(configuredTax);
  if(!Number.isSafeInteger(netPaise)||netPaise<10000)throw new Error('minimum_recharge_100_rupees');
  const taxPaiseBig=(BigInt(netPaise)*BigInt(taxBps)+5000n)/10000n;
  const totalPaiseBig=BigInt(netPaise)+taxPaiseBig;
- if(totalPaiseBig>BigInt(Number.MAX_SAFE_INTEGER))throw new Error('invalid_recharge_amount');
+ // Each net paise becomes 10,000 subpaise in the bigint wallet ledger.
+ if(totalPaiseBig>BigInt(Number.MAX_SAFE_INTEGER)||BigInt(netPaise)*10000n>9223372036854775807n)
+  throw new Error('invalid_recharge_amount');
  const taxPaise=Number(taxPaiseBig);
  const totalPaise=Number(totalPaiseBig);
  return {netPaise,taxPaise,totalPaise,currency:'INR',taxBps};
@@ -40,9 +43,11 @@ async function ensureRechargeEligible(db,subscription,brandId){
  }
  throw new Error('paid_subscription_required');
 }
-async function create({brandId,userId,netPaise},deps=dependencies()){
+async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps},deps=dependencies()){
  const {db,gateway}=deps;
  const price=quote(netPaise);
+ if(expectedTotalPaise!==price.totalPaise||expectedTaxBps!==price.taxBps)
+  throw new Error('recharge_quote_changed');
  const subscription=await ownerSubscription(db,brandId,userId);
  if(!subscription)throw new Error('workspace_not_owned');
  await ensureRechargeEligible(db,subscription,brandId);
@@ -52,7 +57,7 @@ async function create({brandId,userId,netPaise},deps=dependencies()){
   if(existing.owner_user_id!==userId||existing.net_paise!==price.netPaise||
      existing.tax_paise!==price.taxPaise||existing.total_paise!==price.totalPaise)
    throw new Error('pending_recharge_exists');
-  if(!existing.provider_order_id)throw new Error('recharge_creation_requires_review');
+  if(existing.review_required||!existing.provider_order_id)throw new Error('recharge_creation_requires_review');
   return existing;
  }
  const id=randomUUID();

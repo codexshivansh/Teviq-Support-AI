@@ -6,6 +6,7 @@ const wallet=require('../services/walletRecharge.service');
 router.use((req,res,next)=>{
  if(!wallet.enabled())return res.status(503).json({message:'Wallet recharge is unavailable.'});
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
+ res.set('Cache-Control','private, no-store');
  next();
 });
 router.use(rateLimit({windowMs:60000,limit:20,standardHeaders:true,legacyHeaders:false}));
@@ -24,13 +25,17 @@ router.get('/:brandId/quote',async(req,res)=>{
 router.post('/:brandId/recharges',async(req,res)=>{
  try{
   const row=await wallet.create({brandId:req.params.brandId,userId:req.auth.userId,
-   netPaise:req.body?.netPaise});
+   netPaise:req.body?.netPaise,expectedTotalPaise:req.body?.expectedTotalPaise,
+   expectedTaxBps:req.body?.expectedTaxBps});
   return res.json({recharge:{id:row.id,
    status:row.status,netPaise:row.net_paise,taxPaise:row.tax_paise,
    totalPaise:row.total_paise,currency:row.currency,orderId:row.provider_order_id},
    keyId:process.env.RAZORPAY_KEY_ID});
  }catch(error){
-  const status=error.message==='minimum_recharge_100_rupees'?400:
+  if(error.message==='recharge_quote_changed')return res.status(409).json({
+   code:'recharge_quote_changed',message:'Get a new recharge total and review it before continuing.'
+  });
+  const status=['minimum_recharge_100_rupees','invalid_recharge_amount'].includes(error.message)?400:
    ['pending_recharge_exists','recharge_creation_requires_review'].includes(error.message)?409:503;
   return res.status(status).json({message:status===409?'A recharge is already pending. Check its status before paying again.':'Recharge setup is unavailable.'});
  }

@@ -63,6 +63,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Hosted reconciliation verification: Render revision `1be513b` rejected an unauthenticated job request, then a single authorized staging invocation reconciled 2 records with 0 pending. Both hosted RPCs rejected nonexistent mandates before mutation. GitHub exposes the billing reconciliation workflow, but its staging enable variable, destination and credential are unconfigured. Manual invocation proves that the job can run on the staged release. Automatic invocation, signed provider delivery and actual first debit remain separate acceptance gates.
 
+- Wallet quote integrity: the staging checkout requires the exact tax rate and total shown on the customer quote before creating an intent or calling Razorpay. Empty or malformed tax settings fail closed; explicitly configured zero remains valid. Recharge amounts that cannot be represented by the bigint wallet ledger are rejected, and reviewed open orders cannot be reopened. Tests cover stale and missing quote fields, reviewed orders, trial/expired denial, grace eligibility, and verified settlement/replay. Dashboard tests and its isolated build passed. The approved tax setting and a successful hosted paid/grace checkout still require verification.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
