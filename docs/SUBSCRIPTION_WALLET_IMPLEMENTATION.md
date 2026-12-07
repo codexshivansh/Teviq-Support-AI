@@ -57,6 +57,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 - Architecture sources are in `Desktop/Teviq Essentials`. Both documents now use the same prorated token example (1M → 3M at half-cycle adds 1M; 400K used leaves 1.6M), clarify prepaid-only grace and preserve manual replies after grace expiry. The staged upgrade estimate measures remaining time from the verified invoice period ending at the current billing boundary. It rounds the display subtotal to paise and floors the included-token increment. A missing or inconsistent paid invoice fails closed. Checkout and entitlement changes remain unavailable from this estimate. Billing regression, dashboard tests and the isolated dashboard build passed.
 - Read-only hosted Starter audit: Razorpay and staging Supabase both reported authenticated. Provider mandate identity and the 78-hour first-charge schedule matched. The verified trial duration is 72 hours, there were no paid invoices or ledger mismatches, and no webhook receipt had been recorded for this mandate at inspection. The Render service was still serving `2e98980`, so receipt ingestion and the new plan estimate still require the updated staging backend.
 
+- Staging release verification: Render health served backend `92b1819`, including subscription webhook receipts and verified-period proration. The hosted unsigned webhook and unauthenticated quote returned 401. Dashboard `e0451cf` reached READY on staging Vercel preview `dpl_EB76Y5FRcRaLTv8QVDbLCSv5Xcwb`. Positive hosted quote with a paid test cycle, provider-originated receipt and first recurring payment are still outstanding.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
