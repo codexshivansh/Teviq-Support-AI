@@ -67,6 +67,9 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Wallet quote checkout release: staging Render served `03a21a4` and rejected an unauthenticated recharge with 401. Dashboard commit `f5e4464` reached READY on staging Vercel preview `dpl_6jTBzEf8NbjY3pwp7spxU3m18kgK`. The companion wallet architecture now explicitly requires a refreshed quote if tax or total changes before order creation. No hosted recharge was created in this release check.
 
+- Wallet read precision: backend staging commit `9527cbc` casts bigint wallet balances, caps, ledger values, recharge amounts and analytics credit use to decimal text before PostgREST JSON serialization. Local regression tests exercise values beyond JavaScript's safe-integer range and reject numeric analytics credit. The focused billing, wallet and funded-use suites passed, as did the real PostgreSQL 20-request contention checks. Isolated Supabase accepted all six projections, with no wallet rows available to inspect. Render staging served `9527cbc`; unauthenticated summary and analytics both returned 401. No database migration was required.
+- Read-only staging acceptance checkpoint: the existing trial remained authenticated. Its 78-hour first debit is scheduled for 10 Dec 2026 at 11:40 pm IST, with trial access ending at 5:42 pm IST. Verified recurring payments and provider webhook receipts were both zero at inspection. A hosted wallet checkout and provider-confirmed recurring debit remain open.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
