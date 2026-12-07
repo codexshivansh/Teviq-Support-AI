@@ -55,6 +55,16 @@ function verifiedInvoiceUrl(row, invoice, providerSubscriptionId, currency) {
   return url.protocol==='https:' && url.hostname==='rzp.io' && /^\/i\/[a-zA-Z0-9]+$/.test(url.pathname) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
  }catch{return null;}
 }
+const terminalMandateStatuses = new Set(['cancelled', 'completed', 'expired']);
+async function readMandate(gateway, subscription) {
+ const remote = await gateway.get(subscription.provider_subscription_id);
+ if (remote?.id !== subscription.provider_subscription_id ||
+     remote.plan_id !== subscription.provider_plan_id || remote.quantity !== 1 ||
+     remote.start_at * 1000 !== Date.parse(subscription.provider_start_at || subscription.trial_ends_at)) {
+  throw new Error('subscription_mismatch');
+ }
+ return remote;
+}
 async function reconcile(s,{db,gateway}){
  if(!s.provider_subscription_id){
   const recovered=await gateway.recover(s.id,s.attempt_no||1);
@@ -65,8 +75,7 @@ async function reconcile(s,{db,gateway}){
   if(!attached)throw new Error('subscription_mandate_changed');
   s=attached;
  }
- let remote=await gateway.get(s.provider_subscription_id);
- if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.quantity!==1 || remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
+ let remote=await readMandate(gateway,s);
  // Fetch a fresh cancellation intent: webhook work must not overwrite a concurrent request.
  let fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  requireSameMandate(s,fresh);
@@ -80,14 +89,20 @@ async function reconcile(s,{db,gateway}){
   fresh=updated||await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
   requireSameMandate(s,fresh);
  }
- if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))remote=await gateway.cancel(s.provider_subscription_id);
- if(fresh.cancel_requested_at && !['cancelled','completed','expired'].includes(remote.status))throw new Error('cancellation_pending');
+ if(fresh.cancel_requested_at && !terminalMandateStatuses.has(remote.status)){
+  await gateway.cancel(s.provider_subscription_id);
+  remote=await readMandate(gateway,s);
+ }
+ if(fresh.cancel_requested_at && !terminalMandateStatuses.has(remote.status))throw new Error('cancellation_pending');
  const patch={provider_status:remote.status,last_checked_at:new Date().toISOString()};
  if(!fresh.access_started_at && !fresh.paid_until && ['expired','completed'].includes(remote.status))patch.retry_required=true;
- // Provider completion/expiry alone is not a customer cancellation. When a
- // cancellation was requested, a terminal provider state confirms no future
- // charge on that subscription; otherwise keep renewal monitoring visible.
- if(remote.status==='cancelled' || (fresh.cancel_requested_at && ['completed','expired'].includes(remote.status)))
+ // A closed, unactivated checkout can free the verified business to try
+ // again. Keep it held until a complete invoice read rules out a charge.
+ const cancellationConfirmed=remote.status==='cancelled' ||
+  (fresh.cancel_requested_at && terminalMandateStatuses.has(remote.status));
+ const closureNeedsInvoiceCheck=cancellationConfirmed && !fresh.cancelled_at &&
+  !fresh.access_started_at && !fresh.paid_until;
+ if(cancellationConfirmed && !closureNeedsInvoiceCheck)
   patch.cancelled_at=fresh.cancelled_at||new Date().toISOString();
  const patched=await result(db.from('billing_subscriptions').update(patch)
   .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id).select('*').maybeSingle());
@@ -114,7 +129,7 @@ async function reconcile(s,{db,gateway}){
   (Number.isSafeInteger(b.billing_start)?b.billing_start:Number.MAX_SAFE_INTEGER));
  for(const invoice of orderedInvoices){
   if(invoice.status!=='paid')continue;
-  if(!fresh.access_started_at && !fresh.paid_until && invoice.amount===s.amount_paise){
+  if(!fresh.access_started_at && !fresh.paid_until && isRecurringPaidInvoice(invoice,s.amount_paise)){
    await flagPaymentReview(db,s);
    throw new Error('trial_access_missing_requires_review');
   }
@@ -140,7 +155,16 @@ async function reconcile(s,{db,gateway}){
    await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
   }
  }
- return result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ if(closureNeedsInvoiceCheck){
+  const closed=await result(db.from('billing_subscriptions')
+   .update({cancelled_at:new Date().toISOString()})
+   .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id)
+   .eq('provider_status',remote.status).is('cancelled_at',null).select('*').maybeSingle());
+  if(closed)return closed;
+ }
+ const current=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ requireSameMandate(s,current);
+ return current;
 }
 async function verifiedProviderPlan(plan,gateway){
  const config=JSON.parse(process.env.RAZORPAY_TEST_PLAN_IDS||'{}');const providerPlan=config[plan.id];

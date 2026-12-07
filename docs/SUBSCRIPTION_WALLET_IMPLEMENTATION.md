@@ -76,6 +76,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Phase 2 verified-business trial guard: migration `20261207193544_verified_business_trial_lifetime_guard.sql` serializes staged subscription setup for workspaces linked to the same verified business. A failed authorization does not consume eligibility. The guard permits transfer only after the previous mandate is confirmed cancelled or expired, with no granted access, paid period or review flag. The first successful activation records lifetime consumption in the same transaction. Both tables use RLS, and application roles have no direct access. All 21 billing test scripts passed. A disposable real PostgreSQL run allowed exactly one of 20 simultaneous setup attempts across 20 linked workspaces. Isolated staging migration and privilege checks passed. The identity verification source, mandatory linkage, historical backfill and customer-facing eligibility states are still required before rollout. No existing workspace was linked.
 
+- Phase 2 cancellation read-back: unactivated checkouts stay held until Razorpay returns the matching terminal mandate and a complete invoice history with no recurring charge. A cancellation POST response alone cannot release the checkout. A charged or ambiguous history reaches billing review, while an authorization-only invoice allows closure. The billing suite passed, including wrong-mandate responses, delayed provider closure, incomplete invoice history and charged checkouts. No migration or provider transaction was required for this change.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
