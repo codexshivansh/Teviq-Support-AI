@@ -2,8 +2,41 @@ const assert=require('node:assert/strict');const fs=require('node:fs');const {ra
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
- for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
+ await db.exec("insert into brands values ('linked-one'), ('linked-two'), ('linked-three')");
+ await db.query('insert into billing_verified_businesses(id) values($1)',[businessId]);
+ await db.query("insert into billing_verified_business_workspaces(brand_id,business_id) values ('linked-one',$1), ('linked-two',$1), ('linked-three',$1)",[businessId]);
+ const setupLinked=(id,brand,status='created')=>db.query(
+  `insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,
+    amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at,provider_status)
+   values($1,$2,$2,'starter-test-v1','plan_fixture','sub_'||$2,99900,'INR','["widget"]',30,30000,'test',
+     date_trunc('second',now()),date_trunc('second',now())+interval '78 hours',$3)`,[id,brand,status]);
+ const identityLedger=async()=>(await db.query('select * from billing_verified_businesses where id=$1',[businessId])).rows[0];
+ await db.exec('set role service_role');
+ await assert.rejects(db.query('select * from billing_verified_businesses'),/permission denied/);
+ await assert.rejects(db.query('select * from billing_verified_business_workspaces'),/permission denied/);
+ await setupLinked(firstTrial,'linked-one');
+ await assert.rejects(setupLinked(secondTrial,'linked-two'),/verified_business_trial_checkout_pending/);
+ await assert.rejects(db.query('select start_subscription_trial_for_mandate($1,$2)',[firstTrial,'sub_linked-one']));
+ await db.exec('reset role');
+ assert.equal((await identityLedger()).trial_consumed_at,null);
+ await db.query("update billing_subscriptions set provider_status='cancelled',cancelled_at=now() where id=$1",[firstTrial]);
+ await setupLinked(secondTrial,'linked-two','authenticated');
+ await assert.rejects(db.query('update billing_subscriptions set attempt_no=2 where id=$1',[firstTrial]),/verified_business_trial_checkout_pending/);
+ await db.query('select start_subscription_trial_for_mandate($1,$2)',[secondTrial,'sub_linked-two']);
+ const consumed=await identityLedger();
+ assert.equal(consumed.trial_subscription_id,secondTrial);
+ assert.ok(consumed.trial_consumed_at);
+ await db.query('select start_subscription_trial_for_mandate($1,$2)',[secondTrial,'sub_linked-two']);
+ assert.deepEqual(await identityLedger(),consumed);
+ await db.query("update billing_subscriptions set provider_status='cancelled',cancelled_at=now() where id=$1",[secondTrial]);
+ await assert.rejects(setupLinked(randomUUID(),'linked-three'),/verified_business_trial_already_used/);
  const id=randomUUID();await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at) values($1,'client','owner','starter-test-v1','plan_fixture','sub_fixture',99900,'INR','["widget"]',30,30000,'test',date_trunc('second',now()),date_trunc('second',now())+interval '78 hours')`,[id]);
+ await assert.rejects(
+  db.query("insert into billing_verified_business_workspaces(brand_id,business_id) values ('client',$1)",[businessId]),
+  /verified_business_trial_history_requires_backfill/
+ );
  await assert.rejects(db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','acknowledged','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]));
  await db.query("insert into billing_issue_actions(subscription_id,reason,action,operator_user_id,provider_evidence) values($1,'manual_payment_review','provider_checked','admin',$2)",[id,JSON.stringify({subscriptionId:'sub_fixture',status:'active',checkedAt:new Date().toISOString()})]);
  assert.equal(publicState((await db.query('select * from billing_subscriptions where id=$1',[id])).rows[0]).accessStartedAt,null);
