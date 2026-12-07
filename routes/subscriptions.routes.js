@@ -36,7 +36,7 @@ router.post('/:brandId/renewal',async(req,res)=>{try{
  res.json({renewal:renewal.publicState(intent),keyId:deps.gateway.keyId});
 }catch(error){res.status(409).json({message:error.message==='renewal_authorization_expired'
  ? 'The mandate authorization window has closed. Refresh renewal status; do not authorize the expired mandate.'
- : 'Renewal setup needs verified paid access and a completed old mandate. Refresh status or contact support.'});}});
+ : 'Renewal setup needs verified paid access and a closed old mandate. Refresh status or contact support.'});}});
 router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
  const intent=await renewal.refresh({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
  res.json({renewal:renewal.publicState(intent)});
@@ -122,7 +122,13 @@ for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async
   ? deps.db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId})
   : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  if(!s)return res.sendStatus(404);
- if(s.cancel_requested_at)await renewal.refresh({brandId,userId},deps);
+ if(s.cancel_requested_at){
+  const refreshed=await renewal.refresh({brandId,userId},deps);
+  if(refreshed?.activated_at){
+   s=await service.result(deps.db.from('billing_subscriptions').select('*')
+    .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+  }
+ }
  s=await service.reconcile(s,deps);res.json({subscription:service.publicState(s)});
  }catch{res.status(503).json({message:action==='cancel'?'Cancellation request recorded if received. Confirmation is still pending; refresh status or contact support before the charge deadline.':'Verification pending. Retry status; do not start another payment.'});}
 });

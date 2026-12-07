@@ -30,7 +30,7 @@ function publicState(s){
   authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),
   status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,
   retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,
-  reviewRequired:s.review_required};
+  reviewRequired:s.review_required,renewalChargeReviewRequired:!!s.renewal_charge_review_required};
 }
 function verifyInvoice(s,invoice,payment){
  if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.trial_ends_at))throw new Error('invoice_requires_review');

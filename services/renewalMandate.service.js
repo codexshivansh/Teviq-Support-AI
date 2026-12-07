@@ -15,6 +15,15 @@ async function openIntent(db,subscriptionId){
  return billing.result(db.from('billing_mandate_replacements').select('*')
   .eq('subscription_id',subscriptionId).is('activated_at',null).is('closed_at',null).maybeSingle());
 }
+function closedMandateCanRenew(subscription){
+ const completed=subscription.provider_status==='completed' && !subscription.cancel_requested_at && !subscription.cancelled_at;
+ const cancelled=subscription.provider_status==='cancelled' && Boolean(subscription.cancelled_at);
+ return (completed||cancelled) && !subscription.review_required && !subscription.renewal_charge_review_required;
+}
+function sameCancellation(subscription,intent){
+ return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&
+  (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
+}
 async function start({brandId,userId,consentVersion},deps=billing.dependencies()){
  if(consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
@@ -25,23 +34,27 @@ async function start({brandId,userId,consentVersion},deps=billing.dependencies()
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
   if(Date.now()>=Date.parse(existing.scheduled_start_at)-72*3600000)
    throw new Error('renewal_authorization_expired');
-  if(s.review_required||s.cancel_requested_at||s.cancelled_at||s.provider_subscription_id!==existing.old_provider_subscription_id)
+  if(!closedMandateCanRenew(s)||!sameCancellation(s,existing)||s.provider_subscription_id!==existing.old_provider_subscription_id||s.paid_until!==existing.scheduled_start_at)
    throw new Error('renewal_not_ready');
   return existing;
  }
- if(s.review_required||s.cancel_requested_at||s.cancelled_at||!s.access_started_at||
-  !s.paid_until||Date.parse(s.paid_until)<=Date.now()+72*3600000||s.provider_status!=='completed')
+ if(!closedMandateCanRenew(s)||!s.access_started_at||
+  !s.paid_until||Date.parse(s.paid_until)<=Date.now()+72*3600000)
   throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
+ const oldStatus=s.provider_status;
  s=await billing.reconcile(s,deps);
- if(s.review_required||s.provider_status!=='completed')throw new Error('renewal_not_ready');
+ if(!closedMandateCanRenew(s)||s.provider_status!==oldStatus)throw new Error('renewal_not_ready');
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id||remote.plan_id!==s.provider_plan_id||
-  remote.quantity!==1||remote.status!=='completed'||
+  remote.quantity!==1||remote.status!==oldStatus||
   remote.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))
   throw new Error('old_mandate_requires_review');
  const id=randomUUID();
- await billing.result(db.rpc('create_renewal_mandate_intent',{p_id:s.id,p_replacement:id,p_consent:CONSENT}));
+ await billing.result(db.rpc('create_verified_renewal_mandate_intent',{
+  p_id:s.id,p_replacement:id,p_consent:CONSENT,p_provider:s.provider_subscription_id,
+  p_status:remote.status,p_paid_until:s.paid_until,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
+ }));
  let intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',id).single());
  // The database intent precedes the provider call. A timeout is recovered by
  // its unique note; this route never repeats a create for the same intent.
@@ -61,7 +74,7 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
  let intent=await openIntent(db,s.id);
  if(!intent)return null;
- if(s.cancel_requested_at&&!intent.cancel_requested_at){
+ if(s.cancel_requested_at&&!intent.cancel_requested_at&&!sameCancellation(s,intent)){
   await billing.result(db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId}));
   intent=await openIntent(db,s.id);
   if(!intent)return null;

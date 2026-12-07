@@ -20,11 +20,14 @@ const db={
   return q;
  },
  async rpc(name,args){
-  if(name==='create_renewal_mandate_intent'){
+  if(name==='create_verified_renewal_mandate_intent'){
    assert.equal(intent,null);
+   assert.equal(args.p_provider,s.provider_subscription_id);
+   assert.equal(args.p_status,s.provider_status);
+   assert.equal(args.p_paid_until,s.paid_until);
    intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
     provider_subscription_id:null,provider_plan_id:s.provider_plan_id,plan_version:s.plan_version,
-    scheduled_start_at:s.paid_until,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
+    scheduled_start_at:s.paid_until,previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
   }
   if(name==='request_subscription_cancellation'){
    assert.equal(args.p_brand,s.brand_id);
@@ -38,6 +41,7 @@ const db={
    s.provider_subscription_id=intent.provider_subscription_id;
    s.provider_start_at=intent.scheduled_start_at;
    s.provider_status='authenticated';
+   s.cancel_requested_at=null;s.cancelled_at=null;
    intent.activated_at=new Date().toISOString();
   }
   return {data:null,error:null};
@@ -46,7 +50,7 @@ const db={
 const gateway={
  keyId:'rzp_test_fixture',
  get:async id=>id==='sub_old'
-  ?{id,plan_id:s.provider_plan_id,quantity:1,status:'completed',start_at:Date.parse(s.trial_ends_at)/1000}
+  ?{id,plan_id:s.provider_plan_id,quantity:1,status:s.provider_status,start_at:Date.parse(s.trial_ends_at)/1000}
   :{id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000},
  createRenewal:async()=>{createCount++;throw new Error('ambiguous_timeout');},
  cancel:async()=>{remoteStatus='cancelled';return {status:'cancelled'};},
@@ -108,5 +112,19 @@ billing.reconcile=async row=>row;
  assert.ok(completedDuringCancel.closed_at);
  assert.equal(s.review_required,true,'a completed unactivated renewal must enter review even during cancellation');
  assert.equal(s.provider_subscription_id,'sub_old');
+ intent=null;remoteStatus='created';s.review_required=false;s.provider_status='cancelled';
+ s.cancelled_at=new Date().toISOString();
+ const paidAnchor=s.paid_until;
+ await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
+ assert.equal(intent.previous_cancelled_at,s.cancelled_at);
+ assert.equal((await renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps)).id,intent.id);
+ await renewal.refresh({brandId:'client',userId:'owner'},deps);
+ assert.equal(intent.cancel_requested_at,null,'the historical cancellation must not cancel the resume mandate');
+ assert.equal(s.provider_status,'cancelled');
+ remoteStatus='authenticated';
+ const resumedPaid=await renewal.refresh({brandId:'client',userId:'owner'},deps);
+ assert.ok(resumedPaid.activated_at);
+ assert.equal(s.cancelled_at,null);
+ assert.equal(s.paid_until,paidAnchor);
  console.log('PASS renewal timeout recovery, single mandate create and verified switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});
