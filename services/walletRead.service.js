@@ -1,4 +1,5 @@
 const {createClient}=require('@supabase/supabase-js');
+const {enabled:walletRechargeEnabled,quote:quoteRecharge}=require('./walletRecharge.service');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
 function dependencies(){
@@ -42,10 +43,19 @@ async function summary({brandId,userId},deps=dependencies()){
   (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
    result(db.rpc('billing_grace_eligible',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
  const cycle=active?activeCycle:null;
+ const paid=Date.parse(subscription.paid_until)>now;
+ let manualRechargeAvailable=false;
+ if((paid||grace)&&walletRechargeEnabled()){
+  try {quoteRecharge(10000);manualRechargeAvailable=true;} catch { /* A missing tax rate keeps checkout disabled. */ }
+ }
+ const configuredRate=Number(process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION);
  return {
   planId:subscription.plan_version,
   mode:active?'active':grace?'grace':'inactive',
   graceEndsAt:grace?new Date(Date.parse(subscription.paid_until)+48*3600000).toISOString():null,
+  manualRechargeAvailable,
+  prepaidUsageEligible:paid||Boolean(grace),
+  prepaidRateSubpaisePerMillion:Number.isSafeInteger(configuredRate)&&configuredRate>0?String(configuredRate):null,
   cycle:cycle?{id:cycle.id,startAt:cycle.period_start,endAt:cycle.period_end,
    kind:cycle.cycle_kind,includedAllowance:integerString(cycle.included_allowance),
    includedUsed:integerString(cycle.included_used),

@@ -110,6 +110,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Phase 2 renewal recovery: after a verified paid period ends in Razorpay `pending` or `halted`, the billing page can read the provider's existing recovery URL through an owner-scoped endpoint. It verifies current mandate ID, plan, quantity, start, state and the observed Razorpay HTTPS link format, then checks the subscription again for cancellation or replacement. It creates no order or mandate. The wallet shows the 48-hour deadline from the original paid-through timestamp only when database grace eligibility is active. Billing, grace, wallet and dashboard tests passed. Render served `f125c3d` and returned HTTP 401 for unauthenticated recovery. Dashboard `0ab20b6` reached READY on both staging previews. The hosted provider recovery test with an actual failed renewal is still open.
 
+- Phase 4 wallet dashboard warnings: the usage panel displays the highest current included-token threshold from 50%, 80%, 90%, 95% and 100% based on settled usage. Tokens or credit reserved for in-flight requests are distinguished from exhausted funds. The prepaid low-balance warning uses ₹100 as the staging display threshold. The owner wallet API reports the configured rate and whether manual recharge is available under paid or grace eligibility and test checkout configuration. Billing, wallet and dashboard regression tests and the isolated build passed. Durable, deduplicated email delivery, spend-cap alerts and Auto Top-up remain open.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.

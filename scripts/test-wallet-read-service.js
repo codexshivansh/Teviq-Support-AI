@@ -45,11 +45,19 @@ const db={
  rpc:async(name)=>({data:name==='billing_channel_allowed',error:null})
 };
 (async()=>{
+ process.env.NODE_ENV='test';
+ process.env.BILLING_TEST_ENABLED='true';
+ process.env.WALLET_RECHARGE_TEST_ENABLED='true';
+ process.env.RAZORPAY_KEY_ID='rzp_test_fixture';
+ process.env.WALLET_RECHARGE_TAX_BPS='0';
+ process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION='199000000';
  await assert.rejects(wallet.summary({brandId:'b',userId:'owner-a'},{db}),/subscription_not_found/);
  await assert.rejects(wallet.summary({brandId:'a',userId:'other'},{db}),/subscription_not_found/);
  const state=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
  assert.equal(state.graceEndsAt,null);
+ assert.equal(state.manualRechargeAvailable,true);
+ assert.equal(state.prepaidRateSubpaisePerMillion,'199000000');
  assert.equal(state.balance.availableSubpaise,'9007199254740993');
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
  assert.equal(state.prepaidSpendHold,false);
@@ -65,5 +73,6 @@ const db={
  const expired=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(expired.mode,'inactive');
  assert.equal(expired.graceEndsAt,null);
+ assert.equal(expired.manualRechargeAvailable,false);
  console.log('PASS wallet read: owner isolation, exact integer values, current cycle and grace display');
 })().catch(error=>{console.error(error);process.exitCode=1});
