@@ -131,6 +131,12 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  assert.equal(state.review_required,false);
  assert.equal(state.paid_until,originalPaidThrough);
  assert.equal(appliedStarts.length,2,'partial refund reconciliation never reposts the payment');
+ const refundStatus=(await (await fetch(root+'/client')).json()).subscription;
+ assert.equal(refundStatus.subscriptionRefundReviewRequired,true);
+ assert.equal(refundStatus.reviewRequired,false);
+ assert.equal(refundStatus.paidUntil,originalPaidThrough);
+ const otherBilling=await fetch(root+'/client',{headers:{'x-test-user':'other-owner'}});
+ assert.deepEqual(await otherBilling.json(),{subscription:null});
  const verifiedRefundPeriod=quotePaymentPeriod;
  for (const conflictingLedger of [null,{...verifiedRefundPeriod,subscription_id:'other'},
   {...verifiedRefundPeriod,provider_subscription_id:'sub_other'},{...verifiedRefundPeriod,period_end:state.paid_until}]) {

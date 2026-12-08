@@ -33,7 +33,8 @@ function publicState(s){
   authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),
   status:s.provider_status,cancelRequested:!!s.cancel_requested_at,cancelled:!!s.cancelled_at,
   retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,
-  reviewRequired:s.review_required,renewalChargeReviewRequired:!!s.renewal_charge_review_required};
+  reviewRequired:s.review_required,renewalChargeReviewRequired:!!s.renewal_charge_review_required,
+  subscriptionRefundReviewRequired:!!s.subscription_refund_review_required};
 }
 function isPartialSubscriptionRefund(status, amount, refunded) {
  return status === 'captured' && Number.isSafeInteger(amount) && Number.isSafeInteger(refunded) &&
