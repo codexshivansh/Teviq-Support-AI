@@ -57,7 +57,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0076_verified_wallet_recharges.sql',
                      '0077_wallet_recharge_review.sql',
                      '0078_freeze_disputed_prepaid_spend.sql',
-                     '20261208013011_guard_wallet_posting_during_review.sql'):
+                     '20261208013011_guard_wallet_posting_during_review.sql',
+                     '20261208015307_share_wallet_spending_capacity.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -133,6 +134,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert capped_results.count('daily_spending_cap') == 16, capped_results
         assert sql("select reserved_subpaise from ai_credit_accounts where brand_id='c'") == '40'
         assert sql("select count(*) from ai_wallet_reservations where brand_id='c'") == '4'
+        assert sql("select capacity.daily_remaining||':'||capacity.cycle_remaining from ai_usage_cycles cycle "
+                   "cross join lateral wallet_spending_capacity('c',cycle.id) capacity where cycle.brand_id='c'") == '0:0'
         recharge = uuid.uuid4()
         sql(f"""insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
           total_paise,provider_order_id,status) values('{recharge}','b','owner-b',

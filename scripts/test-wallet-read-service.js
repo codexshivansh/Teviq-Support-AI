@@ -7,6 +7,11 @@ const cycle={id:'cycle-a',brand_id:'a',cycle_kind:'paid',
  period_start:new Date(now-86400000).toISOString(),
  period_end:new Date(now+86400000).toISOString(),
  included_allowance:1000,included_used:200,included_reserved:50};
+function capacityRpc(args,expectedCycle='cycle-a'){
+ assert.deepEqual(args,{p_brand:'a',p_cycle:expectedCycle});
+ return {select(columns){assert.match(columns,/daily_remaining::text/);return this;},
+  single(){return Promise.resolve({data:{daily_remaining:'0',cycle_remaining:null,daily_reset_at:new Date(now+86400000).toISOString()},error:null});}};
+}
 const exactColumns={
  ai_credit_accounts:['available_subpaise','reserved_subpaise'],
  ai_usage_cycles:['included_allowance','included_used','included_reserved'],
@@ -42,7 +47,7 @@ const db={
     return Promise.resolve({data,error:null}).then(resolve);
    }};return query;
  },
- rpc:async(name)=>({data:name==='billing_channel_allowed',error:null})
+ rpc:(name,args)=>name==='wallet_spending_capacity'?capacityRpc(args):Promise.resolve({data:name==='billing_channel_allowed',error:null})
 };
 (async()=>{
  process.env.NODE_ENV='test';
@@ -57,6 +62,7 @@ const db={
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
  assert.equal(state.graceEndsAt,null);
  assert.equal(state.manualRechargeAvailable,true);
+ assert.equal(state.spendingCapacity.dailyRemainingSubpaise,'0');
  assert.equal(state.prepaidRateSubpaisePerMillion,'199000000');
  assert.equal(state.balance.availableSubpaise,'9007199254740993');
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
@@ -64,7 +70,10 @@ const db={
  assert.equal(state.transactions[0].amount_subpaise,'-9007199254740993');
  cycle.period_end=new Date(now-1000).toISOString();
  subscription.paid_until=cycle.period_end;
- db.rpc=async(name)=>({data:name==='billing_grace_eligible',error:null});
+ db.rpc=(name,args)=>{
+  if(name==='wallet_spending_capacity')return capacityRpc(args,null);
+  return Promise.resolve({data:name==='billing_grace_eligible',error:null});
+ };
  const grace=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(grace.mode,'grace');assert.equal(grace.cycle,null,
   'previous included allowance must not appear as available in grace');

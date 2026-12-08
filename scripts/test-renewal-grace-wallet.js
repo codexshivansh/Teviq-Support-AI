@@ -28,7 +28,7 @@ const { PGlite } = require('@electric-sql/pglite');
       '0074_atomic_additional_usage_caps.sql','0075_spending_policy_audit.sql',
       '0076_verified_wallet_recharges.sql','0077_wallet_recharge_review.sql',
       '0078_freeze_disputed_prepaid_spend.sql',
-      '0080_auditable_funded_usage_split.sql']) {
+      '0080_auditable_funded_usage_split.sql','20261208015307_share_wallet_spending_capacity.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
     }
     const subscriptionId = randomUUID();
@@ -63,14 +63,23 @@ const { PGlite } = require('@electric-sql/pglite');
     assert.equal((await db.query("select included_used from ai_usage_cycles where brand_id='a'")).rows[0].included_used,0);
     assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,80);
     await db.query("select update_ai_spending_caps('a','owner-a',25,25,'Asia/Kolkata')");
+    const spendingCapacity=async()=>{
+      const row=(await db.query(`select c.daily_remaining::text,c.cycle_remaining::text,c.daily_reset_at
+        from ai_usage_cycles u cross join lateral wallet_spending_capacity('a',u.id) c where u.brand_id='a' and u.period_end=$1`,[due])).rows[0];
+      assert.ok(row.daily_reset_at.getTime()>Date.now());
+      return [row.daily_remaining,row.cycle_remaining];
+    };
+    assert.deepEqual(await spendingCapacity(),['5','5']);
     await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','widget','model',6,10000,1000000)`,
       [randomUUID()]),/daily_spending_cap/);
     const cappedId=randomUUID();
     assert.equal((await db.query(`select reserve_funded_ai_usage($1,'a','widget','model',5,10000,1000000) as state`,
       [cappedId])).rows[0].state,'allowed');
+    assert.deepEqual(await spendingCapacity(),['0','0']);
     await assert.rejects(db.query(`select reserve_funded_ai_usage($1,'a','whatsapp','model',1,10000,1000000)`,
       [randomUUID()]),/daily_spending_cap/);
     assert.equal((await db.query('select settle_funded_ai_usage($1,1,1,2) as state',[cappedId])).rows[0].state,'settled');
+    assert.deepEqual(await spendingCapacity(),['3','3']);
     assert.deepEqual((await db.query(`select included_tokens_used,prepaid_tokens_used,
       credit_spent_subpaise from ai_wallet_reservations where id=$1`,[cappedId])).rows[0],
       {included_tokens_used:0,prepaid_tokens_used:2,credit_spent_subpaise:2});

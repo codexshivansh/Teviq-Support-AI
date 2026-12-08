@@ -44,6 +44,14 @@ async function summary({brandId,userId},deps=dependencies()){
    result(db.rpc('billing_grace_eligible',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
  const cycle=active?activeCycle:null;
  const paid=Date.parse(subscription.paid_until)>now;
+ let capacity=null;
+ if((paid||grace)&&policy&&(policy.daily_cap_subpaise!==null||policy.cycle_cap_subpaise!==null)){
+  const previousCycle=grace && policy.cycle_cap_subpaise!==null ? await result(db.from('ai_usage_cycles').select('id')
+   .eq('brand_id',brandId).eq('subscription_id',subscription.id).eq('cycle_kind','paid')
+   .eq('period_end',subscription.paid_until).maybeSingle()) : null;
+  capacity=await result(db.rpc('wallet_spending_capacity',{p_brand:brandId,p_cycle:cycle?.id??previousCycle?.id??null})
+   .select('daily_remaining::text,cycle_remaining::text,daily_reset_at').single());
+ }
  let manualRechargeAvailable=false;
  if((paid||grace)&&walletRechargeEnabled()){
   try {quoteRecharge(10000);manualRechargeAvailable=true;} catch { /* A missing tax rate keeps checkout disabled. */ }
@@ -66,6 +74,11 @@ async function summary({brandId,userId},deps=dependencies()){
   balance:{availableSubpaise:integerString(account?.available_subpaise??0),
    reservedSubpaise:integerString(account?.reserved_subpaise??0)},
   prepaidSpendHold:!!spendHold,
+  spendingCapacity:capacity?{
+   dailyRemainingSubpaise:capacity.daily_remaining===null?null:integerString(capacity.daily_remaining),
+   cycleRemainingSubpaise:capacity.cycle_remaining===null?null:integerString(capacity.cycle_remaining),
+   dailyResetAt:capacity.daily_reset_at
+  }:null,
   spendingCaps:{dailyCapSubpaise:policy?.daily_cap_subpaise===null||!policy?
    null:integerString(policy.daily_cap_subpaise),
    cycleCapSubpaise:policy?.cycle_cap_subpaise===null||!policy?

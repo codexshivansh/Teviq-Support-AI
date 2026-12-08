@@ -112,6 +112,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Phase 4 wallet dashboard warnings: the usage panel displays the highest current included-token threshold from 50%, 80%, 90%, 95% and 100% based on settled usage. Tokens or credit reserved for in-flight requests are distinguished from exhausted funds. The prepaid low-balance warning uses ₹100 as the staging display threshold. The owner wallet API reports the configured rate and whether manual recharge is available under paid or grace eligibility and test checkout configuration. Billing, wallet and dashboard regression tests and the isolated build passed. Render served `24f40ad` and returned HTTP 401 for unauthenticated wallet access. Dashboard staging commit `d18bf04` reached READY on both previews, including `dpl_tyB63TEECAUATVtbcMRPLji6hPAc`. Authenticated browser acceptance, durable deduplicated email delivery, spend-cap alerts and Auto Top-up remain open.
 
+- Phase 4 spending cap status: migration `20261208015307_share_wallet_spending_capacity.sql` shares cap math between the atomic reservation path and owner wallet read. It counts settled prepaid usage and outstanding reservations, uses business-timezone day bounds, and retains the verified previous cycle during grace. The wallet displays remaining capacity and a reached-cap warning with settings access. Real PostgreSQL contention, renewal-grace, wallet API, billing and dashboard regression tests passed. Staging confirmed PostgREST exact-value selection and restricted RPC access. Browser acceptance and durable email notifications remain open.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
