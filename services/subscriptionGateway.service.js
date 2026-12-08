@@ -51,6 +51,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
    }
    throw new Error('invoice_list_requires_review');
   },
+  invoice:id=>request(`invoices/${encodeURIComponent(id)}`),
   payment:id=>request(`payments/${encodeURIComponent(id)}`),
   refund:(paymentId,refundId)=>request(`payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`)
  };

@@ -170,6 +170,16 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   }
   const payment=await gateway.payment(invoice.payment_id);
   if (payment?.amount_refunded > 0) {
+   if (fresh.subscription_refund_review_required && payment.id===invoice.payment_id &&
+    payment.invoice_id===invoice.id && invoice.subscription_id===s.provider_subscription_id) {
+    const held=await result(db.from('billing_unposted_subscription_refunds').select('provider_refund_id')
+     .eq('subscription_id',s.id).eq('provider_subscription_id',s.provider_subscription_id)
+     .eq('invoice_id',invoice.id).eq('payment_id',payment.id).limit(1).maybeSingle());
+    if (held) {
+     if (closureNeedsInvoiceCheck || requireSettledMandate) throw new Error('subscription_payment_refund_pending_review');
+     continue;
+    }
+   }
    let matched;
    try { matched=await reviewMatchedPartialRefund(db,fresh,invoice,payment); }
    catch (error) {
@@ -194,6 +204,10 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
     ...verified,p_provider:s.provider_subscription_id,p_provider_paid_at:providerPaidAt
    }));
   } catch(error) {
+   if(error.message==='subscription_payment_refund_pending_review'){
+    if(closureNeedsInvoiceCheck || requireSettledMandate)throw error;
+    continue;
+   }
    await flagPaymentReview(db,s);
    throw error;
   }

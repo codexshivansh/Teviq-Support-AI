@@ -7,13 +7,21 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   const ledger = { invoice_id: 'inv_fixture', amount_paise: 99900 };
   const expectedPayment = {
     id: claimed.payment_id, invoice_id: ledger.invoice_id, amount: ledger.amount_paise,
-    currency: 'INR', status: 'captured', amount_refunded: 100
+    currency: 'INR', status: 'captured', amount_refunded: 100, order_id: 'order_fixture'
   };
+  const providerInvoice={id:'inv_fixture',subscription_id:'sub_fixture',payment_id:claimed.payment_id,
+    order_id:'order_fixture',status:'paid',amount_paid:99900,amount:99900,currency:'INR',billing_start:1,billing_end:2};
+  let invoice=providerInvoice;
+  let current=null;
+  let replacement=null;
+  let pendingOutcome='recorded';
+  let pendingWrites=0;
   let row = ledger;
   let refund = claimed;
   let payment = expectedPayment;
   let writes = 0;
   const gateway = {
+    invoice: async id => { assert.equal(id, ledger.invoice_id); return invoice; },
     refund: async (paymentId, refundId) => {
       assert.equal(paymentId, claimed.payment_id);
       assert.equal(refundId, claimed.id);
@@ -26,18 +34,27 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   };
   const db = {
     from(table) {
-      assert.equal(table, 'billing_subscription_payments');
       return {
         select() { return this; },
         eq(key, value) {
-          assert.equal(key, 'payment_id');
-          assert.equal(value, claimed.payment_id);
+          assert.equal(key, table==='billing_subscription_payments'?'payment_id':'provider_subscription_id');
+          assert.equal(value, table==='billing_subscription_payments'?claimed.payment_id:'sub_fixture');
           return this;
         },
-        async maybeSingle() { return { data: row, error: null }; }
+        is() { return this; },
+        async maybeSingle() { return { data: table==='billing_subscription_payments'?row:
+          table==='billing_subscriptions'?current:replacement, error: null }; }
       };
     },
     async rpc(name, args) {
+      if (name==='record_unposted_subscription_refund') {
+        assert.deepEqual(args,{p_id:'local',p_provider:'sub_fixture',p_invoice:ledger.invoice_id,
+          p_payment:claimed.payment_id,p_refund:claimed.id,p_payment_amount:99900,p_refund_amount:100,
+          p_currency:'INR',p_cumulative_refunded:100});
+        pendingWrites++;
+        if (pendingOutcome==='payment_already_posted') row=ledger;
+        return {data:pendingOutcome};
+      }
       assert.equal(name, 'record_verified_subscription_refund');
       assert.deepEqual(args, {
         p_refund: claimed.id, p_payment: claimed.payment_id, p_invoice: ledger.invoice_id,
@@ -59,7 +76,20 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
     await assert.rejects(recordProcessedRefund(event, db, gateway), /refund_evidence_mismatch/);
   }
   row = null;
+  refund = claimed;
   assert.equal(await recordProcessedRefund(event, db, gateway), false);
   assert.equal(writes, 1);
-  console.log('PASS subscription refunds require a matching captured invoice, refund ID and amount');
+  current={id:'local'};
+  invoice={...providerInvoice,order_id:'order_foreign'};
+  await assert.rejects(recordProcessedRefund(event,db,gateway),/unposted_subscription_refund_evidence_mismatch/);
+  assert.equal(pendingWrites,0);
+  invoice=providerInvoice;
+  assert.equal(await recordProcessedRefund(event,db,gateway),true);
+  current=null;
+  replacement={subscription_id:'local'};
+  pendingOutcome='payment_already_posted';
+  assert.equal(await recordProcessedRefund(event,db,gateway),true);
+  assert.equal(writes,2,'a concurrent payment write reuses the posted refund ledger path');
+  assert.equal(pendingWrites,2);
+  console.log('PASS subscription refunds verify provider evidence before and after payment posting');
 })().catch(error => { console.error(error); process.exitCode = 1; });

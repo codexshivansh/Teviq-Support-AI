@@ -3,6 +3,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
  for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql','20261207195932_reactivation_plan_snapshot.sql','20261207200428_used_trial_paid_checkout.sql','20261208011317_audit_processed_subscription_refunds.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261208014222_guard_unposted_subscription_refunds.sql','utf8'));
  const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
  await db.exec("insert into brands values ('linked-one'), ('linked-two'), ('linked-three')");
  await db.query('insert into billing_verified_businesses(id) values($1)',[businessId]);
@@ -160,6 +161,22 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await assert.rejects(recordRefund('rfnd_other','inv_next'),/subscription_refund_evidence_mismatch/);
  await db.exec('rollback to savepoint invalid_invoice');
  await assert.rejects(db.query('select create_renewal_mandate_intent($1,$2,$3)',[id,randomUUID(),'renewal-consent']),/subscription_refund_requires_review/);
+ await db.exec('rollback');
+ await db.exec('begin; set local role service_role');
+ const unposted=(payment='pay_early',invoiceId='inv_early')=>db.query(`select record_unposted_subscription_refund(
+   $1,'sub_fixture',$2,$3,'rfnd_early',99900,100,'INR',100) as state`,[id,payment,invoiceId]);
+ assert.equal((await unposted('pay_fixture','inv_fixture')).rows[0].state,'payment_already_posted');
+ assert.equal((await unposted()).rows[0].state,'recorded');
+ assert.equal((await unposted()).rows[0].state,'already_recorded');
+ assert.equal((await db.query('select count(*)::int as n from billing_unposted_subscription_refunds')).rows[0].n,1);
+ await db.exec('savepoint blocked_capture');
+ const startAfterExisting=new Date((end+30*86400)*1000);
+ const endAfterExisting=new Date((end+60*86400)*1000);
+ await assert.rejects(db.query(`select apply_verified_subscription_payment($1,'sub_fixture','pay_early','inv_early',99900,'INR',$2,$3,now())`,
+   [id,startAfterExisting,endAfterExisting]),/subscription_payment_refund_pending_review/);
+ await db.exec('rollback to savepoint blocked_capture');
+ assert.equal((await db.query('select paid_until from billing_subscriptions where id=$1',[id])).rows[0].paid_until.getTime(),startAfterExisting.getTime());
+ assert.equal((await db.query("select count(*)::int as n from billing_subscription_payments where payment_id='pay_early'")).rows[0].n,0);
  await db.exec('rollback');
  const renewalId=randomUUID();
  await db.query('select create_renewal_mandate_intent($1,$2,$3)',[id,renewalId,'renewal-consent']);
