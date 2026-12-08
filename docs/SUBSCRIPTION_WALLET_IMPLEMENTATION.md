@@ -98,6 +98,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Refund review dashboard: the owner-scoped subscription API exposes the refund review state without payment or refund identifiers. The dashboard explains the hold and disables plan previews and fresh AutoPay authorization while preserving paid status, refresh and cancellation. Backend billing suite, dashboard tests and normal and isolated builds passed. Render served `988adb9` and rejected unsigned refund delivery with HTTP 401. Dashboard staging commit `a1db000` reached READY on the primary Git staging preview `dpl_D5frcgSUQjduuXpFeWRpZBtEJVSb`. The Git staging alias passed the Render CORS preflight. The older `teviq-dashboard-staging.vercel.app` served an older billing bundle. Authenticated browser acceptance remains open.
 
+- Operator refund evidence: a provider check reads refund events scoped to the subscription's verified payment IDs and records refunded amount, event IDs and recording time alongside the Razorpay cumulative refund amount. The admin UI shows matching totals or a difference in either direction. Tests cover splits, missing evidence, another workspace's payment and truncated history. Evidence collection leaves the review open. Billing tests, dashboard tests and the isolated build passed. Render served `7760c6a` and denied unauthenticated access with HTTP 401. Dashboard `dc96251` reached READY on both staging previews, including `dpl_4fdcvGrdR9QeLMPxuuzZH6EuFxix`. Signed-in admin review and provider-originated delivery to the customer checkout remain open.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
