@@ -35,9 +35,32 @@ function publicState(s){
   retryRequired:!!s.retry_required,paidUntil:s.paid_until,features:s.features,
   reviewRequired:s.review_required,renewalChargeReviewRequired:!!s.renewal_charge_review_required};
 }
-function verifyInvoice(s,invoice,payment){
- if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || payment.amount_refunded!==0 || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.direct_paid_conversion_at||s.trial_ends_at))throw new Error('invoice_requires_review');
+function isPartialSubscriptionRefund(status, amount, refunded) {
+ return status === 'captured' && Number.isSafeInteger(amount) && Number.isSafeInteger(refunded) &&
+  refunded > 0 && refunded < amount;
+}
+function verifyInvoice(s,invoice,payment,{allowPartialRefund=false}={}){
+ if(!payment || invoice.subscription_id!==s.provider_subscription_id || invoice.status!=='paid' || invoice.payment_id!==payment.id || !invoice.order_id || invoice.order_id!==payment.order_id || payment.status!=='captured' || payment.amount!==s.amount_paise || payment.currency!==s.currency || invoice.amount!==s.amount_paise || invoice.currency!==s.currency || !Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) || invoice.billing_end<=invoice.billing_start || invoice.billing_start*1000<Date.parse(s.direct_paid_conversion_at||s.trial_ends_at))throw new Error('invoice_requires_review');
+ if (payment.amount_refunded !== 0 &&
+  !(allowPartialRefund && isPartialSubscriptionRefund(payment.status,payment.amount,payment.amount_refunded))) {
+  throw new Error('invoice_requires_review');
+ }
  return {p_id:s.id,p_payment:payment.id,p_invoice:invoice.id,p_amount:payment.amount,p_currency:payment.currency,p_start:new Date(invoice.billing_start*1000).toISOString(),p_end:new Date(invoice.billing_end*1000).toISOString()};
+}
+async function reviewMatchedPartialRefund(db, subscription, invoice, payment) {
+ if (!isPartialSubscriptionRefund(payment?.status,payment?.amount,payment?.amount_refunded) ||
+  payment.invoice_id !== invoice.id || invoice.amount_paid !== payment.amount) return false;
+ const verified = verifyInvoice(subscription, invoice, payment, {allowPartialRefund:true});
+ const row = await result(db.from('billing_subscription_payments')
+  .select('invoice_id,amount_paise,period_start,period_end')
+  .eq('subscription_id',subscription.id).eq('provider_subscription_id',subscription.provider_subscription_id)
+  .eq('payment_id',payment.id).maybeSingle());
+ if (!row || row.invoice_id !== verified.p_invoice || row.amount_paise !== verified.p_amount ||
+  Date.parse(row.period_start) !== Date.parse(verified.p_start) ||
+  Date.parse(row.period_end) !== Date.parse(verified.p_end)) return false;
+ await result(db.from('billing_subscriptions').update({subscription_refund_review_required:true})
+  .eq('id',subscription.id).eq('provider_subscription_id',subscription.provider_subscription_id));
+ return true;
 }
 function paidInvoiceNeedsReview(s, invoice, payment) {
  return payment?.amount_refunded!==0 ||
@@ -145,6 +168,15 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
    continue;
   }
   const payment=await gateway.payment(invoice.payment_id);
+  if (payment?.amount_refunded > 0) {
+   let matched;
+   try { matched=await reviewMatchedPartialRefund(db,fresh,invoice,payment); }
+   catch (error) {
+    if (error.message==='invoice_requires_review') await flagPaymentReview(db,s);
+    throw error;
+   }
+   if (matched) continue;
+  }
   if(paidInvoiceNeedsReview(fresh,invoice,payment)) {
     await flagPaymentReview(db,s);
     throw new Error('payment_requires_review');
@@ -248,4 +280,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};

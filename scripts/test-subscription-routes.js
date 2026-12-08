@@ -118,6 +118,36 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  paymentDetailsById={pay_first:{id:'pay_first',order_id:'order_first',status:'captured',amount:99900,currency:'INR',amount_refunded:0},pay_second:{id:'pay_second',order_id:'order_second',status:'captured',amount:99900,currency:'INR',amount_refunded:0}};
  await service.reconcile({...state},service.dependencies());
  assert.deepEqual(appliedStarts,[new Date(first*1000).toISOString(),new Date(second*1000).toISOString()],'out-of-order provider invoices must be applied chronologically');
+ const originalInvoices=invoiceItems;
+ const originalPaidThrough=state.paid_until;
+ const refundedInvoice={...originalInvoices[1],amount_paid:99900};
+ invoiceItems=[refundedInvoice];
+ Object.assign(paymentDetailsById.pay_first,{invoice_id:refundedInvoice.id,amount_refunded:100});
+ quotePaymentPeriod={subscription_id:state.id,provider_subscription_id:state.provider_subscription_id,
+  payment_id:refundedInvoice.payment_id,invoice_id:refundedInvoice.id,amount_paise:99900,
+  period_start:new Date(first*1000).toISOString(),period_end:new Date(second*1000).toISOString()};
+ for (let attempt=0;attempt<2;attempt++) await service.reconcile({...state},service.dependencies());
+ assert.equal(state.subscription_refund_review_required,true);
+ assert.equal(state.review_required,false);
+ assert.equal(state.paid_until,originalPaidThrough);
+ assert.equal(appliedStarts.length,2,'partial refund reconciliation never reposts the payment');
+ const verifiedRefundPeriod=quotePaymentPeriod;
+ for (const conflictingLedger of [null,{...verifiedRefundPeriod,subscription_id:'other'},
+  {...verifiedRefundPeriod,provider_subscription_id:'sub_other'},{...verifiedRefundPeriod,period_end:state.paid_until}]) {
+  quotePaymentPeriod=conflictingLedger;
+  state.review_required=false;
+  await assert.rejects(service.reconcile({...state},service.dependencies()),/payment_requires_review/);
+  assert.equal(state.review_required,true,'missing or conflicting ledger evidence fails closed');
+ }
+ quotePaymentPeriod=verifiedRefundPeriod;
+ paymentDetailsById.pay_first.amount_refunded=99900;
+ state.review_required=false;
+ await assert.rejects(service.reconcile({...state},service.dependencies()),/payment_requires_review/);
+ assert.equal(state.review_required,true,'full refunds retain existing financial review behavior');
+ assert.equal(appliedStarts.length,2);
+ quotePaymentPeriod=null;
+ state.review_required=false;
+ state.subscription_refund_review_required=false;
  const gapStart=second+31*86400;rejectPaymentStart=new Date(gapStart*1000).toISOString();
  invoiceItems=[{id:'inv_gap',subscription_id:'sub_recovered',status:'paid',payment_id:'pay_gap',order_id:'order_gap',amount:99900,currency:'INR',billing_start:gapStart,billing_end:gapStart+30*86400}];
  paymentDetailsById.pay_gap={id:'pay_gap',order_id:'order_gap',status:'captured',amount:99900,currency:'INR',amount_refunded:0};

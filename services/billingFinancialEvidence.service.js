@@ -1,6 +1,6 @@
 const { plans } = require('./billingCatalog.service');
 const { matchesReactivation } = require('./renewalMandate.service');
-const { isRecurringPaidInvoice } = require('./subscriptionBilling.service');
+const { isRecurringPaidInvoice, isPartialSubscriptionRefund } = require('./subscriptionBilling.service');
 
 // Evidence only: never infer financial resolution from a subscription status.
 // Payment fields follow https://razorpay.com/docs/api/payments/fetch-with-id/.
@@ -41,6 +41,8 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
    if(row.payment_id!==payment.id)ledgerDifferences.push('payment');
    if(row.amount_paise!==payment.amount)ledgerDifferences.push('amount');
    if(row.provider_subscription_id!==subscription.provider_subscription_id)ledgerDifferences.push('mandate');
+   if(isPartialSubscriptionRefund(payment.status,payment.amount,payment.amount_refunded) &&
+    (payment.invoice_id!==invoice.id || invoice.amount_paid!==payment.amount)) ledgerDifferences.push('invoice');
    if(!Number.isSafeInteger(invoice.billing_start)||!Number.isSafeInteger(invoice.billing_end)||
     invoice.billing_end<=invoice.billing_start||
     Date.parse(row.period_start)!==invoice.billing_start*1000||

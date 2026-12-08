@@ -9,6 +9,7 @@ const receipts = new Map();
 let receiptWriteFails = false;
 let reviewRequired = false;
 let renewalChargeReviewRequired = false;
+let refundReviewRequired = false;
 let oldStatus = 'completed';
 let oldWasCancelled = false;
 let oldRemoteDeltaSeconds = 0;
@@ -21,7 +22,7 @@ const archivedEnd = '2026-11-20T00:00:00Z';
 const oldPeriodEnd = '2026-12-20T00:00:00Z';
 const oldInvoice = {
   id: 'inv_old', subscription_id: 'sub_old', status: 'paid', amount: 99900, currency: 'INR',
-  payment_id: 'pay_old', order_id: 'order_old',
+  payment_id: 'pay_old', order_id: 'order_old', amount_paid: 99900,
   billing_start: Date.parse(archivedEnd)/1000, billing_end: Date.parse(oldPeriodEnd)/1000
 };
 const authorizationInvoice = (id, amount=500, suffix='auth') => ({
@@ -70,6 +71,7 @@ const db = {
         if (table === 'billing_subscriptions' && has('id', 'local')) {
           if (updating?.review_required) reviewRequired = true;
           if (updating?.renewal_charge_review_required) renewalChargeReviewRequired = true;
+          if (updating?.subscription_refund_review_required) refundReviewRequired = true;
           data = { id: 'local', brand_id: 'client', owner_user_id: 'owner', provider_subscription_id: currentMandate, provider_plan_id: 'plan_fixture', amount_paise:99900, currency:'INR', trial_ends_at:archivedEnd };
         }
         if (table === 'billing_subscription_payments') data = oldInvoiceRecorded && has('provider_subscription_id','sub_old') ? [{
@@ -95,7 +97,7 @@ const gateway = {
     const invoice = id==='pay_old' ? oldInvoice
       : id==='pay_archived' ? authorizationInvoice('sub_archived',archivedInvoiceAmount,'archived')
       : authorizationInvoice('sub_old');
-    return {id,order_id:invoice.order_id,amount:invoice.amount,currency:'INR',status:'captured',
+    return {id,invoice_id:invoice.id,order_id:invoice.order_id,amount:invoice.amount,currency:'INR',status:'captured',
       amount_refunded:id==='pay_old' ? oldRefundedPaise : 0};
   },
 };
@@ -165,8 +167,12 @@ renewal.refresh = async ({ brandId, userId }) => {
     assert.equal(reviewRequired,false,'a new charge on a cancelled predecessor must preserve verified paid access');
     oldInvoiceRecorded = true;
     oldRefundedPaise = 100;
+    assert.equal((await post('sub_old', true)).status, 200);
+    assert.equal(refundReviewRequired,true,'a matched partial refund enters dedicated review');
+    assert.equal(reviewRequired,false,'a matched partial refund preserves verified paid access');
+    oldRefundedPaise = oldInvoice.amount;
     assert.equal((await post('sub_old', true)).status, 503);
-    assert.equal(reviewRequired,true,'a refund changes the evidence for a previously verified period');
+    assert.equal(reviewRequired,true,'a full refund retains the existing financial review behavior');
 
     reviewRequired = false;
     currentMandate = null;

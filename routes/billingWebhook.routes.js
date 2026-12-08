@@ -73,9 +73,17 @@ router.post('/', async (req, res) => {
                plans.find(plan=>plan.id===owner.plan_version)?.amount_paise ?? current.amount_paise},
             gateway:deps.gateway,ledger
           });
+          const matchedRefunds = financial.paidInvoices.filter(invoice =>
+            invoice.ledgerStatus==='matches' && invoice.refundedPaise>0);
+          const isPartialRefund = invoice => service.isPartialSubscriptionRefund(
+            invoice.paymentStatus, invoice.amountPaise, invoice.refundedPaise);
+          if (matchedRefunds.some(isPartialRefund)) {
+            await service.result(deps.db.from('billing_subscriptions')
+              .update({subscription_refund_review_required:true}).eq('id',current.id));
+          }
           const ledgerChanged = financial.missingProviderInvoiceIds.length > 0 ||
-            financial.nonPaidLedgerInvoiceIds.length > 0 || financial.paidInvoices.some(invoice =>
-              invoice.ledgerStatus==='mismatch' || (invoice.ledgerStatus==='matches' && invoice.refundedPaise>0));
+            financial.nonPaidLedgerInvoiceIds.length > 0 || matchedRefunds.some(invoice=>!isPartialRefund(invoice)) ||
+            financial.paidInvoices.some(invoice=>invoice.ledgerStatus==='mismatch');
           const unexpectedCharge = financial.paidInvoices.some(invoice=>invoice.ledgerStatus==='not_recorded');
           if(ledgerChanged || unexpectedCharge){
             const review = cancelledPredecessor && !ledgerChanged
