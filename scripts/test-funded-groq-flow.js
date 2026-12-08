@@ -12,7 +12,7 @@ const { callGroq } = require('../services/ai.service');
 const originalFetch = global.fetch;
 const events = [];
 let providerFails = false;
-let reserveAllowed = true;
+let reserveOutcome = 'allowed';
 
 global.fetch = async (raw, options = {}) => {
   const url = new URL(raw);
@@ -22,7 +22,7 @@ global.fetch = async (raw, options = {}) => {
     assert.equal(body.p_brand, 'customer-a');
     assert.equal(body.p_channel, 'instagram');
     assert.ok(body.p_max_tokens > 1024);
-    return { ok: true, async text() { return JSON.stringify(reserveAllowed ? 'allowed' : 'insufficient_credit'); } };
+    return { ok: true, async text() { return JSON.stringify(reserveOutcome); } };
   }
   if (url.hostname === 'api.groq.com') {
     events.push({ kind: 'groq' });
@@ -53,11 +53,13 @@ global.fetch = async (raw, options = {}) => {
   assert.equal(events[2].body.p_total, null);
   assert.equal(events[0].body.p_id, events[2].body.p_id);
 
-  events.length = 0;
-  reserveAllowed = false;
-  await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }),
-    { code: 'ai_trial_limit' });
-  assert.deepEqual(events.map(event => event.kind), ['reserve']);
+  for (const outcome of ['insufficient_credit', 'daily_spending_cap', 'cycle_spending_cap']) {
+    events.length = 0;
+    reserveOutcome = outcome;
+    await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }),
+      { code: 'ai_trial_limit', limitReason: outcome });
+    assert.deepEqual(events.map(event => event.kind), ['reserve']);
+  }
   console.log('PASS funded Groq: reserve before provider, settle actual, hold unknown, block unfunded');
 })().catch(error => { console.error(error); process.exitCode = 1; })
   .finally(() => { global.fetch = originalFetch; });

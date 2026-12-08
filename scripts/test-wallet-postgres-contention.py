@@ -59,7 +59,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0078_freeze_disputed_prepaid_spend.sql',
                      '20261208013011_guard_wallet_posting_during_review.sql',
                      '20261208015307_share_wallet_spending_capacity.sql',
-                     '20261208062215_record_wallet_usage_alerts.sql'):
+                     '20261208062215_record_wallet_usage_alerts.sql',
+                     '20261208062751_record_wallet_funding_blocks.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -83,14 +84,9 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         def reserve(index):
             identity = uuid.uuid4()
             channel = ('widget', 'whatsapp', 'instagram')[index % 3]
-            try:
-                state = sql(f"select reserve_funded_ai_usage('{identity}','a',"
-                            f"'{channel}','model',60,100000,1000000)")
-                return (identity, state)
-            except subprocess.CalledProcessError as error:
-                if 'insufficient_credit' in error.stderr:
-                    return (identity, 'insufficient_credit')
-                raise
+            state = sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                        f"'{channel}','model',60,100000,1000000)")
+            return (identity, state)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
             results = list(pool.map(reserve, range(20)))
@@ -121,13 +117,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         def capped_reserve(index):
             identity = uuid.uuid4()
             channel = ('widget', 'whatsapp', 'instagram')[index % 3]
-            try:
-                return sql(f"select reserve_funded_ai_usage('{identity}','c',"
-                           f"'{channel}','model',10,100000,1000000)")
-            except subprocess.CalledProcessError as error:
-                if 'daily_spending_cap' in error.stderr:
-                    return 'daily_spending_cap'
-                raise
+            return sql(f"select reserve_funded_ai_usage('{identity}','c',"
+                       f"'{channel}','model',10,100000,1000000)")
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=20) as pool:
             capped_results = list(pool.map(capped_reserve, range(20)))
@@ -137,6 +128,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select count(*) from ai_wallet_reservations where brand_id='c'") == '4'
         assert sql("select capacity.daily_remaining||':'||capacity.cycle_remaining from ai_usage_cycles cycle "
                    "cross join lateral wallet_spending_capacity('c',cycle.id) capacity where cycle.brand_id='c'") == '0:0'
+        assert sql("select count(*) from ai_usage_events where brand_id='c'") == '4'
+        assert sql("select count(*) from ai_wallet_usage_alerts where brand_id='c' "
+                   "and kind='daily_spending_cap' and window_ends_at > now()") == '1'
+        assert sql("select set_ai_spending_caps('c',null,40,'Asia/Kolkata')") == ''
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            assert list(pool.map(capped_reserve, range(4))) == ['cycle_spending_cap'] * 4
+        assert sql("select count(*) from ai_wallet_usage_alerts where brand_id='c' "
+                   "and kind='cycle_spending_cap' and window_ends_at is null") == '1'
+        assert sql("select count(*) from ai_usage_events where brand_id='c'") == '4'
         recharge = uuid.uuid4()
         sql(f"""insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
           total_paise,provider_order_id,status) values('{recharge}','b','owner-b',
@@ -180,7 +180,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             channel = ('widget', 'whatsapp', 'instagram')[index % 3]
             assert sql(f"select reserve_funded_ai_usage('{identity}','a',"
                        f"'{channel}','model',10,100000,1000000)") == 'allowed'
-        assert sql("select count(*) from ai_wallet_usage_alerts") == '0'
+        assert sql("select count(*) from ai_wallet_usage_alerts where brand_id='a'") == '0'
         with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
             assert list(pool.map(
                 lambda identity: sql(f"select settle_funded_ai_usage('{identity}',0,10,10)"),
@@ -198,6 +198,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select has_table_privilege('service_role', "
                    "'ai_wallet_usage_alerts','insert')") == 'f'
         assert sql("select count(*) from ai_wallet_usage_alerts where kind='low_prepaid'") == '0'
+        for _ in range(3):
+            identity = uuid.uuid4()
+            assert sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                       "'instagram','model',101,100000,1000000)") == 'insufficient_credit'
+            assert sql(f"select count(*) from ai_usage_events where id='{identity}'") == '0'
+        assert sql("select count(*) from ai_wallet_usage_alerts where brand_id='a' "
+                   "and kind='insufficient_credit'") == '1'
+        assert sql("select has_function_privilege('service_role', "
+                   "'reserve_wallet_usage_with_context(uuid,text,text,text,integer,bigint)','execute')") == 'f'
         sql("select post_wallet_credit(gen_random_uuid(),'a','low-balance-fill',99999900)")
         for crossing in (1, 2):
             identity = uuid.uuid4()
@@ -212,7 +221,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             assert sql("select post_wallet_credit(gen_random_uuid(),'a',"
                        f"'low-balance-recovery-{crossing}',1)") == 'posted'
         print('PASS wallet alerts: concurrent settled thresholds, owner read, '
-              'reservation safety, replay protection and recovery rearming')
+              'typed cap and credit denials, reservation safety, replay protection and recovery rearming')
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
               '3 funded, no overspend, tenant isolation, settlement release; '
               '20 capped concurrent requests, 4 funded; recharge review blocks concurrent posting')
