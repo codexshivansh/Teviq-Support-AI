@@ -2,6 +2,7 @@
 import concurrent.futures
 import subprocess
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -55,7 +56,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0074_atomic_additional_usage_caps.sql',
                      '0076_verified_wallet_recharges.sql',
                      '0077_wallet_recharge_review.sql',
-                     '0078_freeze_disputed_prepaid_spend.sql'):
+                     '0078_freeze_disputed_prepaid_spend.sql',
+                     '20261208013011_guard_wallet_posting_during_review.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -131,8 +133,43 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert capped_results.count('daily_spending_cap') == 16, capped_results
         assert sql("select reserved_subpaise from ai_credit_accounts where brand_id='c'") == '40'
         assert sql("select count(*) from ai_wallet_reservations where brand_id='c'") == '4'
+        recharge = uuid.uuid4()
+        sql(f"""insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
+          total_paise,provider_order_id,status) values('{recharge}','b','owner-b',
+          10000,0,10000,'order_review','order_created')""")
+        with subprocess.Popen([str(BIN / 'psql'), '-h', str(socket), '-p', '55439',
+                               '-d', 'postgres', '-XqAt', '-v', 'ON_ERROR_STOP=1'],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as reviewer:
+            reviewer.stdin.write(f"begin; update ai_wallet_recharges set review_required=true where id='{recharge}';\n"
+                                 "select 'review holds row lock';\n")
+            reviewer.stdin.flush()
+            assert reviewer.stdout.readline().strip() == 'review holds row lock'
+            with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                posting = pool.submit(sql, "set lock_timeout='5s'; set application_name='wallet-contention-post'; "
+                                      f"select post_verified_wallet_recharge('{recharge}','b','order_review',"
+                                      "'pay_review',10000,'INR');")
+                try:
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        if sql("select count(*) from pg_stat_activity where application_name="
+                               "'wallet-contention-post' and wait_event_type='Lock'") == '1':
+                            break
+                        time.sleep(0.03)
+                    else:
+                        raise AssertionError('Credit posting did not wait for the review lock')
+                finally:
+                    reviewer.stdin.write('commit;\n')
+                    reviewer.stdin.flush()
+                try:
+                    posting.result()
+                    raise AssertionError('Credit posted despite concurrent recharge review')
+                except subprocess.CalledProcessError as error:
+                    assert 'Recharge requires review' in error.stderr
+            reviewer.stdin.close()
+            assert reviewer.wait(timeout=5) == 0
+        assert sql(f"select count(*) from ai_credit_ledger where brand_id='b' and reference='recharge:{recharge}'") == '0'
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
               '3 funded, no overspend, tenant isolation, settlement release; '
-              '20 capped concurrent requests, 4 funded')
+              '20 capped concurrent requests, 4 funded; recharge review blocks concurrent posting')
     finally:
         command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')
