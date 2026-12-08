@@ -19,7 +19,7 @@ async function summary({brandId,userId},deps=dependencies()){
   .eq('owner_user_id',userId).maybeSingle());
  if(!subscription)throw new Error('subscription_not_found');
  const now=Date.now();
- const [account,activeCycle,policy,ledger,recharges,spendHold]=await Promise.all([
+ const [account,activeCycle,policy,ledger,recharges,spendHold,alerts]=await Promise.all([
   result(db.from('ai_credit_accounts').select('available_subpaise::text,reserved_subpaise::text')
    .eq('brand_id',brandId).maybeSingle()),
   result(db.from('ai_usage_cycles').select('id,period_start,period_end,cycle_kind,included_allowance::text,included_used::text,included_reserved::text')
@@ -32,7 +32,8 @@ async function summary({brandId,userId},deps=dependencies()){
   result(db.from('ai_wallet_recharges').select('id,net_paise::text,tax_paise::text,total_paise::text,status,review_required,created_at,paid_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20)),
   result(db.from('ai_wallet_recharges').select('id').eq('brand_id',brandId)
-   .eq('status','paid').eq('review_required',true).limit(1).maybeSingle())
+   .eq('status','paid').eq('review_required',true).limit(1).maybeSingle()),
+  result(db.rpc('recent_wallet_usage_alerts',{p_brand:brandId,p_owner:userId}))
  ]);
  const allowed=activeCycle && (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
   result(db.rpc('billing_channel_allowed',{p_brand:brandId,p_channel:channel}))))).some(Boolean);
@@ -84,6 +85,7 @@ async function summary({brandId,userId},deps=dependencies()){
    cycleCapSubpaise:policy?.cycle_cap_subpaise===null||!policy?
    null:integerString(policy.cycle_cap_subpaise),
    businessTimezone:policy?.business_timezone||'Asia/Kolkata',updatedAt:policy?.updated_at||null},
+  usageAlerts:alerts||[],
   transactions:(ledger||[]).map(row=>({...row,amount_subpaise:integerString(row.amount_subpaise)})),
   recharges:(recharges||[]).map(row=>({...row,net_paise:integerString(row.net_paise),
    tax_paise:integerString(row.tax_paise),total_paise:integerString(row.total_paise)}))

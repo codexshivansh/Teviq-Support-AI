@@ -19,6 +19,11 @@ const exactColumns={
  ai_credit_ledger:['amount_subpaise'],
  ai_wallet_recharges:['net_paise','tax_paise','total_paise']
 };
+function usageAlertsRpc(args){
+ assert.deepEqual(args,{p_brand:'a',p_owner:'owner-a'});
+ return Promise.resolve({data:[{id:'alert-a',kind:'included_usage',threshold_percent:50,
+  created_at:new Date(now).toISOString()}],error:null});
+}
 const db={
  from(table){
   const filters=[];
@@ -47,7 +52,11 @@ const db={
     return Promise.resolve({data,error:null}).then(resolve);
    }};return query;
  },
- rpc:(name,args)=>name==='wallet_spending_capacity'?capacityRpc(args):Promise.resolve({data:name==='billing_channel_allowed',error:null})
+ rpc(name,args){
+  if(name==='wallet_spending_capacity')return capacityRpc(args);
+  if(name==='recent_wallet_usage_alerts')return usageAlertsRpc(args);
+  return Promise.resolve({data:name==='billing_channel_allowed',error:null});
+ }
 };
 (async()=>{
  process.env.NODE_ENV='test';
@@ -59,6 +68,7 @@ const db={
  await assert.rejects(wallet.summary({brandId:'b',userId:'owner-a'},{db}),/subscription_not_found/);
  await assert.rejects(wallet.summary({brandId:'a',userId:'other'},{db}),/subscription_not_found/);
  const state=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
+ assert.deepEqual(state.usageAlerts.map(alert=>alert.id),['alert-a']);
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
  assert.equal(state.graceEndsAt,null);
  assert.equal(state.manualRechargeAvailable,true);
@@ -72,6 +82,7 @@ const db={
  subscription.paid_until=cycle.period_end;
  db.rpc=(name,args)=>{
   if(name==='wallet_spending_capacity')return capacityRpc(args,null);
+  if(name==='recent_wallet_usage_alerts')return usageAlertsRpc(args);
   return Promise.resolve({data:name==='billing_grace_eligible',error:null});
  };
  const grace=await wallet.summary({brandId:'a',userId:'owner-a'},{db});

@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
 
         sql("""create role anon; create role authenticated; create role service_role;
           create table brands(id text primary key); insert into brands values('a'),('b'),('c');
-          create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,
+          create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,owner_user_id text,
             access_started_at timestamptz,trial_ends_at timestamptz,paid_until timestamptz,
             cancel_requested_at timestamptz,cancelled_at timestamptz,
             review_required boolean default false,provider_status text,
@@ -58,7 +58,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '0077_wallet_recharge_review.sql',
                      '0078_freeze_disputed_prepaid_spend.sql',
                      '20261208013011_guard_wallet_posting_during_review.sql',
-                     '20261208015307_share_wallet_spending_capacity.sql'):
+                     '20261208015307_share_wallet_spending_capacity.sql',
+                     '20261208062215_record_wallet_usage_alerts.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -171,6 +172,47 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             reviewer.stdin.close()
             assert reviewer.wait(timeout=5) == 0
         assert sql(f"select count(*) from ai_credit_ledger where brand_id='b' and reference='recharge:{recharge}'") == '0'
+        sql("insert into billing_subscriptions(id,brand_id,owner_user_id) "
+            "values(gen_random_uuid(),'a','owner-a'),(gen_random_uuid(),'b','owner-b')")
+
+        usage_ids = [uuid.uuid4() for _ in range(7)]
+        for index, identity in enumerate(usage_ids):
+            channel = ('widget', 'whatsapp', 'instagram')[index % 3]
+            assert sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                       f"'{channel}','model',10,100000,1000000)") == 'allowed'
+        assert sql("select count(*) from ai_wallet_usage_alerts") == '0'
+        with concurrent.futures.ThreadPoolExecutor(max_workers=7) as pool:
+            assert list(pool.map(
+                lambda identity: sql(f"select settle_funded_ai_usage('{identity}',0,10,10)"),
+                usage_ids)) == ['settled'] * 7
+        assert sql(f"select settle_funded_ai_usage('{usage_ids[0]}',0,10,10)") == 'already_settled'
+        assert sql("select string_agg(threshold_percent::text,',' order by threshold_percent) "
+                   "from ai_wallet_usage_alerts where brand_id='a'") == '50,80,90,95,100'
+        assert sql("select count(*) from ai_wallet_usage_alerts where brand_id='b'") == '0'
+        assert sql("set role service_role; select count(*) "
+                   "from recent_wallet_usage_alerts('a','owner-a')").splitlines()[-1] == '5'
+        assert sql("set role service_role; select count(*) "
+                   "from recent_wallet_usage_alerts('a','owner-b')").splitlines()[-1] == '0'
+        assert sql("select has_function_privilege('authenticated', "
+                   "'recent_wallet_usage_alerts(text,text)','execute')") == 'f'
+        assert sql("select has_table_privilege('service_role', "
+                   "'ai_wallet_usage_alerts','insert')") == 'f'
+        assert sql("select count(*) from ai_wallet_usage_alerts where kind='low_prepaid'") == '0'
+        sql("select post_wallet_credit(gen_random_uuid(),'a','low-balance-fill',99999900)")
+        for crossing in (1, 2):
+            identity = uuid.uuid4()
+            assert sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                       "'whatsapp','model',10,100000,1000000)") == 'allowed'
+            assert sql("select count(*) from ai_wallet_usage_alerts "
+                       "where kind='low_prepaid'") == str(crossing - 1)
+            assert sql(f"select settle_funded_ai_usage('{identity}',0,1,1)") == 'settled'
+            assert sql(f"select settle_funded_ai_usage('{identity}',0,1,1)") == 'already_settled'
+            assert sql("select count(*) from ai_wallet_usage_alerts "
+                       "where kind='low_prepaid'") == str(crossing)
+            assert sql("select post_wallet_credit(gen_random_uuid(),'a',"
+                       f"'low-balance-recovery-{crossing}',1)") == 'posted'
+        print('PASS wallet alerts: concurrent settled thresholds, owner read, '
+              'reservation safety, replay protection and recovery rearming')
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
               '3 funded, no overspend, tenant isolation, settlement release; '
               '20 capped concurrent requests, 4 funded; recharge review blocks concurrent posting')
