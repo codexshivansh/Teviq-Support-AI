@@ -18,6 +18,10 @@ It covers:
 - Debugging and troubleshooting.
 - Technical debt and roadmap.
 
+## Active engineering program
+
+See the [master tracker](TEVIQ_MASTER_TRACKER.md) for the current goal, staging acceptance and founder actions.
+
 ## Quick Start
 
 Read these first:
