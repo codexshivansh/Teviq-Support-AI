@@ -97,7 +97,9 @@ router.post('/', async (req, res) => {
   if (req.body.event === 'refund.processed') {
     try {
       const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-      await require('../services/walletRefundReview.service')
+      const subscriptionHandled = await require('../services/subscriptionRefundReview.service')
+        .recordProcessedRefund(req.body,db);
+      if (!subscriptionHandled) await require('../services/walletRefundReview.service')
         .markProcessedRefundForReview(req.body,db);
       return res.sendStatus(200);
     } catch { return res.sendStatus(503); }

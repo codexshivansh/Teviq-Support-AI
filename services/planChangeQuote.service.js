@@ -27,7 +27,7 @@ function quotePlanChange(subscription, targetPlanId, now = Date.now(), period) {
   const accessStarted = Date.parse(subscription.access_started_at);
   if (!Number.isSafeInteger(now) || !Number.isFinite(paidUntil) || !Number.isFinite(accessStarted) ||
       accessStarted > now || paidUntil <= accessStarted) throw new Error('paid_subscription_required');
-  if (subscription.review_required || subscription.cancel_requested_at || subscription.cancelled_at ||
+  if (subscription.review_required || subscription.subscription_refund_review_required || subscription.cancel_requested_at || subscription.cancelled_at ||
       !subscription.access_started_at || !subscription.paid_until ||
       subscription.provider_status !== 'active' || paidUntil <= now)
     throw new Error('paid_subscription_required');

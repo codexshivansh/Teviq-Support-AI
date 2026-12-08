@@ -25,7 +25,7 @@ async function openIntent(db,subscriptionId){
 function closedMandateCanRenew(subscription){
  const completed=subscription.provider_status==='completed' && !subscription.cancel_requested_at && !subscription.cancelled_at;
  const cancelled=subscription.provider_status==='cancelled' && Boolean(subscription.cancelled_at);
- return (completed||cancelled) && !subscription.review_required && !subscription.renewal_charge_review_required;
+ return (completed||cancelled) && !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
 }
 function sameCancellation(subscription,intent){
  return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&

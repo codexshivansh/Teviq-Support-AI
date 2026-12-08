@@ -36,7 +36,7 @@ let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, 
 service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
   select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
-    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true');
+    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true');
     this.scanCandidates = true;
     return this;
   },
@@ -46,7 +46,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
   limit(count) {
     if (this.scanCandidates) return Promise.resolve({
-      data: rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required).slice(0, count), error: null
+      data: rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required).slice(0, count), error: null
     });
     return Promise.resolve({ data: table === 'billing_issue_actions' ? recordedActions : ['billing_subscription_payments','billing_subscription_attempt_archive','billing_mandate_replacements'].includes(table) ? [] : rows, error: null }); }
 }; } } });
@@ -77,7 +77,7 @@ service.reconcile = async () => {};
     const response = await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } });
     assert.equal(response.status, 200);
     const data = await response.json();
-    assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required).length);
+    assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required).length);
     assert.equal(data.issues.length, 10);
     assert.equal(data.issues.find(issue => issue.subscriptionId === 'charged-after-cancel').reason, 'manual_payment_review');
     assert.equal(data.issues.find(issue => issue.reason === 'mandate_completed_before_paid_access_end').severity, 'warning');
