@@ -351,5 +351,7 @@ server.on('close', stopChannelMessageWorker);
 const { startAiUsageReconciliationMonitor } = require('./services/aiUsageReconciliation.service');
 const stopAiUsageMonitor = startAiUsageReconciliationMonitor();
 server.on('close', stopAiUsageMonitor);
+const { startWalletAlertEmailWorker } = require('./services/walletAlertEmail.service');
+server.on('close', startWalletAlertEmailWorker());
 
 module.exports = { app, server };

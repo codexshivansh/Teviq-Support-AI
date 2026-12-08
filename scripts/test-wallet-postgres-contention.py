@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '20261208013011_guard_wallet_posting_during_review.sql',
                      '20261208015307_share_wallet_spending_capacity.sql',
                      '20261208062215_record_wallet_usage_alerts.sql',
-                     '20261208062751_record_wallet_funding_blocks.sql'):
+                     '20261208062751_record_wallet_funding_blocks.sql',
+                     '20261208063257_wallet_alert_email_outbox.sql'):
             migration(name)
         sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,
           ends_at,max_calls_per_day,max_tokens_per_day)
@@ -220,6 +221,46 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                        "where kind='low_prepaid'") == str(crossing)
             assert sql("select post_wallet_credit(gen_random_uuid(),'a',"
                        f"'low-balance-recovery-{crossing}',1)") == 'posted'
+        assert sql("select count(*) from ai_wallet_alert_emails where brand_id='a'") == '8'
+
+        def claim_email(_):
+            lease_id = uuid.uuid4()
+            alert_id = sql("select alert_id from claim_wallet_alert_email"
+                           f"('a','{lease_id}')")
+            return (alert_id, lease_id)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            claims = [(alert_id, lease_id) for alert_id, lease_id in pool.map(claim_email, range(12)) if alert_id]
+        assert len(claims) == len({alert_id for alert_id, _ in claims}) == 8
+        message, lease = claims[0]
+        fingerprint = 'a' * 64
+        preparation = f"select prepare_wallet_alert_email('{message}','{lease}',"
+        assert sql(preparation + f"'owner-b','{fingerprint}')") == 'f'
+        assert sql(preparation + f"'owner-a','{fingerprint}')") == 't'
+        assert sql(preparation + f"'owner-a','{'b' * 64}')") == 'f'
+        sql(f"update ai_wallet_alert_emails set lease_until=now()-interval '1 second' where alert_id='{message}'")
+        reclaimed, fresh_lease = claim_email(0)
+        assert reclaimed == message and fresh_lease != lease
+        assert sql(preparation + f"'owner-a','{fingerprint}')") == 'f'
+        assert sql(f"select prepare_wallet_alert_email('{message}','{fresh_lease}','owner-a','{fingerprint}')") == 't'
+        provider = uuid.uuid4()
+        finish = f"select finish_wallet_alert_email('{message}',"
+        assert sql(finish + f"'{lease}','accepted','{provider}',null)") == 'f'
+        assert sql(finish + f"'{fresh_lease}','accepted','{provider}',null)") == 't'
+        assert sql(finish + f"'{fresh_lease}','accepted','{provider}',null)") == 'f'
+        expired, expired_lease = claims[1]
+        assert sql(f"select prepare_wallet_alert_email('{expired}','{expired_lease}','owner-a','{fingerprint}')") == 't'
+        untouched, _ = claims[2]
+        sql(f"update ai_wallet_alert_emails set lease_until=now()-interval '1 second',"
+            f"expires_at=now()-interval '1 minute' where alert_id in ('{expired}','{untouched}')")
+        assert claim_email(0)[0] == ''
+        assert sql(f"select status from ai_wallet_alert_emails where alert_id='{expired}'") == 'needs_review'
+        assert sql(f"select status from ai_wallet_alert_emails where alert_id='{untouched}'") == 'expired'
+        assert sql("select has_function_privilege('authenticated', "
+                   "'claim_wallet_alert_email(text,uuid)','execute')") == 'f'
+        assert sql("select has_table_privilege('service_role', 'ai_wallet_alert_emails','select')") == 'f'
+        print('PASS wallet email outbox: concurrent single claims, tenant owner fence, stable retries, '
+              'stale lease rejection and ambiguous expiry review')
         print('PASS wallet alerts: concurrent settled thresholds, owner read, '
               'typed cap and credit denials, reservation safety, replay protection and recovery rearming')
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '

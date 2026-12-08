@@ -120,8 +120,9 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 ## Email delivery integration checkpoint
 
-- Staging already uses the Clerk Backend SDK to resolve user records. Resolve the current workspace owner's verified primary email at delivery time without copying addresses to the event table. [Clerk backend user lookup](https://clerk.com/docs/reference/backend/user/get-user)
-- Resend is a candidate. Its provider idempotency window is 24 hours. Use a durable delivery record and stop automatic retries before the provider window expires. Ambiguous outcomes beyond the window require reconciliation. Provider acceptance and inbox delivery are separate acceptance criteria. [Resend idempotency](https://resend.com/changelog/idempotency-keys)
+- Migration `20261208063257_wallet_alert_email_outbox.sql` enqueues newly recorded wallet alerts in the same transaction. The service-only worker claims one leased alert, looks up the current billing owner's verified Clerk identity, and rechecks that owner and the immutable payload fingerprint before sending. It stores a keyed fingerprint and provider ID rather than an email address.
+- The current worker can deliver only from the isolated staging project with a test Clerk key, an explicit workspace and a Resend test mailbox. A stable provider idempotency key is used for retries. The recovery window is limited to 23 hours from alert creation, inside the provider's 24-hour window. Unattempted expired rows are closed, and ambiguous attempted rows go to review. Provider acceptance is recorded separately from inbox delivery. [Resend idempotency](https://resend.com/docs/dashboard/emails/idempotency-keys) · [Resend test mailboxes](https://resend.com/docs/dashboard/emails/send-test-emails)
+- Real PostgreSQL concurrent claims and lease recovery, mocked provider and recipient cases, and the full billing suite passed. An isolated staging rollback verified one claim, replay exclusion, owner/payload validation and accepted-state idempotency under the service role. Provider access is disabled until the staging-only configuration is supplied. Real Resend send/replay, signed delivery status and the operator review path remain open.
 
 ## Open external dependencies
 
