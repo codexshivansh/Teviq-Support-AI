@@ -26,6 +26,14 @@ router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
   const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');
   return res.json(await listWalletRechargeIssues(db));
 }));
+router.get('/wallet-recharge-issues/:rechargeId/refunds', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { rechargeId } = req.params;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(rechargeId)) return res.sendStatus(400);
+  const { db } = service.dependencies();
+  const { listWalletRefundEvidence } = require('../services/walletRechargeIssues.service');
+  return res.json(await listWalletRefundEvidence(db, rechargeId));
+}));
 router.post('/wallet-recharge-issues/:rechargeId/recover-order', asyncHandler(async (req, res) => {
   if (!require('../services/walletRecharge.service').enabled())
     return res.status(503).json({error:'wallet_recharge_unavailable'});

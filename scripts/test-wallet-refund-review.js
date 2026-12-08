@@ -28,26 +28,30 @@ const db = {
   from(table) {
     assert.equal(table, 'ai_wallet_recharges');
     const filters = [];
-    let patch;
     const query = {
       select() { return this; },
       eq(key, value) { filters.push(current => current[key] === value); return this; },
       in(key, values) { filters.push(current => values.includes(current[key])); return this; },
-      or(filter) {
-        assert.equal(filter, 'provider_payment_id.is.null,provider_payment_id.eq.pay_fixture');
-        filters.push(current => current.provider_payment_id === null || current.provider_payment_id === payment.id);
-        return this;
-      },
       maybeSingle() { return this; },
-      update(value) { patch = value; return this; },
       then(resolve) {
-        if (patch && beforeUpdate) beforeUpdate();
         const match = row && filters.every(filter => filter(row));
-        if (patch && match) { row = { ...row, ...patch }; writes++; }
-        return Promise.resolve({ data: !patch && match ? row : null, error: null }).then(resolve);
+        return Promise.resolve({ data: match ? row : null, error: null }).then(resolve);
       }
     };
     return query;
+  },
+  async rpc(name, args) {
+    assert.equal(name, 'record_verified_wallet_refund');
+    assert.deepEqual(args, {
+      p_recharge: recordedRecharge.id, p_order: 'order_fixture', p_payment: 'pay_fixture', p_refund: 'rfnd_fixture',
+      p_payment_amount: 11800, p_refund_amount: 100, p_currency: 'INR', p_cumulative_refunded: 100
+    });
+    if (beforeUpdate) beforeUpdate();
+    if (row.provider_payment_id && row.provider_payment_id !== payment.id) return { data: 'not_applicable' };
+    if (row.review_required) return { data: 'already_recorded' };
+    row = { ...row, review_required: true, review_reason: 'processed_refund_webhook' };
+    writes++;
+    return { data: 'recorded' };
   }
 };
 
@@ -67,7 +71,7 @@ const db = {
 
   row = { ...recordedRecharge, status: 'order_created', provider_payment_id: null };
   beforeUpdate = () => { row = { ...recordedRecharge, provider_payment_id: 'pay_another' }; };
-  await mark();
+  assert.equal(await mark(), false);
   assert.equal(row.review_required, false, 'concurrent posting of a different payment does not freeze valid credits');
   beforeUpdate = undefined;
 

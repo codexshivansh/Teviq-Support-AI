@@ -22,12 +22,13 @@ async function markProcessedRefundForReview(event, db, gateway) {
   const refund = await provider.refund(payment.id, claimed.id);
   verifyProcessedRefund(claimed, refund);
 
-  const { error: updateError } = await db.from('ai_wallet_recharges')
-    .update({ review_required: true, review_reason: 'processed_refund_webhook', updated_at: new Date().toISOString() })
-    .eq('id', recharge.id).eq('provider_order_id', payment.order_id).eq('review_required', false)
-    .in('status', ['order_created', 'paid']).or(`provider_payment_id.is.null,provider_payment_id.eq.${payment.id}`);
-  if (updateError) throw updateError;
-  return true;
+  const { data: recorded, error: recordError } = await db.rpc('record_verified_wallet_refund', {
+    p_recharge: recharge.id, p_order: payment.order_id, p_payment: payment.id, p_refund: refund.id,
+    p_payment_amount: payment.amount, p_refund_amount: refund.amount, p_currency: refund.currency,
+    p_cumulative_refunded: payment.amount_refunded
+  });
+  if (recordError) throw recordError;
+  return recorded === 'recorded' || recorded === 'already_recorded';
 }
 
 module.exports = { markProcessedRefundForReview };

@@ -27,4 +27,13 @@ async function listWalletRechargeIssues(db,now=Date.now(),limit=100){
  return {issues:issues.slice(0,limit),truncated:issues.length>limit||
   [reviewed,intents,open].some(rows=>rows.length>limit)};
 }
-module.exports={listWalletRechargeIssues};
+async function listWalletRefundEvidence(db,rechargeId,limit=50){
+ const rows=await result(db.from('ai_wallet_refund_events')
+  .select('provider_refund_id,provider_payment_id,amount_paise,currency,recorded_at')
+  .eq('recharge_id',rechargeId).order('recorded_at',{ascending:false})
+  .order('provider_refund_id',{ascending:true}).limit(limit+1));
+ return {refunds:rows.slice(0,limit).map(row=>({refundId:row.provider_refund_id,
+  paymentId:row.provider_payment_id,amountPaise:String(row.amount_paise),currency:row.currency,recordedAt:row.recorded_at})),
+  truncated:rows.length>limit};
+}
+module.exports={listWalletRechargeIssues,listWalletRefundEvidence};

@@ -45,6 +45,12 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   insert(payload) { this.payload = payload; return this; },
   single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
   limit(count) {
+    if (table==='ai_wallet_refund_events') {
+      assert.equal(count,51);
+      const refunds=this.id===rows[0].id?[{provider_refund_id:'rfnd_verified',provider_payment_id:'pay_verified',
+        amount_paise:100,currency:'INR',recorded_at:new Date(now).toISOString()}]:[];
+      return Promise.resolve({data:refunds,error:null});
+    }
     if (this.scanCandidates) return Promise.resolve({
       data: rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required).slice(0, count), error: null
     });
@@ -135,6 +141,13 @@ service.reconcile = async () => {};
     const adminResponse = await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } });
     assert.equal(adminResponse.status, 200);
     assert.deepEqual(await adminResponse.json(), data);
+    const refundsPath=new URL(`/api/admin/billing/wallet-recharge-issues/${rows[0].id}/refunds`,adminUrl);
+    assert.equal((await fetch(refundsPath)).status,403);
+    const adminRefunds=await fetch(refundsPath,{headers:{'x-test-user':'admin'}});
+    assert.equal(adminRefunds.status,200);
+    assert.equal(adminRefunds.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await adminRefunds.json(),{refunds:[{refundId:'rfnd_verified',paymentId:'pay_verified',
+      amountPaise:'100',currency:'INR',recordedAt:new Date(now).toISOString()}],truncated:false});
     const actionUrl = `${adminUrl}/${rows[0].id}/actions`;
     assert.equal((await fetch(actionUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'acknowledged' }) })).status, 403);
     assert.equal((await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'resolved' }) })).status, 400);
