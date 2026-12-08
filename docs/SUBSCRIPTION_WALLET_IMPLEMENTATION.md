@@ -108,6 +108,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Early subscription refunds: migration `20261208014222_guard_unposted_subscription_refunds.sql` audits verified refunds on unposted recurring invoices for the current mandate or an open replacement. The refund recorder and payment writer serialize on the same subscription row. A refund recorded first holds the matching invoice and payment without extending entitlement. When payment posts first, the webhook uses the existing posted-payment refund path. The billing suite and staging rollback fixture verified a single refund event on replay, a rejected stale payment, unchanged entitlement and service-role permissions. Razorpay Test Mode invoice read-back matched the previous fixture's mandate, order, payment, amount and billing period. Render served `38c4c3b` and rejected unsigned refund delivery with HTTP 401. Provider-originated delivery during the authenticated journey is still open.
 
+- Phase 2 renewal recovery: after a verified paid period ends in Razorpay `pending` or `halted`, the billing page can read the provider's existing recovery URL through an owner-scoped endpoint. It verifies current mandate ID, plan, quantity, start, state and the approved Razorpay HTTPS link format, then checks the subscription again for cancellation or replacement. It creates no order or mandate. The wallet shows the 48-hour deadline from the original paid-through timestamp only when database grace eligibility is active. Billing, grace, wallet and dashboard tests passed. The hosted provider recovery test with an actual failed renewal is still open.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.

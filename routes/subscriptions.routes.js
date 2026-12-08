@@ -30,6 +30,13 @@ router.get('/:brandId/renewal',async(req,res)=>{try{
  const s=await service.result(db.from('billing_subscriptions').select('id').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
  res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT,reactivationConsentVersion:renewal.reactivationEnabled()?renewal.REACTIVATION_CONSENT:null});
 }catch{res.status(503).json({message:'Could not load renewal status.'});}});
+router.get('/:brandId/renewal/recovery',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ try {
+  const checkoutUrl=await service.renewalRecoveryLink({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
+  return res.json({checkoutUrl});
+ } catch { return res.status(503).json({message:'Could not verify a Razorpay recovery link. Refresh billing status or contact support.'}); }
+});
 router.post('/:brandId/renewal',async(req,res)=>{try{
  const deps=service.dependencies();
  const intent=await renewal.start({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion,targetPlanId:req.body?.targetPlanId},deps);

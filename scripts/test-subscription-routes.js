@@ -216,5 +216,34 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  assert.equal(state.provider_subscription_id,'sub_new');
  assert.equal(state.provider_status,staleSnapshot.provider_status);
  assert.equal(state.cancelled_at,staleSnapshot.cancelled_at);
+ Object.assign(state,{provider_status:'halted',renewal_charge_review_required:false,
+  paid_until:new Date(Date.now()-3600000).toISOString(),cancelled_at:null,cancel_requested_at:null});
+ const link='https://rzp.io/rzp/TestRecovery';
+ let remoteRecovery={short_url:link};
+ let cancelDuringRead=false;
+ service.dependencies=()=>({...previous,gateway:{...previous.gateway,get:async id=>{
+  if(cancelDuringRead)state.cancel_requested_at=new Date().toISOString();
+  return {...await previous.gateway.get(id),...remoteRecovery};
+ }}});
+ const recoveryUrl=root+'/client/renewal/recovery';
+ const recovery=await fetch(recoveryUrl);
+ assert.equal(recovery.status,200);
+ assert.equal(recovery.headers.get('cache-control'),'no-store');
+ assert.deepEqual(await recovery.json(),{checkoutUrl:link});
+ assert.deepEqual(await (await fetch(recoveryUrl,{headers:{'x-test-user':'other-owner'}})).json(),{checkoutUrl:null});
+ for (const remote of [{short_url:'https://rzp.io.evil.test/rzp/TestRecovery'},{short_url:`${link}?redirect=elsewhere`},
+  {short_url:link,status:'active'},{short_url:link,plan_id:'plan_other'}]) {
+  remoteRecovery=remote;
+  const response=await fetch(recoveryUrl);
+  const body=await response.json();
+  if(remote.plan_id)assert.equal(response.status,503);
+  else assert.deepEqual(body,{checkoutUrl:null});
+ }
+ remoteRecovery={short_url:link};
+ state.subscription_refund_review_required=true;
+ assert.deepEqual(await (await fetch(recoveryUrl)).json(),{checkoutUrl:null});
+ state.subscription_refund_review_required=false;
+ cancelDuringRead=true;
+ assert.deepEqual(await (await fetch(recoveryUrl)).json(),{checkoutUrl:null});
  console.log('PASS workspace isolation, cancellation retry, paid-invoice review and stale mandate rejection');
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}})().catch(e=>{console.error(e);process.exitCode=1});

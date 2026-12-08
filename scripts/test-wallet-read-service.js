@@ -49,6 +49,7 @@ const db={
  await assert.rejects(wallet.summary({brandId:'a',userId:'other'},{db}),/subscription_not_found/);
  const state=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(state.mode,'active');assert.equal(state.cycle.includedRemaining,'750');
+ assert.equal(state.graceEndsAt,null);
  assert.equal(state.balance.availableSubpaise,'9007199254740993');
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
  assert.equal(state.prepaidSpendHold,false);
@@ -59,5 +60,10 @@ const db={
  const grace=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
  assert.equal(grace.mode,'grace');assert.equal(grace.cycle,null,
   'previous included allowance must not appear as available in grace');
+ assert.equal(grace.graceEndsAt,new Date(Date.parse(subscription.paid_until)+48*3600000).toISOString());
+ subscription.paid_until=new Date(now-48*3600000-1000).toISOString();
+ const expired=await wallet.summary({brandId:'a',userId:'owner-a'},{db});
+ assert.equal(expired.mode,'inactive');
+ assert.equal(expired.graceEndsAt,null);
  console.log('PASS wallet read: owner isolation, exact integer values, current cycle and grace display');
 })().catch(error=>{console.error(error);process.exitCode=1});

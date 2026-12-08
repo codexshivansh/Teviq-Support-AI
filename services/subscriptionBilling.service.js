@@ -92,6 +92,29 @@ async function readMandate(gateway, subscription) {
  }
  return remote;
 }
+function renewalRecoveryEligible(s, now=Date.now()) {
+ const paidUntil=Date.parse(s?.paid_until);
+ return Number.isFinite(paidUntil) && paidUntil<=now && ['pending','halted'].includes(s.provider_status) &&
+  !s.cancel_requested_at && !s.cancelled_at && !s.review_required && !s.renewal_charge_review_required &&
+  !s.subscription_refund_review_required && Boolean(s.provider_subscription_id);
+}
+async function renewalRecoveryLink({brandId,userId},{db,gateway}) {
+ const readCurrent=()=>result(db.from('billing_subscriptions').select('*')
+  .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const snapshot=await readCurrent();
+ if(!renewalRecoveryEligible(snapshot))return null;
+ const remote=await readMandate(gateway,snapshot);
+ if(!['pending','halted'].includes(remote.status))return null;
+ const current=await readCurrent();
+ if(!renewalRecoveryEligible(current)||current.provider_subscription_id!==snapshot.provider_subscription_id||
+  current.paid_until!==snapshot.paid_until)return null;
+ if(typeof remote.short_url!=='string')return null;
+ let url;
+ try { url=new URL(remote.short_url); } catch { return null; }
+ if(url.origin!=='https://rzp.io'||!/^\/rzp\/[A-Za-z0-9]+$/.test(url.pathname)||
+  url.username||url.password||url.search||url.hash)return null;
+ return url.href;
+}
 async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  if(!s.provider_subscription_id){
   const recovered=await gateway.recover(s.id,s.attempt_no||1);
@@ -295,4 +318,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,reconcile,start,restart};

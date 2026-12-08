@@ -45,6 +45,7 @@ async function summary({brandId,userId},deps=dependencies()){
  return {
   planId:subscription.plan_version,
   mode:active?'active':grace?'grace':'inactive',
+  graceEndsAt:grace?new Date(Date.parse(subscription.paid_until)+48*3600000).toISOString():null,
   cycle:cycle?{id:cycle.id,startAt:cycle.period_start,endAt:cycle.period_end,
    kind:cycle.cycle_kind,includedAllowance:integerString(cycle.included_allowance),
    includedUsed:integerString(cycle.included_used),
