@@ -1,5 +1,5 @@
 const { plans } = require('./billingCatalog.service');
-const { matchesReactivation } = require('./renewalMandate.service');
+const { matchesReactivation, matchesScheduledDowngrade } = require('./renewalMandate.service');
 const { isRecurringPaidInvoice, isPartialSubscriptionRefund } = require('./subscriptionBilling.service');
 
 // Evidence only: never infer financial resolution from a subscription status.
@@ -82,19 +82,19 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
 async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
  const [archive,replacements,ledger]=await Promise.all([
   result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('subscription_id',subscription.id).limit(21)),
-  result(db.from('billing_mandate_replacements').select('id,subscription_id,created_at,old_provider_subscription_id,provider_subscription_id,provider_plan_id,plan_version,scheduled_start_at,activated_at,closed_at,previous_provider_plan_id,previous_provider_start_at,previous_amount_paise,reactivation_plan,reactivation_checkout_expires_at').eq('subscription_id',subscription.id).limit(21)),
+  result(db.from('billing_mandate_replacements').select('id,subscription_id,created_at,old_provider_subscription_id,provider_subscription_id,provider_plan_id,plan_version,scheduled_start_at,activated_at,closed_at,previous_provider_plan_id,previous_provider_start_at,previous_amount_paise,reactivation_plan,reactivation_checkout_expires_at,downgrade_plan').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_subscription_payments').select('invoice_id,payment_id,amount_paise,provider_subscription_id,period_start,period_end').eq('subscription_id',subscription.id).limit(101))
  ]);
  if(!Array.isArray(archive)||!Array.isArray(replacements)||!Array.isArray(ledger)||archive.length>=21||replacements.length>=21||ledger.length>=101)
   throw evidenceError('Recorded mandate history exceeds the review limit.');
  const mandates=new Map();
- function add(id,planId,startAt,kind,amount=subscription.amount_paise,immediateCheckout=null){
+ function add(id,planId,startAt,kind,amount=subscription.amount_paise,immediateCheckout=null,scheduledDowngrade=null){
   if(!/^sub_[a-zA-Z0-9]+$/.test(id||'')||(!Number.isFinite(Date.parse(startAt))&&!immediateCheckout))
    throw evidenceError('A recorded mandate is missing identity or scheduling evidence.');
   const previous=mandates.get(id);
   if(previous&&(previous.planId!==planId||(previous.startAt!==startAt&&Date.parse(previous.startAt)!==Date.parse(startAt))))
    throw evidenceError('Recorded mandate history contains conflicting identities.');
-  if(!previous)mandates.set(id,{id,planId,startAt,kind,amount,immediateCheckout});
+  if(!previous)mandates.set(id,{id,planId,startAt,kind,amount,immediateCheckout,scheduledDowngrade});
  }
  add(subscription.provider_subscription_id,subscription.provider_plan_id,subscription.provider_start_at||subscription.trial_ends_at,'current');
  for(const item of archive)add(item.provider_subscription_id,item.provider_plan_id || subscription.provider_plan_id,item.trial_ends_at,'earlier_attempt',item.amount_paise ?? subscription.amount_paise);
@@ -103,8 +103,8 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
   // the recorded history complete until reconciliation recovers its identity.
   if(!item.provider_subscription_id)throw evidenceError('A replacement mandate still needs identity recovery.');
   add(item.provider_subscription_id,item.provider_plan_id,item.scheduled_start_at,'replacement',
-   item.reactivation_plan?.amount_paise??plans.find(plan=>plan.id===item.plan_version)?.amount_paise??subscription.amount_paise,
-   item.reactivation_checkout_expires_at?item:null);
+   item.downgrade_plan?.amount_paise??item.reactivation_plan?.amount_paise??plans.find(plan=>plan.id===item.plan_version)?.amount_paise??subscription.amount_paise,
+   item.reactivation_checkout_expires_at?item:null,item.downgrade_plan?item:null);
  }
  for(const item of replacements){
   if(!mandates.has(item.old_provider_subscription_id))
@@ -126,6 +126,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
      providerStartMs<Date.parse(mandate.immediateCheckout?.reactivation_checkout_expires_at));
   if(remote?.id!==mandate.id||remote.plan_id!==mandate.planId||remote.quantity!==1||!scheduledStartMatches||
    (mandate.immediateCheckout&&!matchesReactivation(remote,mandate.immediateCheckout))||
+   (mandate.scheduledDowngrade&&!matchesScheduledDowngrade(remote,mandate.scheduledDowngrade))||
    !/^[a-z_]{1,30}$/.test(remote.status||''))
    throw evidenceError('Provider mandate did not match the recorded history.');
   const financial=await inspectCurrentMandate({subscription:{...subscription,provider_subscription_id:mandate.id,amount_paise:mandate.amount},gateway,

@@ -9,6 +9,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
+let downgradeAmountPaid=99900;
 const db={
  from(table){const filters=[];let patch;
   const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},
@@ -29,6 +30,25 @@ const db={
    intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
     provider_subscription_id:null,provider_plan_id:args.p_plan?.provider_plan_id??s.provider_plan_id,plan_version:args.p_plan?.id??s.plan_version,reactivation_plan:args.p_plan,
     scheduled_start_at:immediate?null:s.paid_until,previous_paid_until:immediate?s.paid_until:null,reactivation_checkout_expires_at:immediate?new Date(now+3600000).toISOString():null,previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
+  }
+  if(name==='create_scheduled_subscription_downgrade'){
+   assert.equal(args.p_owner,'owner');
+   assert.equal(args.p_plan.id,'starter-test-v1');
+   assert.equal(args.p_paid_until,s.paid_until);
+   intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
+    provider_subscription_id:null,provider_plan_id:args.p_plan.provider_plan_id,plan_version:args.p_plan.id,
+    downgrade_plan:args.p_plan,downgrade_owner_user_id:args.p_owner,scheduled_start_at:s.paid_until,
+    previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,
+    provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
+  }
+  if(name==='apply_scheduled_subscription_downgrade'){
+   assert.equal(args.p_provider,'sub_downgrade');
+   assert.equal(args.p_start,s.paid_until);
+   assert.equal(args.p_amount,99900);
+   s.plan_version=intent.plan_version;
+   s.provider_subscription_id=args.p_provider;
+   s.paid_until=args.p_end;
+   intent.activated_at=new Date().toISOString();
   }
   if(name==='request_subscription_cancellation'){
    assert.equal(args.p_brand,s.brand_id);
@@ -64,12 +84,16 @@ const gateway={
    id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:reactivationStart,
    expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
-  } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000},
+  } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000,
+   expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,
+   notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
  invoices:async()=>({complete:true,items:reactivationInvoices}),
- plan:async()=>({period:'monthly',interval:1,item:{amount:249900,currency:'INR'}}),
- payment:async()=>({id:'pay_reactivation',order_id:'order_reactivation',amount:249900,currency:'INR',status:'captured',amount_refunded:0}),
- createRenewal:async()=>{createCount++;throw new Error('ambiguous_timeout');},
+ plan:async id=>({period:'monthly',interval:1,item:{amount:id==='plan_starter'?99900:249900,currency:'INR'}}),
+ payment:async id=>id==='pay_downgrade'
+  ? {id,invoice_id:'inv_downgrade',order_id:'order_downgrade',amount:downgradeAmountPaid,currency:'INR',status:'captured',amount_refunded:0}
+  : ({id:'pay_reactivation',order_id:'order_reactivation',amount:249900,currency:'INR',status:'captured',amount_refunded:0}),
+ createRenewal:async()=>{createCount++;if(intent.downgrade_plan)return gateway.get('sub_downgrade');throw new Error('ambiguous_timeout');},
  cancel:async()=>{remoteStatus='cancelled';return {status:'cancelled'};},
  recoverRenewal:async()=>({id:'sub_recovered',plan_id:intent.provider_plan_id,start_at:Date.parse(intent.scheduled_start_at)/1000,status:'created'})
 };
@@ -184,5 +208,35 @@ billing.reconcile=async (row,_deps,options)=>{
   paid_at:reactivationStart,billing_start:reactivationStart,billing_end:reactivationStart+30*86400}];
  assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).activated_at);
 
+
+ intent=null;remoteStatus='created';reactivationInvoices=[];
+ Object.assign(s,{provider_subscription_id:'sub_old',provider_status:'completed',cancel_requested_at:null,cancelled_at:null,
+  paid_until:new Date(Math.floor(now/1000)*1000+10*86400000).toISOString(),provider_plan_id:'plan_standard',
+  provider_start_at:new Date(now-60*86400000).toISOString(),trial_ends_at:new Date(now-60*86400000).toISOString(),
+  plan_version:'standard-test-v1',amount_paise:249900,currency:'INR'});
+ const scheduled=Date.parse(s.paid_until)/1000;
+ const downgrade={brandId:'client',userId:'owner',consentVersion:renewal.DOWNGRADE_CONSENT,targetPlanId:'starter-test-v1'};
+ await assert.rejects(renewal.start(downgrade,deps),/downgrade_unavailable/);
+ process.env.BILLING_TEST_SCHEDULED_DOWNGRADE_ENABLED='true';
+ process.env.RAZORPAY_TEST_PLAN_IDS=JSON.stringify({'starter-test-v1':'plan_starter'});
+ await assert.rejects(renewal.start({...downgrade,targetPlanId:'standard-test-v1'},deps),/invalid_downgrade_plan/);
+ const staged=await renewal.start(downgrade,deps);
+ assert.equal(renewal.publicState(staged).scheduledDowngrade,true);
+ assert.equal((await renewal.start(downgrade,deps)).id,staged.id);
+ remoteStatus='authenticated';
+ assert.equal(renewal.publicState(await renewal.refresh(downgrade,deps)).mandateAuthorized,true);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ assert.equal(s.plan_version,'standard-test-v1');
+ remoteStatus='active';
+ reactivationInvoices=[{id:'inv_downgrade',subscription_id:'sub_downgrade',status:'paid',
+  amount:99900,amount_paid:99900,currency:'INR',payment_id:'pay_downgrade',order_id:'order_downgrade',
+  paid_at:scheduled,billing_start:scheduled,billing_end:scheduled+30*86400}];
+ downgradeAmountPaid=99899;
+ await assert.rejects(renewal.refresh(downgrade,deps),/invoice_requires_review/);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ assert.equal(s.renewal_charge_review_required,true);
+ s.renewal_charge_review_required=false;downgradeAmountPaid=99900;
+ assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
+ assert.equal(s.plan_version,'starter-test-v1');
  console.log('PASS renewal timeout recovery, single mandate create and verified switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});

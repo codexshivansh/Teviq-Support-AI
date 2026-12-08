@@ -4,6 +4,80 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
  for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql','20261207195932_reactivation_plan_snapshot.sql','20261207200428_used_trial_paid_checkout.sql','20261208011317_audit_processed_subscription_refunds.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208014222_guard_unposted_subscription_refunds.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261208064146_stage_verified_scheduled_downgrades.sql','utf8'));
+ await db.exec("begin; insert into brands values('downgrade');");
+ const downgradeSubscription=randomUUID(),downgradeIntent=randomUUID();
+ const oldPeriod=(await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+   provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
+   trial_started_at,trial_ends_at,access_started_at,provider_start_at,provider_status)
+   values($1,'downgrade','downgrade-owner','growth-test-v1','plan_growth','sub_growth',319900,'INR',
+   '["widget","whatsapp","instagram"]',30,30000,'test',date_trunc('second',now())-interval '20 days 78 hours',
+   date_trunc('second',now())-interval '20 days',date_trunc('second',now())-interval '20 days 78 hours',
+   date_trunc('second',now())-interval '20 days','completed')
+   returning trial_ends_at+interval '30 days' as paid_until`,[downgradeSubscription])).rows[0].paid_until;
+ await db.query(`select apply_verified_subscription_payment($1,'sub_growth','pay_previous_growth','inv_previous_growth',
+   319900,'INR',$2::timestamptz-interval '30 days',$2,$2::timestamptz-interval '30 days')`,[downgradeSubscription,oldPeriod]);
+ const oldCycle=(await db.query("select record_subscription_usage_cycle($1,'pay_previous_growth') as id",[downgradeSubscription])).rows[0].id;
+ await db.query("update ai_usage_cycles set included_used=1234 where id=$1",[oldCycle]);
+ const target={id:'starter-test-v1',provider_plan_id:'plan_starter',amount_paise:99900,currency:'INR',features:['widget'],
+   max_calls_per_day:30,max_tokens_per_day:30000};
+ const createDowngrade=(owner='downgrade-owner',status='completed',plan=target)=>db.query(
+   'select create_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+   [downgradeSubscription,downgradeIntent,owner,'scheduled-downgrade-autopay-v1','sub_growth',status,oldPeriod,null,null,plan]);
+ const expectDowngradeRejection=async (op,pattern)=>{
+  await db.exec('savepoint rejected_downgrade');
+  await assert.rejects(op(),pattern);
+  await db.exec('rollback to savepoint rejected_downgrade');
+  await db.exec('release savepoint rejected_downgrade');
+ };
+ await expectDowngradeRejection(()=>createDowngrade('wrong-owner'),/not_ready/);
+ await expectDowngradeRejection(()=>createDowngrade('downgrade-owner','active'),/renewal_not_ready/);
+ await expectDowngradeRejection(()=>createDowngrade('downgrade-owner','completed',{...target,amount_paise:319900}),/invalid_downgrade_plan/);
+ await createDowngrade();
+ await expectDowngradeRejection(()=>createDowngrade());
+ await db.query("update billing_mandate_replacements set provider_subscription_id='sub_downgrade',provider_status='authenticated' where id=$1",[downgradeIntent]);
+ const currentDowngradeSubscription=async()=>(await db.query('select * from billing_subscriptions where id=$1',[downgradeSubscription])).rows[0];
+ await expectDowngradeRejection(()=>db.query('select activate_renewal_mandate($1)',[downgradeIntent]),/cannot activate/);
+ assert.equal((await currentDowngradeSubscription()).plan_version,'growth-test-v1');
+ assert.equal((await db.query("select billing_channel_allowed('downgrade','instagram') as allowed")).rows[0].allowed,true);
+ const applyDowngrade=(anchor,amount=99900,provider='sub_downgrade')=>db.query(
+   'select apply_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+   [downgradeIntent,provider,'pay_downgrade','inv_downgrade',amount,'INR',anchor,
+    new Date(anchor.getTime()+30*86400000),anchor,true]);
+ await expectDowngradeRejection(()=>applyDowngrade(oldPeriod),/requires_review/);
+
+ // Move the full fixture boundary into the past to simulate the next cycle.
+ const downgradeAnchor=new Date(Math.floor(Date.now()/1000)*1000-3600000);
+ await db.query("update billing_subscriptions set paid_until=$2 where id=$1",[downgradeSubscription,downgradeAnchor]);
+ await db.query("update billing_mandate_replacements set scheduled_start_at=$2 where id=$1",[downgradeIntent,downgradeAnchor]);
+ await db.query("update billing_subscription_payments set period_end=$1 where payment_id='pay_previous_growth'",[downgradeAnchor]);
+ await db.query("update ai_usage_cycles set period_end=$2 where id=$1",[oldCycle,downgradeAnchor]);
+ await db.query("update ai_trial_limits set ends_at=$1 where brand_id='downgrade'",[downgradeAnchor]);
+ await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,1),/requires_review/);
+ await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,99900,'sub_foreign'),/requires_review/);
+ await db.exec('savepoint downgrade_cancel');
+ await db.query("select request_subscription_cancellation('downgrade','downgrade-owner')");
+ await assert.rejects(applyDowngrade(downgradeAnchor),/requires_review/);
+ await db.exec('rollback to savepoint downgrade_cancel');
+ await db.exec('savepoint downgrade_client');
+ await db.exec('set role authenticated');
+ await assert.rejects(applyDowngrade(downgradeAnchor),/permission denied/);
+ await db.exec('rollback to savepoint downgrade_client');
+ await db.exec('set role service_role');
+ await applyDowngrade(downgradeAnchor);
+ await applyDowngrade(downgradeAnchor);
+ await db.exec('reset role');
+ const downgraded=await currentDowngradeSubscription();
+ assert.equal(downgraded.plan_version,'starter-test-v1');
+ assert.equal(downgraded.amount_paise,99900);
+ assert.equal(downgraded.provider_start_at.getTime(),downgradeAnchor.getTime());
+ assert.equal((await db.query("select billing_channel_allowed('downgrade','instagram') as allowed")).rows[0].allowed,false);
+ assert.deepEqual((await db.query("select included_allowance,included_used from ai_usage_cycles where brand_id='downgrade' order by period_start")).rows,[
+   {included_allowance:6000000,included_used:1234},{included_allowance:1000000,included_used:0}
+ ]);
+ assert.equal((await db.query("select count(*)::int as n from billing_subscription_payments where payment_id='pay_downgrade'")).rows[0].n,1);
+ await db.exec('rollback');
+ console.log('PASS scheduled downgrade consent, predecessor evidence, exact anchor, cancellation, idempotency and allowance');
  const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
  await db.exec("insert into brands values ('linked-one'), ('linked-two'), ('linked-three')");
  await db.query('insert into billing_verified_businesses(id) values($1)',[businessId]);

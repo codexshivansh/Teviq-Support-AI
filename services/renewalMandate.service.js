@@ -3,6 +3,10 @@ const billing=require('./subscriptionBilling.service');
 const {plans}=require('./billingCatalog.service');
 const CONSENT='renewal-autopay-2026-11-21-v1';
 const REACTIVATION_CONSENT='expired-paid-reactivation-autopay-v1';
+const DOWNGRADE_CONSENT='scheduled-downgrade-autopay-v1';
+function downgradeEnabled(){
+ return process.env.NODE_ENV==='staging' && process.env.BILLING_TEST_SCHEDULED_DOWNGRADE_ENABLED==='true';
+}
 function reactivationEnabled(){
  return process.env.NODE_ENV==='staging' && process.env.BILLING_TEST_EXPIRED_REACTIVATION_ENABLED==='true';
 }
@@ -11,10 +15,12 @@ const ID=/^sub_[a-zA-Z0-9]+$/;
 function publicState(intent){
  if(!intent)return null;
  return {id:intent.id,providerSubscriptionId:intent.provider_subscription_id||null,
-  planId:intent.plan_version,amount:intent.reactivation_plan?.amount_paise??null,scheduledStartAt:intent.scheduled_start_at,
+  planId:intent.plan_version,amount:intent.downgrade_plan?.amount_paise??intent.reactivation_plan?.amount_paise??null,scheduledStartAt:intent.scheduled_start_at,
   authorizationDeadlineAt:intent.reactivation_checkout_expires_at||
    new Date(Date.parse(intent.scheduled_start_at)-72*3600000).toISOString(),
   immediateCharge:!!intent.reactivation_checkout_expires_at,
+  scheduledDowngrade:!!intent.downgrade_plan,
+  ...(intent.downgrade_plan?{mandateAuthorized:intent.provider_status==='authenticated'||!!intent.activated_at}:{}),
   status:intent.provider_status,authorized:!!intent.activated_at,closed:!!intent.closed_at,
   cancelRequested:!!intent.cancel_requested_at};
 }
@@ -34,16 +40,21 @@ function sameCancellation(subscription,intent){
 async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
- if(targetPlanId!==undefined&&!reactivation)throw new Error('renewal_plan_change_unavailable');
- if(!reactivation&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
+ const downgrade=consentVersion===DOWNGRADE_CONSENT;
+ if(downgrade&&!downgradeEnabled())throw new Error('downgrade_unavailable');
+ if(targetPlanId!==undefined&&!reactivation&&!downgrade)throw new Error('renewal_plan_change_unavailable');
+ if(!reactivation&&!downgrade&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
  let s=await billing.result(db.from('billing_subscriptions').select('*')
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ const downgradeTarget=downgrade?plans.find(plan=>plan.id===targetPlanId&&plan.amount_paise<s.amount_paise&&plan.currency===s.currency):null;
+ if(downgrade&&!downgradeTarget)throw new Error('invalid_downgrade_plan');
  const existing=await openIntent(db,s.id);
  if(existing){
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
+  if(existing.downgrade_plan&&existing.downgrade_owner_user_id!==userId)throw new Error('renewal_not_ready');
   if(targetPlanId!==undefined&&targetPlanId!==existing.plan_version)throw new Error('reactivation_plan_already_selected');
-  if(reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
+  if(downgrade!==Boolean(existing.downgrade_plan)||reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
   if(Date.now()>=Date.parse(publicState(existing).authorizationDeadlineAt))
    throw new Error('renewal_authorization_expired');
   if(!closedMandateCanRenew(s)||!sameCancellation(s,existing)||s.provider_subscription_id!==existing.old_provider_subscription_id||
@@ -72,7 +83,11 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   p_id:s.id,p_replacement:id,p_consent:consentVersion,p_provider:s.provider_subscription_id,
   p_status:remote.status,p_paid_until:s.paid_until||null,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
  };
- if(reactivation && targetPlanId!==undefined && targetPlanId!==s.plan_version){
+ if(downgrade){
+  await billing.result(db.rpc('create_scheduled_subscription_downgrade',{
+   ...args,p_owner:userId,p_plan:{...downgradeTarget,provider_plan_id:await billing.verifiedProviderPlan(downgradeTarget,gateway)}
+  }));
+ }else if(reactivation && targetPlanId!==undefined && targetPlanId!==s.plan_version){
   const target=plans.find(plan=>plan.id===targetPlanId);
   if(!target)throw new Error('invalid_reactivation_plan');
   await billing.result(db.rpc('create_expired_reactivation_with_plan',{
@@ -88,7 +103,8 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  const created=await (reactivation?gateway.createReactivation(intent):gateway.createRenewal(intent));
  if(!ID.test(created.id||'')||!(reactivation
   ? matchesReactivation(created,intent) && created.status==='created' && created.start_at===null
-  : created.plan_id===intent.provider_plan_id && created.start_at*1000===Date.parse(intent.scheduled_start_at)))
+  : downgrade ? matchesScheduledDowngrade(created,intent) && created.status==='created'
+ : created.plan_id===intent.provider_plan_id && created.start_at*1000===Date.parse(intent.scheduled_start_at)))
   throw new Error('renewal_creation_requires_review');
  intent=await billing.result(db.from('billing_mandate_replacements')
   .update({provider_subscription_id:created.id,provider_status:created.status})
@@ -155,6 +171,58 @@ async function refreshReactivation(s,intent,{db,gateway}){
  }
  return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
+function matchesScheduledDowngrade(remote,intent){
+ const anchor=Date.parse(intent.scheduled_start_at);
+ return remote.plan_id===intent.provider_plan_id && remote.quantity===1 &&
+  remote.start_at*1000===anchor && remote.expire_by*1000===anchor-72*3600000 &&
+  remote.notes?.teviq_replacement_id===intent.id &&
+  remote.notes?.teviq_subscription_id===intent.subscription_id;
+}
+async function refreshScheduledDowngrade(subscription,intent,remote,{db,gateway}){
+ const mandate=intent.provider_subscription_id;
+ const save=patch=>billing.result(db.from('billing_mandate_replacements').update(patch)
+  .eq('id',intent.id).is('activated_at',null).is('closed_at',null).select().maybeSingle());
+ const terminal=['cancelled','expired','completed'];
+ if(intent.cancel_requested_at&&!terminal.includes(remote.status)){
+  await gateway.cancel(mandate);
+  remote=await gateway.get(mandate);
+  if(remote.id!==mandate||!matchesScheduledDowngrade(remote,intent)||!terminal.includes(remote.status))
+   throw new Error('renewal_cancellation_pending');
+ }
+ if(['created','authenticated'].includes(remote.status))return save({provider_status:remote.status});
+ const history=await gateway.invoices(mandate);
+ if(!Array.isArray(history.items)||history.complete!==true)throw new Error('invoice_list_requires_review');
+
+ const paymentTerms={...subscription,provider_subscription_id:mandate,
+  amount_paise:intent.downgrade_plan.amount_paise,currency:intent.downgrade_plan.currency};
+ const paidInvoices=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,paymentTerms.amount_paise));
+ if(paidInvoices.length===0&&['pending','halted'].includes(remote.status))return save({provider_status:remote.status});
+ if(paidInvoices.length===0&&['cancelled','expired'].includes(remote.status)&&
+    !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,paymentTerms.amount_paise)))
+  return save({provider_status:remote.status,closed_at:new Date().toISOString()});
+
+ const invoice=paidInvoices.length===1?paidInvoices[0]:null;
+ const payment=invoice?.payment_id?await gateway.payment(invoice.payment_id):null;
+ try{
+  if(!invoice||intent.cancel_requested_at||remote.status!=='active'||
+     !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0||
+     payment?.invoice_id!==invoice.id||invoice.amount_paid!==paymentTerms.amount_paise)
+   throw new Error('scheduled_downgrade_payment_requires_review');
+  const {p_id,...verified}=billing.verifyInvoice(paymentTerms,invoice,payment);
+  await billing.result(db.rpc('apply_scheduled_subscription_downgrade',{
+   ...verified,p_replacement:intent.id,p_provider:mandate,
+   p_provider_paid_at:new Date(invoice.paid_at*1000).toISOString(),
+   p_record_usage:process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
+  }));
+ }catch(error){
+  if(error.code==='P0001'||['invoice_requires_review','scheduled_downgrade_payment_requires_review'].includes(error.message)){
+   await billing.result(db.from('billing_subscriptions').update({renewal_charge_review_required:true})
+    .eq('id',subscription.id).eq('provider_subscription_id',intent.old_provider_subscription_id));
+  }
+  throw error;
+ }
+ return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
+}
 async function refresh({brandId,userId},deps=billing.dependencies()){
  const {db,gateway}=deps;
  const s=await billing.result(db.from('billing_subscriptions').select('*')
@@ -171,6 +239,7 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
   if(!recovered)throw new Error('renewal_creation_requires_review');
   if(!ID.test(recovered.id||'')||!(intent.reactivation_checkout_expires_at
    ? matchesReactivation(recovered,intent)
+   : intent.downgrade_plan ? matchesScheduledDowngrade(recovered,intent)
    : recovered.plan_id===intent.provider_plan_id && recovered.start_at*1000===Date.parse(intent.scheduled_start_at)))
    throw new Error('renewal_mismatch');
   intent=await billing.result(db.from('billing_mandate_replacements')
@@ -179,6 +248,10 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  if(intent.reactivation_checkout_expires_at)return refreshReactivation(s,intent,deps);
  let remote=await gateway.get(intent.provider_subscription_id);
+ if(intent.downgrade_plan){
+  if(remote.id!==intent.provider_subscription_id||!matchesScheduledDowngrade(remote,intent))throw new Error('renewal_mismatch');
+  return refreshScheduledDowngrade(s,intent,remote,deps);
+ }
  if(remote.id!==intent.provider_subscription_id||remote.plan_id!==intent.provider_plan_id||
   remote.quantity!==1||remote.start_at*1000!==Date.parse(intent.scheduled_start_at))
   throw new Error('renewal_mismatch');
@@ -215,4 +288,4 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  return intent;
 }
-module.exports={CONSENT,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,publicState,openIntent,start,refresh};
+module.exports={CONSENT,DOWNGRADE_CONSENT,downgradeEnabled,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,matchesScheduledDowngrade,publicState,openIntent,start,refresh};

@@ -36,7 +36,7 @@ router.post('/', async (req, res) => {
           const archived = historical ? null : await service.result(deps.db.from('billing_subscription_attempt_archive')
             .select('subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('provider_subscription_id',id).maybeSingle());
           const closed = historical || archived ? null : await service.result(deps.db.from('billing_mandate_replacements')
-            .select('id,subscription_id,plan_version,provider_plan_id,scheduled_start_at,reactivation_checkout_expires_at,reactivation_plan')
+            .select('id,subscription_id,plan_version,provider_plan_id,scheduled_start_at,reactivation_checkout_expires_at,reactivation_plan,downgrade_plan')
             .eq('provider_subscription_id',id).is('activated_at',null).not('closed_at','is',null).maybeSingle());
           const owner = historical || archived || closed;
           if (!owner) return res.sendStatus(503);
@@ -62,14 +62,15 @@ router.post('/', async (req, res) => {
             if (!renewal.matchesReactivation(old,closed) ||
                 (closed.scheduled_start_at === null ? old.start_at !== null : old.start_at * 1000 !== Date.parse(start)))
               return res.sendStatus(503);
-          } else if (old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
+          } else if (closed?.downgrade_plan ? !renewal.matchesScheduledDowngrade(old,closed) :
+            old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
           const ledger = await service.result(deps.db.from('billing_subscription_payments')
             .select('invoice_id,payment_id,provider_subscription_id,amount_paise,period_start,period_end')
             .eq('subscription_id',owner.subscription_id).eq('provider_subscription_id',id).limit(101));
           const financial = await inspectCurrentMandate({
             subscription: {...current,provider_subscription_id:id,
               amount_paise:historical?.previous_amount_paise ?? archived?.amount_paise ??
-               closed?.reactivation_plan?.amount_paise ??
+               closed?.downgrade_plan?.amount_paise ?? closed?.reactivation_plan?.amount_paise ??
                plans.find(plan=>plan.id===owner.plan_version)?.amount_paise ?? current.amount_paise},
             gateway:deps.gateway,ledger
           });
