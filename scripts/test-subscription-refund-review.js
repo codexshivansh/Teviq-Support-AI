@@ -51,12 +51,12 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   for (const patch of [{ invoice_id: 'inv_wrong' }, { amount_refunded: 0 }, { amount_refunded: 100000 },
     { currency: 'USD' }, { status: 'authorized' }]) {
     payment = { ...expectedPayment, ...patch };
-    await assert.rejects(recordProcessedRefund(event, db, gateway), /subscription_refund_evidence_mismatch/);
+    await assert.rejects(recordProcessedRefund(event, db, gateway), /refund_.*evidence_mismatch/);
   }
   payment = expectedPayment;
   for (const patch of [{ payment_id: 'pay_wrong' }, { amount: 1 }, { status: 'pending' }]) {
     refund = { ...claimed, ...patch };
-    await assert.rejects(recordProcessedRefund(event, db, gateway), /subscription_refund_evidence_mismatch/);
+    await assert.rejects(recordProcessedRefund(event, db, gateway), /refund_evidence_mismatch/);
   }
   row = null;
   assert.equal(await recordProcessedRefund(event, db, gateway), false);

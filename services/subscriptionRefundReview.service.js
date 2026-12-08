@@ -1,15 +1,14 @@
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
 const { result } = require('./subscriptionBilling.service');
+const { processedRefund, verifyRefundPayment, verifyProcessedRefund } = require('./razorpayRefundEvidence.service');
 
 async function recordProcessedRefund(event, db, gateway) {
-  const claimed = event?.payload?.refund?.entity;
-  if (event?.event !== 'refund.processed' || claimed?.status !== 'processed') return false;
-  if (!/^pay_[A-Za-z0-9]+$/.test(claimed.payment_id || '')) throw new Error('invalid_refund_payment');
+  const claimed = processedRefund(event);
+  if (!claimed) return false;
 
   const ledgerPayment = await result(db.from('billing_subscription_payments')
     .select('invoice_id,amount_paise').eq('payment_id', claimed.payment_id).maybeSingle());
   if (!ledgerPayment) return false;
-  if (!/^rfnd_[A-Za-z0-9]+$/.test(claimed.id || '')) throw new Error('invalid_refund_identity');
 
   const provider = gateway || createSubscriptionGateway({
     keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET
@@ -18,15 +17,9 @@ async function recordProcessedRefund(event, db, gateway) {
     provider.refund(claimed.payment_id, claimed.id),
     provider.payment(claimed.payment_id)
   ]);
-  if (refund?.id !== claimed.id || refund.payment_id !== claimed.payment_id ||
-      refund.status !== 'processed' || !Number.isSafeInteger(refund.amount) ||
-      refund.amount <= 0 || refund.amount !== claimed.amount ||
-      refund.currency !== claimed.currency ||
-      payment?.id !== claimed.payment_id || payment.invoice_id !== ledgerPayment.invoice_id ||
-      payment.amount !== ledgerPayment.amount_paise || payment.currency !== refund.currency ||
-      !['captured', 'refunded'].includes(payment.status) ||
-      !Number.isSafeInteger(payment.amount_refunded) ||
-      payment.amount_refunded < refund.amount || payment.amount_refunded > payment.amount) {
+  verifyRefundPayment(claimed, payment);
+  verifyProcessedRefund(claimed, refund);
+  if (payment.invoice_id !== ledgerPayment.invoice_id || payment.amount !== ledgerPayment.amount_paise) {
     throw new Error('subscription_refund_evidence_mismatch');
   }
   await result(db.rpc('record_verified_subscription_refund', {
