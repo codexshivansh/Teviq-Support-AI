@@ -7,6 +7,27 @@ const { isRecurringPaidInvoice, isPartialSubscriptionRefund } = require('./subsc
 function evidenceError(message) {
  const error=new Error(message);error.statusCode=409;return error;
 }
+async function readRecordedRefunds({db,result,ledger}) {
+ const payments=new Map(ledger.map(row=>[row.payment_id,row.amount_paise]));
+ const byPayment=new Map();
+ if (payments.size===0) return byPayment;
+ const rows=await result(db.from('billing_subscription_refund_events')
+  .select('provider_refund_id,payment_id,amount_paise,currency,recorded_at')
+  .in('payment_id',[...payments.keys()]).order('recorded_at').order('provider_refund_id').limit(201));
+ if (!Array.isArray(rows)||rows.length>=201) throw evidenceError('Recorded refunds exceed the review limit.');
+ for (const row of rows) {
+  const amount=payments.get(row.payment_id);
+  if (!Number.isSafeInteger(amount)||!Number.isSafeInteger(row.amount_paise)||row.amount_paise<=0||row.currency!=='INR') {
+   throw evidenceError('Refund ledger contains invalid payment evidence.');
+  }
+  const recorded=byPayment.get(row.payment_id)||{amountPaise:0,events:[]};
+  recorded.amountPaise+=row.amount_paise;
+  if (recorded.amountPaise>amount) throw evidenceError('Recorded refunds exceed the captured payment.');
+  recorded.events.push({refundId:row.provider_refund_id,amountPaise:row.amount_paise,recordedAt:row.recorded_at});
+  byPayment.set(row.payment_id,recorded);
+ }
+ return byPayment;
+}
 async function inspectCurrentMandate({subscription,gateway,ledger,budget={remaining:100}}) {
  const history=await gateway.invoices(subscription.provider_subscription_id);
  if(!Array.isArray(history?.items)||history.complete!==true||history.items.length>100)
@@ -93,6 +114,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
  }
  if(mandates.size>20||ledger.some(row=>!mandates.has(row.provider_subscription_id)))
   throw evidenceError('Local payments refer to an unverified or oversized mandate history.');
+ const refunds=await readRecordedRefunds({db,result,ledger});
  const budget={remaining:100},snapshots=[],paymentIds=new Set(),invoiceIds=new Set();
  for(const mandate of mandates.values()){
   const remote=await gateway.get(mandate.id);
@@ -111,6 +133,12 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
   for(const invoice of financial.paidInvoices){
    if(paymentIds.has(invoice.paymentId)||invoiceIds.has(invoice.invoiceId))throw evidenceError('Payment evidence was reused across mandates.');
    paymentIds.add(invoice.paymentId);invoiceIds.add(invoice.invoiceId);
+   const audit=refunds.get(invoice.paymentId);
+   if(invoice.ledgerStatus==='matches' && (audit||invoice.refundedPaise>0)){
+    const recordedPaise=audit?.amountPaise??0;
+    invoice.refundAudit={recordedPaise,events:audit?.events??[],status:
+     recordedPaise===invoice.refundedPaise?'matches':recordedPaise<invoice.refundedPaise?'provider_ahead':'ledger_ahead'};
+   }
   }
   snapshots.push({subscriptionId:mandate.id,status:remote.status,kind:mandate.kind,...financial});
  }

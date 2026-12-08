@@ -5,8 +5,10 @@ const {inspectSubscriptionMandates}=require('../services/billingFinancialEvidenc
  const subscription={id:'local',provider_subscription_id:'sub_current',provider_plan_id:'plan_one',trial_ends_at:start,provider_start_at:next,currency:'INR'};
  const tables={billing_subscription_attempt_archive:[{provider_subscription_id:'sub_attempt',trial_ends_at:'2026-10-01T00:00:00Z'}],
   billing_mandate_replacements:[{old_provider_subscription_id:'sub_old',provider_subscription_id:'sub_current',provider_plan_id:'plan_one',scheduled_start_at:next,activated_at:next}],
-  billing_subscription_payments:[]};
- const db={from(table){return {select(){return this;},eq(key,value){assert.equal(key,'subscription_id');assert.equal(value,'local');return this;},limit(){return Promise.resolve({data:tables[table],error:null});}};}};
+  billing_subscription_payments:[],billing_subscription_refund_events:[]};
+ const db={from(table){return {select(){return this;},eq(key,value){assert.equal(key,'subscription_id');assert.equal(value,'local');return this;},
+  in(key,values){assert.equal(table,'billing_subscription_refund_events');assert.equal(key,'payment_id');assert.deepEqual(values,['pay_old']);return this;},
+  order(){return this;},limit(){return Promise.resolve({data:tables[table],error:null});}};}};
  const result=async query=>{const response=await query;if(response.error)throw response.error;return response.data;};
  const dates={sub_current:next,sub_old:start,sub_attempt:'2026-10-01T00:00:00Z'};
  const inspected=[];
@@ -34,6 +36,22 @@ const {inspectSubscriptionMandates}=require('../services/billingFinancialEvidenc
  gateway.invoices=async id=>({items:Array.from({length:id==='sub_current'?100:1},(_,n)=>({id:`inv_${n}`,subscription_id:id,status:'draft'})),complete:true});
  await assert.rejects(inspect(),/Combined invoice history/);
  gateway.invoices=invoices;
+ tables.billing_subscription_payments=[{invoice_id:'inv_old',payment_id:'pay_old',amount_paise:99900,
+  provider_subscription_id:'sub_old',period_start:start,period_end:next}];
+ gateway.invoices=async id=>{const page=await invoices(id);return {...page,items:page.items.map(invoice=>({...invoice,
+  billing_start:Date.parse(start)/1000,billing_end:Date.parse(next)/1000}))};};
+ const readRefundAudit=async()=> (await inspect()).mandates.find(item=>item.subscriptionId==='sub_old').paidInvoices[0].refundAudit;
+ assert.deepEqual(await readRefundAudit(),{recordedPaise:0,events:[],status:'provider_ahead'});
+ const firstRefund={provider_refund_id:'rfnd_first',payment_id:'pay_old',amount_paise:100,currency:'INR',recorded_at:next};
+ tables.billing_subscription_refund_events=[firstRefund,{...firstRefund,provider_refund_id:'rfnd_rest',amount_paise:99800}];
+ assert.deepEqual(await readRefundAudit(),{recordedPaise:99900,events:[
+  {refundId:'rfnd_first',amountPaise:100,recordedAt:next},{refundId:'rfnd_rest',amountPaise:99800,recordedAt:next}],status:'matches'});
+ gateway.payment=async()=>({id:'pay_old',order_id:'order_old',invoice_id:'inv_old',amount:99900,currency:'INR',status:'captured',amount_refunded:0});
+ assert.equal((await readRefundAudit()).status,'ledger_ahead');
+ tables.billing_subscription_refund_events=[{...firstRefund,payment_id:'pay_other_workspace'}];
+ await assert.rejects(inspect(),/invalid payment evidence/);
+ tables.billing_subscription_refund_events=Array(201).fill(firstRefund);
+ await assert.rejects(inspect(),/Recorded refunds exceed the review limit/);
  tables.billing_subscription_attempt_archive=Array(21).fill({});await assert.rejects(inspect(),/review limit/);
  console.log('PASS whole recorded mandate inspection, historical refund, unresolved identity, foreign ledger and incomplete history');
 })().catch(error=>{console.error(error);process.exitCode=1});
