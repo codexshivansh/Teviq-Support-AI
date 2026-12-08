@@ -42,7 +42,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal((await db.query("select billing_channel_allowed('downgrade','instagram') as allowed")).rows[0].allowed,true);
  const applyDowngrade=(anchor,amount=99900,provider='sub_downgrade')=>db.query(
    'select apply_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
-   [downgradeIntent,provider,'pay_downgrade','inv_downgrade',amount,'INR',anchor,
+   [downgradeIntent,provider,'pay_Test124','inv_Test124',amount,'INR',anchor,
     new Date(anchor.getTime()+30*86400000),anchor,true]);
  await expectDowngradeRejection(()=>applyDowngrade(oldPeriod),/requires_review/);
 
@@ -59,6 +59,13 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("select request_subscription_cancellation('downgrade','downgrade-owner')");
  await assert.rejects(applyDowngrade(downgradeAnchor),/requires_review/);
  await db.exec('rollback to savepoint downgrade_cancel');
+ await db.exec('savepoint downgrade_refund; set local role service_role');
+ const recordDowngradeRefund=()=>db.query(`select record_unposted_subscription_refund(
+   $1,'sub_downgrade','pay_Test124','inv_Test124','rfnd_Test124',99900,10,'INR',10) as state`,[downgradeSubscription]);
+ assert.equal((await recordDowngradeRefund()).rows[0].state,'recorded');
+ assert.equal((await recordDowngradeRefund()).rows[0].state,'already_recorded');
+ await assert.rejects(applyDowngrade(downgradeAnchor),/requires_review/);
+ await db.exec('rollback to savepoint downgrade_refund');
  await db.exec('savepoint downgrade_client');
  await db.exec('set role authenticated');
  await assert.rejects(applyDowngrade(downgradeAnchor),/permission denied/);
@@ -75,7 +82,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.deepEqual((await db.query("select included_allowance,included_used from ai_usage_cycles where brand_id='downgrade' order by period_start")).rows,[
    {included_allowance:6000000,included_used:1234},{included_allowance:1000000,included_used:0}
  ]);
- assert.equal((await db.query("select count(*)::int as n from billing_subscription_payments where payment_id='pay_downgrade'")).rows[0].n,1);
+ assert.equal((await db.query("select count(*)::int as n from billing_subscription_payments where payment_id='pay_Test124'")).rows[0].n,1);
  await db.exec('rollback');
  console.log('PASS scheduled downgrade consent, predecessor evidence, exact anchor, cancellation, idempotency and allowance');
  const businessId=randomUUID(),firstTrial=randomUUID(),secondTrial=randomUUID();
