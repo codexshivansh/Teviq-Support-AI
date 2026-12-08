@@ -88,6 +88,8 @@ async function refresh({brandId,userId,rechargeId},deps=dependencies()){
     !['created','attempted','paid'].includes(remote.status))
   await requireReview(db,row,'provider_order_mismatch');
  const captured=payments.filter(payment=>payment.status==='captured');
+ if(payments.some(payment=>payment.status==='refunded'))
+  await requireReview(db,row,'captured_payment_mismatch_or_refund');
  if(captured.length>1)await requireReview(db,row,'duplicate_captured_payments');
  if(captured.length===0){
   if(row.status==='paid')await requireReview(db,row,'captured_payment_missing');

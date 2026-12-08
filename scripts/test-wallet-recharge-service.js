@@ -20,7 +20,7 @@ assert.equal(wallet.quote(10000).totalPaise,10000);
 assert.throws(()=>wallet.quote(922337203685478),/invalid_recharge_amount/);
 process.env.WALLET_RECHARGE_TAX_BPS='1800';
 
-let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;
+let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;let fullyRefunded=false;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -58,7 +58,8 @@ const gateway={
  order:async()=>({id:'order_fixture',receipt:recharge.id,amount:11800,
   amount_paid:11800,amount_due:0,currency:'INR',status:'paid'}),
  paymentsForOrder:async()=>[
-  {id:'pay_fixture',order_id:'order_fixture',amount:11800,currency:'INR',status:'captured',amount_refunded:0},
+  {id:'pay_fixture',order_id:'order_fixture',amount:11800,currency:'INR',
+   status:fullyRefunded?'refunded':'captured',amount_refunded:fullyRefunded?11800:0},
   ...(duplicateCapture?[{id:'pay_second',order_id:'order_fixture',amount:11800,
    currency:'INR',status:'captured',amount_refunded:0}]:[])]
 };
@@ -91,6 +92,12 @@ const gateway={
  assert.equal(recharge.review_required,true);
  assert.equal(recharge.review_reason,'duplicate_captured_payments');
  assert.equal(posted,1);
+ duplicateCapture=false;
+ fullyRefunded=true;
+ recharge={...recharge,status:'order_created',provider_payment_id:null,review_required:false};
+ await assert.rejects(wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps),/recharge_requires_review/);
+ assert.equal(recharge.review_reason,'captured_payment_mismatch_or_refund');
+ assert.equal(posted,1,'a fully refunded unposted order cannot add credit');
  recharge=null;
  subscription.paid_until=null;
  await assert.rejects(createWithQuote(),/paid_subscription_required/);

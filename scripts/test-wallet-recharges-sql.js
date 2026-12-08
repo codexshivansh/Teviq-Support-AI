@@ -9,7 +9,8 @@ const {PGlite}=require('@electric-sql/pglite');
    create table brands(id text primary key); insert into brands values('a'),('b');
    create table billing_subscriptions(id uuid primary key);
    create function billing_channel_allowed(text,text) returns boolean language sql as $$select true$$;`);
-  for(const name of ['0064_wallet_usage_foundation.sql','0076_verified_wallet_recharges.sql'])
+  for(const name of ['0064_wallet_usage_foundation.sql','0076_verified_wallet_recharges.sql',
+   '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -18,7 +19,13 @@ const {PGlite}=require('@electric-sql/pglite');
    'pay_one',11800,'INR')`,[id]),/Recharge not found/);
   await assert.rejects(db.query(`select post_verified_wallet_recharge($1,'a','order_one',
    'pay_one',10000,'INR')`,[id]),/Payment evidence mismatch/);
+  await assert.rejects(db.query(`select post_verified_wallet_recharge($1,'a','order_one',
+   'pay_one',null,null)`,[id]),/Payment evidence mismatch/);
+  await db.query('update ai_wallet_recharges set review_required=true where id=$1',[id]);
+  await assert.rejects(db.query(`select post_verified_wallet_recharge($1,'a','order_one',
+   'pay_one',11800,'INR')`,[id]),/Recharge requires review/);
   assert.equal((await db.query('select count(*)::integer as n from ai_credit_ledger')).rows[0].n,0);
+  await db.query('update ai_wallet_recharges set review_required=false where id=$1',[id]);
   assert.equal((await db.query(`select post_verified_wallet_recharge($1,'a','order_one',
    'pay_one',11800,'INR') as state`,[id])).rows[0].state,'posted');
   assert.equal((await db.query(`select post_verified_wallet_recharge($1,'a','order_one',

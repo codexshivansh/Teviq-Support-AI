@@ -100,6 +100,8 @@ When funded usage is enabled outside production, reservations still in `reserved
 
 - Operator refund evidence: a provider check reads refund events scoped to the subscription's verified payment IDs and records refunded amount, event IDs and recording time alongside the Razorpay cumulative refund amount. The admin UI shows matching totals or a difference in either direction. Tests cover splits, missing evidence, another workspace's payment and truncated history. Evidence collection leaves the review open. Billing tests, dashboard tests and the isolated build passed. Render served `7760c6a` and denied unauthenticated access with HTTP 401. Dashboard `dc96251` reached READY on both staging previews, including `dpl_4fdcvGrdR9QeLMPxuuzZH6EuFxix`. Signed-in admin review and provider-originated delivery to the customer checkout remain open.
 
+- Wallet recharge race: migration `20261208013011_guard_wallet_posting_during_review.sql` checks the review flag under the same row lock used to post prepaid credit. A capture fetched before the hold cannot bypass it, and missing amount or currency is rejected. A fully refunded provider payment enters review even if it was never credited. Wallet SQL, wallet service and billing regressions passed. An isolated staging transaction confirmed a held recharge could not post credit under the service role, rolled back the fixture and verified client roles cannot execute the RPC. Read-only staging inspection still found no provider subscription webhook receipts or verified recurring payments. The linked authorized test subscription matched provider state and had zero payments.
+
 ## Open external dependencies
 
 - Razorpay payment-method support for plan changes and separate auto top-up mandate.
