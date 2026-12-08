@@ -5,6 +5,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql','20261207195932_reactivation_plan_snapshot.sql','20261207200428_used_trial_paid_checkout.sql','20261208011317_audit_processed_subscription_refunds.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208014222_guard_unposted_subscription_refunds.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208064146_stage_verified_scheduled_downgrades.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261208065509_fence_active_downgrade_handoff.sql','utf8'));
  await db.exec("begin; insert into brands values('downgrade');");
  const downgradeSubscription=randomUUID(),downgradeIntent=randomUUID();
  const oldPeriod=(await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
@@ -30,6 +31,36 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   await db.exec('rollback to savepoint rejected_downgrade');
   await db.exec('release savepoint rejected_downgrade');
  };
+ await db.exec('savepoint active_downgrade_fixture');
+ await db.query("update billing_subscriptions set provider_status='active' where id=$1",[downgradeSubscription]);
+ const startActive=()=>db.query('select create_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+  [downgradeSubscription,downgradeIntent,'downgrade-owner','active-downgrade-replace-autopay-v1','sub_growth','active',oldPeriod,null,null,target]);
+ await startActive();
+ const handoff=(await db.query('select cancel_requested_at,paid_until,plan_version from billing_subscriptions where id=$1',
+  [downgradeSubscription])).rows[0];
+ assert.ok(handoff.cancel_requested_at);
+ assert.equal(handoff.paid_until.getTime(),oldPeriod.getTime());
+ assert.equal(handoff.plan_version,'growth-test-v1');
+ assert.equal((await db.query("select billing_channel_allowed('downgrade','instagram') as allowed")).rows[0].allowed,true);
+ const claim=async (snapshot,owner='downgrade-owner')=>(await db.query('select claim_active_downgrade_creation($1,$2,$3) as status',
+  [downgradeIntent,owner,snapshot])).rows[0].status;
+ await expectDowngradeRejection(()=>claim(null,'wrong-owner'),/active_downgrade_not_ready/);
+ assert.equal(await claim(null),'waiting_for_closure');
+ const checked=(await db.query(`update billing_subscriptions set provider_status='cancelled',cancelled_at=clock_timestamp(),
+  last_checked_at=clock_timestamp() where id=$1 returning last_checked_at::text`,[downgradeSubscription])).rows[0].last_checked_at;
+ assert.equal(await claim(null),'waiting_for_closure');
+ await db.exec('savepoint cancel_handoff');
+ await db.query("select request_subscription_cancellation('downgrade','downgrade-owner')");
+ assert.equal(await claim(checked),'closed');
+ await db.exec('rollback to savepoint cancel_handoff');
+ assert.equal(await claim(checked),'claimed');
+ assert.equal(await claim(checked),'already_claimed');
+ assert.equal((await db.query("select billing_channel_allowed('downgrade','instagram') as allowed")).rows[0].allowed,true);
+ const handoffSnapshot=(await db.query('select * from billing_mandate_replacements where id=$1',[downgradeIntent])).rows[0];
+ assert.ok(handoffSnapshot.previous_cancelled_at);
+ assert.ok(handoffSnapshot.downgrade_create_claimed_at);
+ await db.exec('rollback to savepoint active_downgrade_fixture');
+ await db.exec('release savepoint active_downgrade_fixture');
  await expectDowngradeRejection(()=>createDowngrade('wrong-owner'),/not_ready/);
  await expectDowngradeRejection(()=>createDowngrade('downgrade-owner','active'),/renewal_not_ready/);
  await expectDowngradeRejection(()=>createDowngrade('downgrade-owner','completed',{...target,amount_paise:319900}),/invalid_downgrade_plan/);

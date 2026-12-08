@@ -9,7 +9,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
-let downgradeAmountPaid=99900;
+let downgradeAmountPaid=99900,closeActiveHandoff=false;
 const db={
  from(table){const filters=[];let patch;
   const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},
@@ -40,6 +40,21 @@ const db={
     downgrade_plan:args.p_plan,downgrade_owner_user_id:args.p_owner,scheduled_start_at:s.paid_until,
     previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,
     provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
+   if(args.p_consent===renewal.ACTIVE_DOWNGRADE_CONSENT){
+    intent.downgrade_handoff_started_at=new Date().toISOString();
+    intent.previous_cancel_requested_at=intent.downgrade_handoff_started_at;
+    s.cancel_requested_at=intent.downgrade_handoff_started_at;
+   }
+  }
+  if(name==='claim_active_downgrade_creation'){
+   assert.equal(args.p_owner,s.owner_user_id);
+   assert.equal(args.p_checked_at,s.last_checked_at);
+   assert.equal(s.provider_status,'cancelled');
+   assert.ok(s.cancelled_at);
+   if(intent.downgrade_create_claimed_at)return {data:'already_claimed',error:null};
+   intent.downgrade_create_claimed_at=new Date().toISOString();
+   intent.previous_cancelled_at=s.cancelled_at;
+   return {data:'claimed',error:null};
   }
   if(name==='apply_scheduled_subscription_downgrade'){
    assert.equal(args.p_provider,'sub_downgrade');
@@ -100,6 +115,13 @@ const gateway={
 const originalReconcile=billing.reconcile;
 billing.reconcile=async (row,_deps,options)=>{
  assert.deepEqual(options,{requireSettledMandate:true});
+ if(intent?.downgrade_handoff_started_at&&!intent.downgrade_create_claimed_at){
+  if(!closeActiveHandoff)throw new Error('predecessor_cancel_timeout');
+  s.provider_status='cancelled';
+  s.cancelled_at=new Date().toISOString();
+  s.last_checked_at=s.cancelled_at;
+  return {...s};
+ }
  return row;
 };
 (async()=>{
@@ -238,5 +260,24 @@ billing.reconcile=async (row,_deps,options)=>{
  s.renewal_charge_review_required=false;downgradeAmountPaid=99900;
  assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
  assert.equal(s.plan_version,'starter-test-v1');
+
+ intent=null;remoteStatus='created';reactivationInvoices=[];
+ Object.assign(s,{provider_subscription_id:'sub_old',provider_status:'active',cancel_requested_at:null,cancelled_at:null,
+  paid_until:new Date(scheduled*1000).toISOString(),provider_plan_id:'plan_standard',
+  provider_start_at:s.trial_ends_at,plan_version:'standard-test-v1',amount_paise:249900});
+ const activeRequest={...downgrade,consentVersion:renewal.ACTIVE_DOWNGRADE_CONSENT};
+ await assert.rejects(renewal.start(activeRequest,deps),/active_downgrade_unavailable/);
+ process.env.BILLING_TEST_ACTIVE_DOWNGRADE_ENABLED='true';
+ const priorCreates=createCount;
+ await assert.rejects(renewal.start(activeRequest,deps),/predecessor_cancel_timeout/);
+ assert.ok(intent.downgrade_handoff_started_at);
+ assert.equal(createCount,priorCreates,'no create before provider closure');
+ assert.equal(s.plan_version,'standard-test-v1');
+ closeActiveHandoff=true;
+ assert.ok((await renewal.start(activeRequest,deps)).provider_subscription_id);
+ assert.equal(createCount,priorCreates+1);
+ assert.equal(renewal.publicState(await renewal.start(activeRequest,deps)).predecessorClosed,true);
+ assert.equal(createCount,priorCreates+1,'retry after claim never sends another create');
+ assert.equal(s.plan_version,'standard-test-v1');
  console.log('PASS renewal timeout recovery, single mandate create and verified switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});

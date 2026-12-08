@@ -4,6 +4,10 @@ const {plans}=require('./billingCatalog.service');
 const CONSENT='renewal-autopay-2026-11-21-v1';
 const REACTIVATION_CONSENT='expired-paid-reactivation-autopay-v1';
 const DOWNGRADE_CONSENT='scheduled-downgrade-autopay-v1';
+const ACTIVE_DOWNGRADE_CONSENT='active-downgrade-replace-autopay-v1';
+function activeDowngradeEnabled(){
+ return downgradeEnabled() && process.env.BILLING_TEST_ACTIVE_DOWNGRADE_ENABLED==='true';
+}
 function downgradeEnabled(){
  return process.env.NODE_ENV==='staging' && process.env.BILLING_TEST_SCHEDULED_DOWNGRADE_ENABLED==='true';
 }
@@ -20,6 +24,7 @@ function publicState(intent){
    new Date(Date.parse(intent.scheduled_start_at)-72*3600000).toISOString(),
   immediateCharge:!!intent.reactivation_checkout_expires_at,
   scheduledDowngrade:!!intent.downgrade_plan,
+  ...(intent.downgrade_handoff_started_at?{activeDowngrade:true,predecessorClosed:Boolean(intent.previous_cancelled_at)}:{}),
   ...(intent.downgrade_plan?{mandateAuthorized:intent.provider_status==='authenticated'||!!intent.activated_at}:{}),
   status:intent.provider_status,authorized:!!intent.activated_at,closed:!!intent.closed_at,
   cancelRequested:!!intent.cancel_requested_at};
@@ -40,7 +45,9 @@ function sameCancellation(subscription,intent){
 async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
- const downgrade=consentVersion===DOWNGRADE_CONSENT;
+ const activeHandoff=consentVersion===ACTIVE_DOWNGRADE_CONSENT;
+ const downgrade=consentVersion===DOWNGRADE_CONSENT||activeHandoff;
+ if(activeHandoff&&!activeDowngradeEnabled())throw new Error('active_downgrade_unavailable');
  if(downgrade&&!downgradeEnabled())throw new Error('downgrade_unavailable');
  if(targetPlanId!==undefined&&!reactivation&&!downgrade)throw new Error('renewal_plan_change_unavailable');
  if(!reactivation&&!downgrade&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
@@ -54,9 +61,12 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
   if(existing.downgrade_plan&&existing.downgrade_owner_user_id!==userId)throw new Error('renewal_not_ready');
   if(targetPlanId!==undefined&&targetPlanId!==existing.plan_version)throw new Error('reactivation_plan_already_selected');
-  if(downgrade!==Boolean(existing.downgrade_plan)||reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
+  if(activeHandoff!==Boolean(existing.downgrade_handoff_started_at)||downgrade!==Boolean(existing.downgrade_plan)||reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
   if(Date.now()>=Date.parse(publicState(existing).authorizationDeadlineAt))
    throw new Error('renewal_authorization_expired');
+  if(activeHandoff&&!existing.downgrade_create_claimed_at){
+   return advanceActiveDowngrade(s,existing,deps);
+  }
   if(!closedMandateCanRenew(s)||!sameCancellation(s,existing)||s.provider_subscription_id!==existing.old_provider_subscription_id||
    s.paid_until!==(reactivation?existing.previous_paid_until:existing.scheduled_start_at))
    throw new Error('renewal_not_ready');
@@ -68,11 +78,16 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  const eligiblePeriod=reactivation
   ? eligibleTrialConversion || (Number.isFinite(paidUntil)&&paidUntil<=Date.now())
   : Number.isFinite(paidUntil)&&paidUntil>Date.now()+72*3600000;
- if(!closedMandateCanRenew(s)||!s.access_started_at||!eligiblePeriod)throw new Error('renewal_not_ready');
+ const predecessorEligible=subscription=>activeHandoff
+  ? subscription.provider_status==='active'&&!subscription.cancel_requested_at&&!subscription.cancelled_at&&
+    !subscription.review_required&&!subscription.renewal_charge_review_required&&!subscription.subscription_refund_review_required
+  : closedMandateCanRenew(subscription);
+ if(!predecessorEligible(s)||!s.access_started_at||!eligiblePeriod)throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
- const oldStatus=s.provider_status;
+ const oldStatus=s.provider_status,consentedAnchor=s.paid_until;
  s=await billing.reconcile(s,deps,{requireSettledMandate:true});
- if(!closedMandateCanRenew(s)||s.provider_status!==oldStatus)throw new Error('renewal_not_ready');
+ if(!predecessorEligible(s)||s.provider_status!==oldStatus||(activeHandoff&&s.paid_until!==consentedAnchor))
+  throw new Error('renewal_not_ready');
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id||remote.plan_id!==s.provider_plan_id||
   remote.quantity!==1||remote.status!==oldStatus||
@@ -97,7 +112,12 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   const createIntent=reactivation?'create_expired_subscription_reactivation':'create_verified_renewal_mandate_intent';
   await billing.result(db.rpc(createIntent,args));
  }
- let intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',id).single());
+ const intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',id).single());
+ if(activeHandoff)return advanceActiveDowngrade(s,intent,deps);
+ return createProviderRenewal(intent,deps);
+}
+async function createProviderRenewal(intent,{db,gateway}){
+ const reactivation=Boolean(intent.reactivation_checkout_expires_at), downgrade=Boolean(intent.downgrade_plan);
  // The database intent precedes the provider call. A timeout is recovered by
  // its unique note; this route never repeats a create for the same intent.
  const created=await (reactivation?gateway.createReactivation(intent):gateway.createRenewal(intent));
@@ -106,11 +126,30 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   : downgrade ? matchesScheduledDowngrade(created,intent) && created.status==='created'
  : created.plan_id===intent.provider_plan_id && created.start_at*1000===Date.parse(intent.scheduled_start_at)))
   throw new Error('renewal_creation_requires_review');
- intent=await billing.result(db.from('billing_mandate_replacements')
+ const attached=await billing.result(db.from('billing_mandate_replacements')
   .update({provider_subscription_id:created.id,provider_status:created.status})
-  .eq('id',id).is('provider_subscription_id',null).select().single());
- if(intent.cancel_requested_at)throw new Error('renewal_cancellation_pending');
- return intent;
+  .eq('id',intent.id).is('provider_subscription_id',null).select().single());
+ if(attached.cancel_requested_at)throw new Error('renewal_cancellation_pending');
+ return attached;
+}
+
+async function advanceActiveDowngrade(subscription,intent,deps){
+ const {db}=deps;
+ if(subscription.owner_user_id!==intent.downgrade_owner_user_id||
+    subscription.provider_subscription_id!==intent.old_provider_subscription_id||
+    subscription.paid_until!==intent.scheduled_start_at)
+  throw new Error('active_downgrade_not_ready');
+
+ // The original read can predate the cancellation fence. Reconciliation
+ // re-reads local state and verifies the old mandate and its invoices.
+ const closed=await billing.reconcile(subscription,deps,{requireSettledMandate:true});
+ const claim=await billing.result(db.rpc('claim_active_downgrade_creation',{
+  p_replacement:intent.id,p_owner:subscription.owner_user_id,p_checked_at:closed.last_checked_at||null
+ }));
+ const current=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
+ if(claim==='claimed')return createProviderRenewal(current,deps);
+ // Another caller claimed a create. Never send another create POST for it.
+ return current;
 }
 function matchesReactivation(remote,intent){
  return remote.plan_id===intent.provider_plan_id && remote.quantity===1 &&
@@ -229,6 +268,7 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
  let intent=await openIntent(db,s.id);
  if(!intent)return null;
+ if(intent.downgrade_handoff_started_at&&!intent.downgrade_create_claimed_at)return advanceActiveDowngrade(s,intent,deps);
  if(s.cancel_requested_at&&!intent.cancel_requested_at&&!sameCancellation(s,intent)){
   await billing.result(db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId}));
   intent=await openIntent(db,s.id);
@@ -288,4 +328,4 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  return intent;
 }
-module.exports={CONSENT,DOWNGRADE_CONSENT,downgradeEnabled,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,matchesScheduledDowngrade,publicState,openIntent,start,refresh};
+module.exports={CONSENT,DOWNGRADE_CONSENT,ACTIVE_DOWNGRADE_CONSENT,downgradeEnabled,activeDowngradeEnabled,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,matchesScheduledDowngrade,publicState,openIntent,start,refresh};
