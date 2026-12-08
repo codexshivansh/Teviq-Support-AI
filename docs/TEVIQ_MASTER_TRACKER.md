@@ -4,7 +4,7 @@ The [adopted program](TEVIQ_MASTER_ENGINEERING_PROGRAM.txt) is the complete Page
 
 | Gate | State | Authoritative evidence and next step |
 | --- | --- | --- |
-| 1. Subscription, Billing & Wallet | Active | [Implementation and acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md). Most recent verified hosted changes: staging wallet email migration `20261208063257`, Render `e2845ae` and Vercel `871311d`. Email provider delivery remains disabled pending isolated configuration and acceptance. Continue with plan changes, payment/usage lifecycle acceptance and durable notification delivery. |
+| 1. Subscription, Billing & Wallet | Active | [Implementation and acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md). Most recent verified hosted database change: scheduled downgrade migration `20261208064146`. Backend `9d56549` was pushed to staging, and Render still served `e2845ae` on the last check. Vercel remains at `871311d`. Email provider delivery remains disabled pending isolated configuration and acceptance. Continue with plan changes, payment/usage lifecycle acceptance and durable notification delivery. |
 | 2. Unified Team & Access Management | Queued | [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md). Start after Goal 1 passes mandatory staging acceptance. |
 | 3. Global Commerce & International Billing | Queued | [Goal 3 tracker](GLOBAL_COMMERCE_IMPLEMENTATION.md). Start after Goal 2 passes mandatory staging acceptance. |
 | Cross-goal release | Pending | Verify website, dashboard, backend, database, provider records and AI knowledge together. Prepare coordinated release and recovery with explicit founder approval before production activation. |
