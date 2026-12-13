@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { PGlite } = require('@electric-sql/pglite');
+const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('../services/walletPricing.service');
 
 (async () => {
   const db = new PGlite();
@@ -46,6 +47,23 @@ const { PGlite } = require('@electric-sql/pglite');
     assert.equal((await db.query(`select reconcile_unknown_funded_usage($1,0,0,0,'groq-no-charge-123','operator') as state`,[unknownId])).rows[0].state,'already_reconciled');
     await assert.rejects(db.query(`select reconcile_unknown_funded_usage($1,0,0,1,'different-proof','operator')`,[unknownId]));
     assert.equal((await db.query(`select reserved_subpaise from ai_credit_accounts where brand_id='a'`)).rows[0].reserved_subpaise,0);
+    // Check the real commercial INR rate against the same ledger unit used
+    // by verified recharge posting, not a conveniently scaled fixture rate.
+    await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
+      max_calls_per_day,max_tokens_per_day) values('b',true,'paid',now()-interval '1 hour',now()+interval '3 days',10,2000)`);
+    await db.query(`insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
+      values($1,'b',now()-interval '1 hour',now()+interval '3 days',0)`, [randomUUID()]);
+    const deposited = 10000 * SUBPAISE_PER_PAISE; // ₹100
+    await db.query(`select post_wallet_credit($1,'b','inr-rate-fixture', $2)`, [randomUUID(), deposited]);
+    const priced = randomUUID();
+    assert.equal((await db.query(`select reserve_funded_ai_usage($1,'b','widget','model',1000,10000,$2) as state`,
+      [priced, INR_PREPAID_RATE_SUBPAISE_PER_MILLION])).rows[0].state, 'allowed');
+    assert.deepEqual((await db.query(`select available_subpaise,reserved_subpaise from ai_credit_accounts where brand_id='b'`)).rows[0],
+      { available_subpaise: deposited - 199000, reserved_subpaise: 199000 });
+    assert.equal((await db.query('select settle_funded_ai_usage($1,800,50,850) as state',[priced])).rows[0].state,'settled');
+    assert.deepEqual((await db.query(`select available_subpaise,reserved_subpaise from ai_credit_accounts where brand_id='b'`)).rows[0],
+      { available_subpaise: deposited - 169150, reserved_subpaise: 0 });
+    assert.equal((await db.query(`select amount_subpaise from ai_credit_ledger where reservation_id=$1`,[priced])).rows[0].amount_subpaise,-169150);
     await db.exec('set role authenticated');
     await assert.rejects(reserve(randomUUID(),1));
     await db.exec('reset role');

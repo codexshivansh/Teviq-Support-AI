@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { configuredIndianWalletRate } = require('./walletPricing.service');
 
 const MODEL_PRICES_USD_PER_MILLION = {
   'openai/gpt-oss-20b': { input: 0.075, output: 0.30 }
@@ -56,9 +57,9 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
     throw new Error('Invalid global AI token capacity');
   }
   const funded = fundedUsageEnabled();
-  const rate = Number(process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION);
-  if (funded && (!Number.isSafeInteger(rate) || rate < 1)) {
-    throw new Error('Funded AI usage rate is not configured');
+  const rate = funded ? configuredIndianWalletRate() : null;
+  if (funded && rate === null) {
+    throw new Error('Funded AI usage rate does not match the approved INR price');
   }
   const result = await rest(funded ? 'rpc/reserve_funded_ai_usage' : 'rpc/reserve_ai_usage', {
     method: 'POST',

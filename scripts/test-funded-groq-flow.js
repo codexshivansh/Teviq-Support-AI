@@ -6,7 +6,7 @@ process.env.GROQ_API_KEY = 'test-key';
 process.env.AI_TRIAL_METERING_ENABLED = 'true';
 process.env.AI_WALLET_FOUNDATION_ENABLED = 'true';
 process.env.AI_FUNDED_USAGE_ENABLED = 'true';
-process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION = '19900000000';
+process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION = '199000000';
 
 const { callGroq } = require('../services/ai.service');
 const originalFetch = global.fetch;
@@ -22,6 +22,7 @@ global.fetch = async (raw, options = {}) => {
     assert.equal(body.p_brand, 'customer-a');
     assert.equal(body.p_channel, 'instagram');
     assert.ok(body.p_max_tokens > 1024);
+    assert.equal(body.p_rate, 199000000, '₹199 = 19,900 paise × 10,000 subpaise');
     return { ok: true, async text() { return JSON.stringify(reserveOutcome); } };
   }
   if (url.hostname === 'api.groq.com') {
@@ -59,6 +60,13 @@ global.fetch = async (raw, options = {}) => {
     await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }),
       { code: 'ai_trial_limit', limitReason: outcome });
     assert.deepEqual(events.map(event => event.kind), ['reserve']);
+  }
+  for (const rate of ['', '19900000000', '1990000', '1', '1.99e8']) {
+    events.length = 0;
+    process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION = rate;
+    await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }),
+      /rate does not match the approved INR price/);
+    assert.deepEqual(events, [], 'misconfigured price must make no reservation or provider call');
   }
   console.log('PASS funded Groq: reserve before provider, settle actual, hold unknown, block unfunded');
 })().catch(error => { console.error(error); process.exitCode = 1; })
