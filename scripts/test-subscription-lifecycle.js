@@ -6,6 +6,12 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261208014222_guard_unposted_subscription_refunds.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208064146_stage_verified_scheduled_downgrades.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208065509_fence_active_downgrade_handoff.sql','utf8'));
+ for(const name of ['0066_atomic_funded_ai_usage.sql','0067_prevent_trial_wallet_spend.sql','0072_verified_renewal_grace.sql',
+  '0073_exclude_funded_usage_from_cycle_backfill.sql','0074_atomic_additional_usage_caps.sql','0080_auditable_funded_usage_split.sql',
+  '20261208015307_share_wallet_spending_capacity.sql','20261208062215_record_wallet_usage_alerts.sql',
+  '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql']){
+  await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
  await db.exec("begin; insert into brands values('downgrade');");
  const downgradeSubscription=randomUUID(),downgradeIntent=randomUUID();
  const oldPeriod=(await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
@@ -80,10 +86,50 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  // Move the full fixture boundary into the past to simulate the next cycle.
  const downgradeAnchor=new Date(Math.floor(Date.now()/1000)*1000-3600000);
  await db.query("update billing_subscriptions set paid_until=$2 where id=$1",[downgradeSubscription,downgradeAnchor]);
- await db.query("update billing_mandate_replacements set scheduled_start_at=$2 where id=$1",[downgradeIntent,downgradeAnchor]);
+ await db.query("update billing_mandate_replacements set scheduled_start_at=$2,created_at=$2::timestamptz-interval '10 days' where id=$1",[downgradeIntent,downgradeAnchor]);
  await db.query("update billing_subscription_payments set period_end=$1 where payment_id='pay_previous_growth'",[downgradeAnchor]);
  await db.query("update ai_usage_cycles set period_end=$2 where id=$1",[oldCycle,downgradeAnchor]);
  await db.query("update ai_trial_limits set ends_at=$1 where brand_id='downgrade'",[downgradeAnchor]);
+ const observeFailure=async (observedAt,invoice=null,status='pending',provider='sub_downgrade')=>(await db.query(
+  'select observe_downgrade_provider_state($1,$2,$3,$4,$5,false) as saved',
+  [downgradeIntent,provider,status,observedAt,invoice])).rows[0].saved;
+ const graceAllowed=async (channel='instagram')=>(await db.query(
+  "select billing_grace_eligible('downgrade',$1) as allowed",[channel])).rows[0].allowed;
+ const failureTime=(await db.query("select (clock_timestamp()-interval '1 second')::text as observed")).rows[0].observed;
+ const settledObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ assert.equal(await graceAllowed(),false);
+ assert.equal(await observeFailure(failureTime,null,'pending','sub_wrong'),false);
+ assert.equal(await observeFailure(failureTime,null),true);
+ assert.equal(await graceAllowed(),false,'failure status without invoice evidence does not grant grace');
+ assert.equal(await observeFailure(settledObservation,'inv_Test124'),true);
+ assert.equal(await observeFailure(failureTime,null,'active'),false,'older observation cannot erase newer provider evidence');
+ assert.equal(await graceAllowed('unentitled'),false);
+ assert.equal(await graceAllowed(),true,'access during grace follows the previous paid plan');
+
+ await db.query("select post_wallet_credit($1,'downgrade','grace-fixture',100)",[randomUUID()]);
+ await db.query("select set_ai_spending_caps('downgrade',5,5,'Asia/Kolkata')");
+ const prepaidGraceId=randomUUID();
+ await db.query("select reserve_funded_ai_usage($1,'downgrade','instagram','model',5,100000,1000000)",[prepaidGraceId]);
+ assert.deepEqual((await db.query(`select grace_reservation,included_reserved,credit_reserved_subpaise
+  from ai_wallet_reservations where id=$1`,[prepaidGraceId])).rows[0],
+  {grace_reservation:true,included_reserved:0,credit_reserved_subpaise:5});
+ await db.query('select settle_funded_ai_usage($1,1,1,2)',[prepaidGraceId]);
+ assert.equal((await db.query("select reserve_funded_ai_usage($1,'downgrade','widget','model',4,100000,1000000) as state",
+  [randomUUID()])).rows[0].state,'daily_spending_cap');
+ assert.equal((await db.query('select included_used from ai_usage_cycles where id=$1',[oldCycle])).rows[0].included_used,1234);
+ await db.exec('savepoint cancelled_downgrade_grace');
+ await db.query("select request_subscription_cancellation('downgrade','downgrade-owner')");
+ assert.equal(await graceAllowed(),false,'owner cancellation closes the failed-renewal grace');
+ await db.exec('rollback to savepoint cancelled_downgrade_grace');
+ await db.exec('savepoint expired_downgrade_grace');
+ await db.query("update billing_subscriptions set paid_until=now()-interval '48 hours' where id=$1",[downgradeSubscription]);
+ await db.query("update billing_mandate_replacements set scheduled_start_at=now()-interval '48 hours' where id=$1",[downgradeIntent]);
+ await db.query("update ai_usage_cycles set period_end=now()-interval '48 hours' where id=$1",[oldCycle]);
+ assert.equal(await graceAllowed(),false,'prepaid credit cannot fund AI at the exact end of grace');
+ await db.exec('rollback to savepoint expired_downgrade_grace');
+ const newObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ assert.equal(await observeFailure(newObservation,null,'active'),true);
+ assert.equal(await graceAllowed(),false,'a recovered state ends prepaid-only grace before payment posting');
  await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,1),/requires_review/);
  await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,99900,'sub_foreign'),/requires_review/);
  await db.exec('savepoint downgrade_cancel');

@@ -33,7 +33,9 @@ router.get('/:brandId/renewal',async(req,res)=>{try{
 router.get('/:brandId/renewal/recovery',async(req,res)=>{
  res.set('Cache-Control','no-store');
  try {
-  const checkoutUrl=await service.renewalRecoveryLink({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
+  const owner={brandId:req.params.brandId,userId:req.auth.userId};
+  const deps=service.dependencies();
+  const checkoutUrl=await service.renewalRecoveryLink(owner,deps) || await renewal.downgradeRecoveryLink(owner,deps);
   return res.json({checkoutUrl});
  } catch { return res.status(503).json({message:'Could not verify a Razorpay recovery link. Refresh billing status or contact support.'}); }
 });

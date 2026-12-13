@@ -108,6 +108,9 @@ async function renewalRecoveryLink({brandId,userId},{db,gateway}) {
  const current=await readCurrent();
  if(!renewalRecoveryEligible(current)||current.provider_subscription_id!==snapshot.provider_subscription_id||
   current.paid_until!==snapshot.paid_until)return null;
+ return verifiedRenewalRecoveryUrl(remote);
+}
+function verifiedRenewalRecoveryUrl(remote){
  if(typeof remote.short_url!=='string')return null;
  let url;
  try { url=new URL(remote.short_url); } catch { return null; }
@@ -318,4 +321,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,verifiedRenewalRecoveryUrl,reconcile,start,restart};

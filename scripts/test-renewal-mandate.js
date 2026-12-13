@@ -10,6 +10,8 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
 let downgradeAmountPaid=99900,closeActiveHandoff=false;
+const downgradeObservations=[];
+let downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
 const db={
  from(table){const filters=[];let patch;
   const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},
@@ -38,6 +40,8 @@ const db={
    intent={id:args.p_replacement,subscription_id:s.id,old_provider_subscription_id:s.provider_subscription_id,
     provider_subscription_id:null,provider_plan_id:args.p_plan.provider_plan_id,plan_version:args.p_plan.id,
     downgrade_plan:args.p_plan,downgrade_owner_user_id:args.p_owner,scheduled_start_at:s.paid_until,
+    previous_plan_version:s.plan_version,previous_provider_plan_id:s.provider_plan_id,
+    previous_amount_paise:s.amount_paise,previous_provider_start_at:s.provider_start_at,
     previous_cancel_requested_at:args.p_cancel_requested_at,previous_cancelled_at:args.p_cancelled_at,
     provider_status:'creating',activated_at:null,closed_at:null,cancel_requested_at:null};
    if(args.p_consent===renewal.ACTIVE_DOWNGRADE_CONSENT){
@@ -55,6 +59,16 @@ const db={
    intent.downgrade_create_claimed_at=new Date().toISOString();
    intent.previous_cancelled_at=s.cancelled_at;
    return {data:'claimed',error:null};
+  }
+  if(name==='observe_downgrade_provider_state'){
+   assert.equal(args.p_provider,intent.provider_subscription_id);
+   assert.equal(args.p_replacement,intent.id);
+   downgradeObservations.push(args);
+   intent.provider_status=args.p_status;
+   intent.downgrade_failed_invoice_id=args.p_failed_invoice;
+   intent.downgrade_observed_at=args.p_observed_at;
+   if(args.p_close)intent.closed_at=new Date().toISOString();
+   return {data:true,error:null};
   }
   if(name==='apply_scheduled_subscription_downgrade'){
    assert.equal(args.p_provider,'sub_downgrade');
@@ -100,7 +114,7 @@ const gateway={
    expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
   } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000,
-   expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,
+   expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,short_url:downgradeShortUrl,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
  invoices:async()=>({complete:true,items:reactivationInvoices}),
@@ -249,14 +263,51 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.equal(renewal.publicState(await renewal.refresh(downgrade,deps)).mandateAuthorized,true);
  assert.equal(s.provider_subscription_id,'sub_old');
  assert.equal(s.plan_version,'standard-test-v1');
+ remoteStatus='pending';
+ const scheduledFailureInvoice={id:'inv_Failed123',subscription_id:'sub_downgrade',status:'issued',
+  amount:99900,amount_paid:0,amount_due:99900,currency:'INR',paid_at:null,
+  billing_start:scheduled,billing_end:scheduled+30*86400};
+ reactivationInvoices=[scheduledFailureInvoice];
+ await renewal.refresh(downgrade,deps);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'observing before the anchor cannot grant grace');
+ const dueAnchor=Math.floor(now/1000)-3600;
+ s.paid_until=intent.scheduled_start_at=new Date(dueAnchor*1000).toISOString();
+ const dueInvoice={...scheduledFailureInvoice,billing_start:dueAnchor,billing_end:dueAnchor+30*86400};
+ reactivationInvoices=[{...dueInvoice,amount_paid:10,amount_due:99890}];
+ await renewal.refresh(downgrade,deps);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'partial invoice evidence cannot grant grace');
+ reactivationInvoices=[dueInvoice,{...dueInvoice,id:'inv_Duplicate123'}];
+ await renewal.refresh(downgrade,deps);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'ambiguous recurring invoice evidence cannot grant grace');
+ reactivationInvoices=[dueInvoice];
+ await renewal.refresh(downgrade,deps);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,dueInvoice.id);
+ assert.equal(renewal.publicState(intent).paymentFailed,true);
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),'https://rzp.io/rzp/TestRecovery');
+ assert.equal(await renewal.downgradeRecoveryLink({...downgrade,userId:'other'},deps),null);
+ const previousAmount=s.amount_paise;
+ s.amount_paise=123;
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null,'changed predecessor terms cannot expose a recovery link');
+ s.amount_paise=previousAmount;
+ s.subscription_refund_review_required=true;
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null);
+ s.subscription_refund_review_required=false;
+ downgradeShortUrl='https://rzp.io.evil.test/rzp/TestRecovery';
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null);
+ downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
+ intent.cancel_requested_at=new Date().toISOString();
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null);
+ intent.cancel_requested_at=null;
+ assert.equal(s.plan_version,'standard-test-v1');
  remoteStatus='active';
  reactivationInvoices=[{id:'inv_downgrade',subscription_id:'sub_downgrade',status:'paid',
   amount:99900,amount_paid:99900,currency:'INR',payment_id:'pay_downgrade',order_id:'order_downgrade',
-  paid_at:scheduled,billing_start:scheduled,billing_end:scheduled+30*86400}];
+  paid_at:dueAnchor,billing_start:dueAnchor,billing_end:dueAnchor+30*86400}];
  downgradeAmountPaid=99899;
  await assert.rejects(renewal.refresh(downgrade,deps),/invoice_requires_review/);
  assert.equal(s.provider_subscription_id,'sub_old');
  assert.equal(s.renewal_charge_review_required,true);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'a newer active observation clears grace proof');
  s.renewal_charge_review_required=false;downgradeAmountPaid=99900;
  assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
  assert.equal(s.plan_version,'starter-test-v1');
