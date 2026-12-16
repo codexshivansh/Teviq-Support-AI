@@ -4,8 +4,8 @@ const service=require('../services/subscriptionBilling.service');
 const state={id:'local',brand_id:'client',owner_user_id:'owner',attempt_no:1,provider_subscription_id:'sub_fixture',provider_plan_id:'plan_fixture',provider_status:'authenticated',trial_ends_at:new Date(Date.now()+86400000).toISOString(),amount_paise:99900,features:['widget'],cancel_requested_at:null,cancelled_at:null};
 let failCancel=true,failCreate=false,cancelCount=0,createCount=0,trialGrantCount=0,hasSubscription=true,hasClaim=true,invoiceItems=[],invoiceHistoryComplete=true,paymentDetails={},paymentDetailsById={},appliedStarts=[],rejectPaymentStart=null;
 let rejectRenewalAfterCancel=false;
-let unpostedRefund=null, quotePaymentPeriod=null, cancelledByProvider=null, cancelReadbackOverride=null;
-const db={from(table){const filters=[];let patch;const query={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},update(v){patch=v;return this;},single(){return this;},maybeSingle(){return this;},limit(){return this;},then(resolve){if(table==='billing_unposted_subscription_refunds'){const matches=unpostedRefund&&filters.every(([k,v])=>unpostedRefund[k]===v);return Promise.resolve({data:matches?unpostedRefund:null,error:null}).then(resolve);}if(table==='billing_subscription_payments'){const matches=quotePaymentPeriod&&filters.every(([k,v])=>quotePaymentPeriod[k]===v);return Promise.resolve({data:matches?quotePaymentPeriod:null,error:null}).then(resolve);}const matches=filters.every(([k,v])=>state[k]===v)&&(table!=='billing_subscriptions'||hasSubscription)&&(table!=='client_workspace_owners'||hasClaim);if(matches&&patch)Object.assign(state,patch);return Promise.resolve({data:matches?{...state}:null,error:null}).then(resolve);}};return query;},rpc:async(name,args)=>{if(name==='request_subscription_cancellation'){if(!hasSubscription||state.brand_id!==args.p_brand||state.owner_user_id!==args.p_owner)return {data:null,error:null};state.cancel_requested_at ||= new Date().toISOString();return {data:{...state},error:null};}if(name==='apply_verified_subscription_payment'){if(args.p_start===rejectPaymentStart){if(rejectRenewalAfterCancel){state.renewal_charge_review_required=true;return {data:'renewal_review_required',error:null};}return {data:null,error:new Error('unpaid_period_gap')};}appliedStarts.push(args.p_start);state.paid_until=args.p_end;}if(name==='start_subscription_trial_for_mandate')trialGrantCount++;if(name==='restart_subscription_setup'){state.provider_subscription_id=null;state.provider_status='creating';state.attempt_no=(state.attempt_no||1)+1;state.retry_required=false;state.cancel_requested_at=null;state.cancelled_at=null;state.trial_ends_at=new Date(Math.floor(Date.now()/1000)*1000+78*3600000).toISOString();}return {data:null,error:null};}};
+let unpostedRefund=null, quotePaymentPeriod=null, quoteUsageCycle=null, cancelledByProvider=null, cancelReadbackOverride=null;
+const db={from(table){const filters=[];let patch;const query={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},update(v){patch=v;return this;},single(){return this;},maybeSingle(){return this;},limit(){return this;},then(resolve){if(table==='billing_unposted_subscription_refunds'){const matches=unpostedRefund&&filters.every(([k,v])=>unpostedRefund[k]===v);return Promise.resolve({data:matches?unpostedRefund:null,error:null}).then(resolve);}if(table==='ai_usage_cycles'){const matches=quoteUsageCycle&&filters.every(([k,v])=>quoteUsageCycle[k]===v);return Promise.resolve({data:matches?quoteUsageCycle:null,error:null}).then(resolve);}if(table==='billing_subscription_payments'){const matches=quotePaymentPeriod&&filters.every(([k,v])=>quotePaymentPeriod[k]===v);return Promise.resolve({data:matches?quotePaymentPeriod:null,error:null}).then(resolve);}const matches=filters.every(([k,v])=>state[k]===v)&&(table!=='billing_subscriptions'||hasSubscription)&&(table!=='client_workspace_owners'||hasClaim);if(matches&&patch)Object.assign(state,patch);return Promise.resolve({data:matches?{...state}:null,error:null}).then(resolve);}};return query;},rpc:async(name,args)=>{if(name==='request_subscription_cancellation'){if(!hasSubscription||state.brand_id!==args.p_brand||state.owner_user_id!==args.p_owner)return {data:null,error:null};state.cancel_requested_at ||= new Date().toISOString();return {data:{...state},error:null};}if(name==='apply_verified_subscription_payment'){if(args.p_start===rejectPaymentStart){if(rejectRenewalAfterCancel){state.renewal_charge_review_required=true;return {data:'renewal_review_required',error:null};}return {data:null,error:new Error('unpaid_period_gap')};}appliedStarts.push(args.p_start);state.paid_until=args.p_end;}if(name==='start_subscription_trial_for_mandate')trialGrantCount++;if(name==='restart_subscription_setup'){state.provider_subscription_id=null;state.provider_status='creating';state.attempt_no=(state.attempt_no||1)+1;state.retry_required=false;state.cancel_requested_at=null;state.cancelled_at=null;state.trial_ends_at=new Date(Math.floor(Date.now()/1000)*1000+78*3600000).toISOString();}return {data:null,error:null};}};
 service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({id:state.provider_subscription_id,plan_id:'plan_fixture',quantity:1,start_at:Date.parse(state.trial_ends_at)/1000,status:cancelledByProvider===state.provider_subscription_id?'cancelled':state.provider_status,...(cancelledByProvider===state.provider_subscription_id?cancelReadbackOverride:null)}),cancel:async()=>{cancelCount++;if(failCancel)throw new Error('offline');cancelledByProvider=state.provider_subscription_id;return {status:'cancelled'};},create:async()=>{createCount++;if(failCreate)throw new Error('ambiguous_timeout');return {id:'sub_replacement',plan_id:'plan_fixture',start_at:Date.parse(state.trial_ends_at)/1000,status:'created'};},recover:async()=>({id:'sub_recovered',plan_id:'plan_fixture',start_at:Date.parse(state.trial_ends_at)/1000}),invoices:async()=>({items:invoiceItems,complete:invoiceHistoryComplete}),payment:async id=>paymentDetailsById[id]||paymentDetails}});
 (async()=>{process.env.NODE_ENV='test';process.env.BILLING_TEST_ENABLED='true';process.env.AI_TRIAL_METERING_ENABLED='true';const app=express();app.use(express.json());app.use((req,res,next)=>{req.auth=req.get('x-test-demo')==='true'?{userId:'demo_urban_user',sessionType:'demo',brandId:'urban-demo'}:{userId:req.get('x-test-user')||'owner'};next();});app.use('/subscriptions',require('../routes/subscriptions.routes'));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const root=`http://127.0.0.1:${server.address().port}/subscriptions`;try{
  assert.equal((await fetch(root+'/other')).status,403);
@@ -123,7 +123,7 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  const refundedInvoice={...originalInvoices[1],amount_paid:99900};
  invoiceItems=[refundedInvoice];
  Object.assign(paymentDetailsById.pay_first,{invoice_id:refundedInvoice.id,amount_refunded:100});
- quotePaymentPeriod={subscription_id:state.id,provider_subscription_id:state.provider_subscription_id,
+ quotePaymentPeriod={payment_id:'pay_verified',subscription_id:state.id,provider_subscription_id:state.provider_subscription_id,
   payment_id:refundedInvoice.payment_id,invoice_id:refundedInvoice.id,amount_paise:99900,
   period_start:new Date(first*1000).toISOString(),period_end:new Date(second*1000).toISOString()};
  for (let attempt=0;attempt<2;attempt++) await service.reconcile({...state},service.dependencies());
@@ -183,15 +183,37 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  state.paid_until=new Date(Date.now()+20*86400000).toISOString();
  assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:{'x-test-user':'other'}})).status,404);
  assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1')).status,409);
- quotePaymentPeriod={subscription_id:state.id,period_start:state.access_started_at,period_end:state.paid_until,amount_paise:99900};
+ quotePaymentPeriod={payment_id:'pay_verified',subscription_id:state.id,period_start:state.access_started_at,period_end:state.paid_until,amount_paise:99900};
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1')).status,409,
+  'unresolved renewal charge blocks a plan-change quote even with a verified current period');
+ state.renewal_charge_review_required=false;
  const estimateResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1');
  assert.equal(estimateResponse.status,200);
+ assert.equal(estimateResponse.headers.get('Cache-Control'),'no-store');
  const estimate=await estimateResponse.json();
+ assert.equal(estimate.brandId,'client');
+ assert.equal(estimate.usage,null);
  assert.equal(estimate.quote.additionalBaseAmountPaise,220000);
  assert.equal(estimate.quote.proration.estimatedAdditionalBasePaise,146667);
  assert.ok(estimate.quote.proration.includedTokenIncrement>=3333330 && estimate.quote.proration.includedTokenIncrement<=3333333);
  assert.equal(estimate.checkoutAvailable,false,'unapproved tax and payment terms cannot open checkout');
  assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=unknown')).status,409);
+ process.env.AI_FUNDED_USAGE_ENABLED='true';
+ process.env.AI_WALLET_FOUNDATION_ENABLED='true';
+ quoteUsageCycle={
+  brand_id:state.brand_id,subscription_id:state.id,cycle_kind:'paid',source_payment_id:quotePaymentPeriod.payment_id,
+  period_start:quotePaymentPeriod.period_start,period_end:quotePaymentPeriod.period_end,
+  included_allowance:'1000000',included_used:'400000',included_reserved:'15000'
+ };
+ const projectedResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1');
+ assert.equal(projectedResponse.status,200);
+ const projected=await projectedResponse.json();
+ assert.deepEqual(projected.usage,{
+  used:'400000',reserved:'15000',available:'585000',
+  projectedAvailable:String(585000+projected.quote.proration.includedTokenIncrement)
+ });
+ delete process.env.AI_FUNDED_USAGE_ENABLED;
+ delete process.env.AI_WALLET_FOUNDATION_ENABLED;
  state.provider_status='completed';
  const closedMandate={requireSettledMandate:true};
  const priorInvoiceItems=invoiceItems;

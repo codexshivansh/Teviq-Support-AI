@@ -3,7 +3,7 @@ const rateLimit=require('express-rate-limit');
 const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
-const {quotePlanChange}=require('../services/planChangeQuote.service');
+const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
 router.get('/:brandId/access',requireBrandAccess,async(req,res)=>{
  if(req.auth?.sessionType==='demo')return res.json({mode:'demo',features:null});
  if(!req.auth?.userId)return res.sendStatus(403);
@@ -55,6 +55,7 @@ router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
  res.json({renewal:renewal.publicState(intent)});
 }catch{res.status(503).json({message:'Renewal verification is pending; do not start another mandate.'});}});
 router.get('/:brandId/plan-change-quote',async(req,res)=>{
+ res.set('Cache-Control','no-store');
  try{
   const {db}=service.dependencies();
   const s=await service.result(db.from('billing_subscriptions').select('*')
@@ -62,11 +63,14 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
   if(!s)return res.sendStatus(404);
   const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
   const period=target?.amount_paise>s.amount_paise && s.paid_until
-   ? await service.result(db.from('billing_subscription_payments').select('period_start,period_end,amount_paise')
+   ? await service.result(db.from('billing_subscription_payments').select('payment_id,period_start,period_end,amount_paise')
       .eq('subscription_id',s.id).eq('period_end',s.paid_until).maybeSingle())
    : null;
   const quote=quotePlanChange(s,req.query.targetPlanId,Date.now(),period);
-  return res.json({quote,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
+  const usage=quote.proration && process.env.AI_FUNDED_USAGE_ENABLED==='true' && process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
+   ? await projectedIncludedUsage(db,s,period,quote.proration.includedTokenIncrement)
+   : null;
+  return res.json({brandId:s.brand_id,quote,usage,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
  }catch{return res.status(409).json({message:'A plan-change estimate is unavailable for this subscription.'});}
 });
 router.get('/:brandId/spending-caps',async(req,res)=>{
