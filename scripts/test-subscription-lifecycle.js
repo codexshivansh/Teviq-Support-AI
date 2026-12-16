@@ -16,6 +16,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216192236_fence_paid_upgrade_confirmation.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216192748_bind_verified_paid_upgrade_mandate.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216193243_record_verified_upgrade_authorization.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216194105_verify_paid_upgrade_predecessor_hold.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -133,6 +134,17 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1',[upgradeSubscription]);
  await assert.rejects(authorizeUpgrade(), /paid_upgrade_quote_stale/);
  await db.query('update billing_subscriptions set renewal_charge_review_required=false where id=$1',[upgradeSubscription]);
+ await assert.rejects(authorizeUpgrade(), /paid_upgrade_predecessor_hold_order/);
+ const hold = async () => (await db.query('select claim_paid_upgrade_predecessor_pause($1,$2,$3) as status',
+   [secondQuote.id,'upgrade-qa','upgrade-owner'])).rows[0].status;
+ assert.equal(await hold(),'claimed');
+ assert.equal(await hold(),'already_claimed');
+ const recordPause = due => db.query('select * from record_paid_upgrade_predecessor_pause($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
+   [secondQuote.id,'upgrade-qa','upgrade-owner','sub_S','plan_S','paused',secondQuote.period_start,secondQuote.period_end,due,secondQuote.source_payment_id]).then(r=>r.rows[0]);
+ await assert.rejects(recordPause(secondQuote.period_end),/paid_upgrade_predecessor_pause_evidence_mismatch/);
+ assert.ok((await recordPause(null)).predecessor_pause_verified_at);
+ await db.query("update billing_subscriptions set provider_status='paused' where id=$1",[upgradeSubscription]);
+ assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','widget') as allowed")).rows[0].allowed,true);
  const authorizedUpgrade = await authorizeUpgrade();
  assert.ok(authorizedUpgrade.mandate_authorization_verified_at);
  assert.deepEqual(await authorizeUpgrade(),authorizedUpgrade);

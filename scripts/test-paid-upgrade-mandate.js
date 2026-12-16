@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { prepare, verifyAuthorization } = require('../services/paidUpgradeMandate.service');
+const { prepare, preparePredecessorHold, verifyAuthorization } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -15,6 +15,17 @@ const quote = {
   provider_subscription_id: 'sub_Previous', period_end: new Date(startAt*1000).toISOString(),
   expires_at: new Date(expireBy*1000+123).toISOString()
 };
+const oldStart = startAt - 30*86400;
+Object.assign(quote,{
+  current_plan_version:'starter-test-v1',current_amount_paise:99900,
+  period_start:new Date(oldStart*1000).toISOString(),source_payment_id:'pay_Previous'
+});
+const priorInvoice = {id:'inv_Previous',subscription_id:'sub_Previous',payment_id:'pay_Previous',
+  order_id:'order_Previous',status:'paid',amount:99900,amount_paid:99900,amount_due:0,currency:'INR',
+  billing_start:oldStart,billing_end:startAt};
+const priorCapture = {id:'pay_Previous',order_id:'order_Previous',status:'captured',amount:99900,currency:'INR',amount_refunded:0};
+const prior = {id:'sub_Previous',plan_id:'plan_Starter',start_at:oldStart,current_start:oldStart,
+  current_end:startAt,charge_at:startAt,status:'active',paid_count:1,quantity:1};
 const initial = { quote_id: quoteId, subscription_id: subscriptionId, target_provider_plan_id: 'plan_Standard' };
 const validRemote = {
   id: 'sub_New', plan_id: 'plan_Standard', start_at: startAt, expire_by: expireBy, created_at: now,
@@ -23,7 +34,7 @@ const validRemote = {
 };
 
 function fixture() {
-  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], requests: [], dbWrites: [] };
+  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], predecessor: {...prior}, predecessorInvoices:[priorInvoice], requests: [], dbWrites: [] };
   const db = {
     from(table) {
       const filters = {};
@@ -32,7 +43,10 @@ function fixture() {
         eq(col,value) { filters[col]=value; return this; },
         async single() {
           const row = {
-            billing_subscriptions: { id:subscriptionId, brand_id:owner.brandId, owner_user_id:owner.userId },
+            billing_subscriptions: { id:subscriptionId, brand_id:owner.brandId, owner_user_id:owner.userId,
+              provider_subscription_id:'sub_Previous',provider_start_at:quote.period_start,provider_plan_id:'plan_Starter',
+              trial_ends_at:quote.period_start,plan_version:'starter-test-v1',amount_paise:99900,currency:'INR',paid_until:quote.period_end },
+            billing_subscription_payments:{invoice_id:priorInvoice.id,subscription_id:subscriptionId,payment_id:'pay_Previous'},
             billing_paid_upgrade_quotes: quote,
             billing_paid_upgrade_intents: state.intent
           }[table];
@@ -51,6 +65,19 @@ function fixture() {
         state.intent.provider_create_claimed_at = new Date().toISOString();
         return {data:'claimed'};
       }
+      if (name==='claim_paid_upgrade_predecessor_pause') {
+        if (state.intent.predecessor_pause_claimed_at) return {data:'already_claimed'};
+        state.intent.predecessor_pause_claimed_at = new Date().toISOString();
+        return {data:'claimed'};
+      }
+      if (name==='record_paid_upgrade_predecessor_pause') {
+        assert.ok(state.intent.predecessor_pause_claimed_at);
+        assert.equal(args.p_provider,'sub_Previous');
+        assert.equal(args.p_status,'paused');
+        assert.equal(args.p_next_charge,null);
+        state.intent.predecessor_pause_verified_at ||= new Date().toISOString();
+        return {data:{...state.intent}};
+      }
       if (name==='record_paid_upgrade_mandate_authorization') {
         assert.equal(args.p_provider_subscription,validRemote.id);
         assert.equal(args.p_provider_charge_at,quote.period_end);
@@ -63,6 +90,7 @@ function fixture() {
       assert.equal(args.p_paid_count,0);
       state.intent.provider_subscription_id = args.p_provider_subscription;
       state.intent.provider_created_at = args.p_provider_created;
+      state.intent.provider_bound_at = new Date().toISOString();
       return {data:{...state.intent}};
     }
   };
@@ -82,9 +110,22 @@ function fixture() {
       if (url.pathname==='/v1/subscriptions'&&options.method==='GET') {
         return {ok:true,json:async()=>({items:state.list})};
       }
+      if (url.pathname==='/v1/subscriptions/sub_Previous/pause' && options.method==='POST') {
+        assert.deepEqual(JSON.parse(options.body),{pause_at:'now'});
+        state.predecessor={...prior,status:'paused',charge_at:null};
+        if(state.pauseTimeout) throw new Error('fixture_pause_timeout');
+        return {ok:true,json:async()=>state.predecessor};
+      }
+      if (url.pathname==='/v1/subscriptions/sub_Previous') {
+        return {ok:true,json:async()=>state.predecessor};
+      }
+      if (url.pathname==='/v1/payments/pay_Previous') {
+        return {ok:true,json:async()=>priorCapture};
+      }
       if (url.pathname==='/v1/invoices') {
-        assert.equal(url.searchParams.get('subscription_id'),validRemote.id);
-        return {ok:true,json:async()=>({items:state.invoices})};
+        const target=url.searchParams.get('subscription_id');
+        assert.ok([validRemote.id,prior.id].includes(target));
+        return {ok:true,json:async()=>({items:target===prior.id?state.predecessorInvoices:state.invoices})};
       }
       if (url.pathname==='/v1/payments/pay_Nominal') {
         return {ok:true,json:async()=>state.payment};
@@ -158,6 +199,23 @@ function fixture() {
   fresh.state.remote={...authenticated,current_start:startAt-1};
   await assert.rejects(verify(),/paid_upgrade_authorization_evidence_mismatch/);
   fresh.state.remote=authenticated;
+  await assert.rejects(verify(),/paid_upgrade_predecessor_hold_required/);
+  const hold=()=>preparePredecessorHold(owner,fresh.deps);
+  fresh.state.predecessorInvoices=[{...priorInvoice,amount_paid:1}];
+  await assert.rejects(hold(),/paid_upgrade_predecessor_evidence_mismatch/);
+  assert.equal(fresh.state.requests.some(r=>r.path.endsWith('/pause')),false);
+  fresh.state.predecessorInvoices=[priorInvoice];
+  fresh.state.predecessor={...prior,status:'paused',charge_at:null};
+  await assert.rejects(hold(),/paid_upgrade_predecessor_pause_unowned/);
+  fresh.state.predecessor=prior;
+  fresh.state.pauseTimeout=true;
+  await assert.rejects(hold(),/fixture_pause_timeout/);
+  const pauseEvidence=await hold();
+  assert.ok(pauseEvidence.predecessor_pause_verified_at);
+  assert.equal(fresh.state.requests.filter(r=>r.path.endsWith('/pause')).length,1);
+  fresh.state.predecessor=prior;
+  await assert.rejects(verify(),/paid_upgrade_predecessor_hold_required/);
+  fresh.state.predecessor={...prior,status:'paused',charge_at:null};
   fresh.state.invoices=[{id:'inv_Nominal',subscription_id:validRemote.id,status:'issued',
     amount:249900,currency:'INR',amount_paid:0,billing_start:startAt}];
   await assert.rejects(verify(),/paid_upgrade_unexpected_mandate_invoice/);
@@ -177,7 +235,7 @@ function fixture() {
   assert.deepEqual(await verify(),verified);
   fresh.state.invoices.push({...fresh.state.invoices[0],id:'inv_DuplicateNominal'});
   await assert.rejects(verify(),/paid_upgrade_unexpected_mandate_invoice/);
-  assert.equal(fresh.state.requests.filter(r=>r.method==='POST').length,1);
+  assert.equal(fresh.state.requests.filter(r=>r.method==='POST'&&r.path==='/v1/subscriptions').length,1);
   console.log('PASS paid upgrade authorization matches bound mandate, blocks recurring charges and keeps capture separate');
   console.log('PASS paid upgrade mandate anchor, independent read-back, no duplicate POST after timeout and stage-only access');
 })().catch(error=>{console.error(error);process.exitCode=1;});

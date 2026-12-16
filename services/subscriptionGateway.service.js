@@ -67,6 +67,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   },
   get:id=>request(`subscriptions/${sid(id)}`),
   cancel:id=>request(`subscriptions/${sid(id)}/cancel`,{cancel_at_cycle_end:false}),
+  pauseSubscription:id=>request(`subscriptions/${sid(id)}/pause`,{pause_at:'now'}),
   async invoices(id) {
    const subscriptionId=sid(id), items=[], seen=new Set();
    // Bound provider work; never return a partial history as complete.
