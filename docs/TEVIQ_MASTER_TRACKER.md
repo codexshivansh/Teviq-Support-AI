@@ -9,6 +9,8 @@ The [adopted program](TEVIQ_MASTER_ENGINEERING_PROGRAM.txt) is the complete Page
 | 3. Global Commerce & International Billing | Queued | [Goal 3 tracker](GLOBAL_COMMERCE_IMPLEMENTATION.md). Start after Goal 2 passes mandatory staging acceptance. |
 | Cross-goal release | Pending | Verify website, dashboard, backend, database, provider records and AI knowledge together. Prepare coordinated release and recovery with explicit founder approval before production activation. |
 
+Goal 1 checkpoint `af3c7c0` adds pre-payment upgrade abort and predecessor recovery. The billing suite, real PostgreSQL resume contention and isolated migration rollback passed. The subsequent Razorpay sandbox probe verified recoverable, cancellable unpaid checkout with a 16-minute link. Keep the 10-minute quote acceptance deadline and verify a separate bounded payment window, including captured and late payments, before enabling checkout. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
