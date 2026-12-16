@@ -2,7 +2,7 @@
 
 Source of truth: the two v1 architecture documents on the user's Desktop, subsequent approved decisions and Goal 1 of the [Teviq Master Engineering Program](TEVIQ_MASTER_ENGINEERING_PROGRAM.txt). Existing first-charge schedule remains 78 hours. Staging only. Production feature flags remain off.
 
-- [x] Phase 1 foundation implemented and locally verified, with staging schema/deployment checks. See `PHASE_1_USAGE_FOUNDATION_REPORT.md`. Hosted funded flow and provider-evidence automation remain activation gates; do not enable funded billing yet.
+- [x] Phase 1 foundation implemented and locally verified, with staging schema/deployment checks. See `PHASE_1_USAGE_FOUNDATION_REPORT.md`. Isolated staging has the funded flags enabled for acceptance. Successful hosted Groq settlement and provider-evidence automation remain production activation gates.
 - [ ] Phase 2: trial eligibility, checkout, cancellation, payments, plan transitions, 48-hour grace and entitlements.
 - [ ] Phase 3: funded wallet recharge, fixed-precision pricing, invoices, refunds and disputes.
 - [ ] Phase 4: spending caps, separate opt-in auto top-up, notifications, pause and recovery.
@@ -14,7 +14,7 @@ Source of truth: the two v1 architecture documents on the user's Desktop, subseq
 ## Current verified state
 
 - Migrations 0064–0070 were applied to isolated staging Supabase. Migration 0068 adds service-only, evidence-recorded reconciliation for unknown Groq outcomes. Migration 0069 prioritizes included tokens released by other reservations before settling a prepaid reservation. Migration 0070 prohibits overlapping cycles for one tenant.
-- Flagged billing reconciliation can record idempotent trial and paid usage cycles. AI_WALLET_FOUNDATION_ENABLED defaults to false.
+- Razorpay Test Mode reactivation verified one capture, signed receipts and one paid usage cycle. The funded meter reserved against that cycle and preserved the hold on an unknown Groq outcome. The flags default off outside explicitly configured staging.
 - Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
 - Existing daily metering regression test passed before wallet activation.
 - Funded SQL reservation now shares one transaction with the existing daily safety check. Groq uses this path only when AI_FUNDED_USAGE_ENABLED, AI_WALLET_FOUNDATION_ENABLED, and AI_TRIAL_METERING_ENABLED are true and a fixed-point rate is configured. Unknown outcomes retain reservations; operator reconciliation requires an evidence reference and is audited. A disposable real PostgreSQL test proved 20 concurrent reservations cannot overspend one tenant across three channels, and caught an included-token release priority bug. A mocked provider-flow test verifies reserve-before-call, actual settlement, unknown outcome hold and no provider call after a rejected reservation. A staging-only worker now scans stale persisted reservations and a protected internal endpoint lists them. It never releases funds automatically. Lifecycle gates, hosted Groq calls and an authoritative provider-evidence workflow remain pending.
@@ -23,7 +23,7 @@ Source of truth: the two v1 architecture documents on the user's Desktop, subseq
 ## Unknown AI usage review
 
 When funded usage is enabled outside production, reservations still in `reserved` or `unknown` after five minutes are logged by the worker. The protected `GET /internal/ai-usage-issues` endpoint lists up to 100 oldest rows. An operator must compare the request with authoritative Groq logs and billing evidence, then record actual token counts and an evidence reference using the service-only `reconcile_unknown_funded_usage` RPC. A missing response or a timeout is not proof of zero usage. The worker does not release or charge credit, and there is no automated provider evidence lookup yet.
-- Customer and admin wallet flows are not deployed.
+- Customer wallet status and usage-aware upgrade estimates are deployed and exercised in authenticated staging. Prepaid recharge, provider-confirmed settlement and financial-review acceptance remain open.
 - Phase 2 timing correction: migration 0071 separates exactly 72 hours of AI trial access from the unchanged 78-hour scheduled first debit. The API now exposes `trialAccessEndsAt` and `firstChargeAt` separately. Staging migration and lifecycle tests pass; dashboard source is updated locally but has pre-existing uncommitted changes and is not deployed.
 - Phase 2 grace foundation: migration 0072 permits a 48-hour prepaid-only grace solely after a previously verified paid cycle and a post-due provider status check showing pending/halted renewal. First trial conversion, cancellation, review cases and the legacy unfunded AI path stay closed. It uses the existing daily limit, never allocates included tokens during grace, and still needs customer spending caps and hosted validation before activation.
 - Phase 2 renewal backfill guard: migration 0073 excludes already wallet-funded AI events from a newly verified paid cycle's legacy usage backfill. A local grace-to-renewal regression proves the new included allowance is untouched by prepaid-funded grace usage; the migration is applied in isolated staging.
