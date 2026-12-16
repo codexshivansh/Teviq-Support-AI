@@ -14,6 +14,36 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
    expire_by:Math.floor(Date.parse(r.reactivation_checkout_expires_at)/1000),
    notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}
   }),
+  createPaidUpgradeMandate({quoteId,subscriptionId,providerPlanId,startAt,expireBy}) {
+   if (!/^plan_[A-Za-z0-9]+$/.test(providerPlanId||'') ||
+       !Number.isSafeInteger(startAt) || !Number.isSafeInteger(expireBy) ||
+       expireBy<=Math.floor(Date.now()/1000) || startAt<=expireBy) {
+    throw new Error('paid_upgrade_mandate_terms_invalid');
+   }
+   return request('subscriptions',{
+    plan_id:providerPlanId,quantity:1,total_count:12,customer_notify:false,
+    start_at:startAt,expire_by:expireBy,
+    notes:{teviq_upgrade_quote_id:quoteId,teviq_subscription_id:subscriptionId}
+   });
+  },
+  async recoverPaidUpgradeMandate(quoteId) {
+   const seen=new Set();
+   let match=null;
+   for(let skip=0;skip<1000;skip+=100) {
+    const page=await request(`subscriptions?count=100&skip=${skip}`);
+    if(!Array.isArray(page.items)||page.items.length>100)throw new Error('upgrade_mandate_lookup_incomplete');
+    for(const item of page.items) {
+     const id=sid(item?.id);
+     if(seen.has(id))throw new Error('upgrade_mandate_lookup_incomplete');
+     seen.add(id);
+     if(item.notes?.teviq_upgrade_quote_id!==quoteId)continue;
+     if(match)throw new Error('duplicate_upgrade_mandates_require_review');
+     match=item;
+    }
+    if(page.items.length<100)return match;
+   }
+   throw new Error('upgrade_mandate_lookup_incomplete');
+  },
   async recoverRenewal(replacementId) {
    const matches=[];
    for(let skip=0;skip<1000;skip+=100){

@@ -14,6 +14,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261216162647_paid_upgrade_quote_evidence.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216192236_fence_paid_upgrade_confirmation.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216192748_bind_verified_paid_upgrade_mandate.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -100,6 +101,29 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await claimUpgrade(secondQuote),'claimed');
  assert.equal(await claimUpgrade(secondQuote),'already_claimed');
  assert.equal(await closeUpgrade(secondQuote),'reconciliation_required');
+ const {rows:[boundTerms]} = await db.query(`select date_trunc('second',q.expires_at) as expires_at,
+   date_trunc('second',i.provider_create_claimed_at) as created_at
+   from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on i.quote_id=q.id
+   where q.id=$1`,[secondQuote.id]);
+ const bind = ({ mandate='sub_StandardQA', paidCount=0, expiry=boundTerms.expires_at, status='created' }={}) =>
+   db.query('select * from bind_paid_upgrade_mandate($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+     [secondQuote.id,'upgrade-qa','upgrade-owner',mandate,'plan_Standard',secondQuote.period_end,
+      expiry,boundTerms.created_at,1,paidCount,status]).then(result=>result.rows[0]);
+ await assert.rejects(bind({mandate:'sub_S'}), /paid_upgrade_mandate_evidence_mismatch/);
+ await assert.rejects(bind({paidCount:1}), /paid_upgrade_mandate_evidence_mismatch/);
+ await assert.rejects(bind({status:'authenticated'}), /paid_upgrade_mandate_evidence_mismatch/);
+ await assert.rejects(bind({expiry:secondQuote.period_end}), /paid_upgrade_mandate_evidence_mismatch/);
+ const boundMandate = await bind();
+ assert.equal(boundMandate.provider_subscription_id,'sub_StandardQA');
+ assert.deepEqual(await bind(),boundMandate);
+ await assert.rejects(bind({mandate:'sub_DuplicateQA'}), /paid_upgrade_mandate_conflict/);
+ const active = (await db.query('select plan_version,provider_subscription_id,paid_until from billing_subscriptions where id=$1',
+   [upgradeSubscription])).rows[0];
+ assert.equal(active.plan_version,'starter-test-v1');
+ assert.equal(active.provider_subscription_id,'sub_S');
+ assert.equal(active.paid_until.getTime(),upgradePeriod.ends_at.getTime());
+ assert.equal(await closeUpgrade(secondQuote),'reconciliation_required');
+
  await assert.rejects(openReplacement(), /paid_upgrade_already_in_progress/);
  await assert.rejects(db.query('update billing_paid_upgrade_intents set provider_create_claimed_at=null'), /permission denied/);
  await db.exec('reset role');
