@@ -134,7 +134,7 @@ async function bindCandidate(owner, { db, gateway, quote, readIntent }, intent, 
   }));
 }
 
-async function readPredecessorEvidence({ db, gateway, subscription, quote }) {
+async function readPredecessorEvidence({ db, gateway, subscription, quote }, { allowRetired = false } = {}) {
   if (subscription.provider_subscription_id !== quote.provider_subscription_id ||
       subscription.plan_version !== quote.current_plan_version ||
       subscription.amount_paise !== quote.current_amount_paise || subscription.currency !== quote.currency ||
@@ -153,10 +153,12 @@ async function readPredecessorEvidence({ db, gateway, subscription, quote }) {
       remote.quantity !== 1 || !Number.isSafeInteger(remote.paid_count) || remote.paid_count < 1 ||
       remote.current_start !== periodStart || remote.current_end !== periodEnd ||
       !((remote.status === 'active' && remote.charge_at === periodEnd) ||
-        (remote.status === 'paused' && remote.charge_at === null)) ||
+        (remote.charge_at === null && (remote.status === 'paused' || (allowRetired && remote.status === 'cancelled')))) ||
       history.complete !== true || !Array.isArray(history.items) ||
       history.items.some(invoice => billing.renewalInvoiceUnresolved(invoice, quote.current_amount_paise) ||
-        (invoice.status === 'paid' && Number.isSafeInteger(invoice.billing_start) && invoice.billing_start >= periodEnd))) {
+        (invoice.status === 'paid' && Number.isSafeInteger(invoice.billing_start) && invoice.billing_start >= periodEnd) ||
+        (invoice.id !== source.invoice_id && billing.isRecurringPaidInvoice(invoice, quote.current_amount_paise) &&
+          (!Number.isSafeInteger(invoice.billing_end) || invoice.billing_end > periodStart)))) {
     throw new Error('paid_upgrade_predecessor_evidence_mismatch');
   }
   const invoice = history.items.find(item => item.id === source.invoice_id);
@@ -239,26 +241,38 @@ async function verifyAuthorization(owner, deps) {
   return readAndRecordAuthorization(owner, await loadUpgrade(owner, deps));
 }
 
+async function readBoundMandate({ gateway, quote }, intent) {
+  if (!SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) throw new Error('paid_upgrade_mandate_not_bound');
+  const remote = await gateway.get(intent.provider_subscription_id);
+  requireMandateEvidence(remote, intent.provider_subscription_id, mandateTerms(quote, intent),
+    quote.provider_subscription_id, PRE_CAPTURE_STATES);
+  return remote;
+}
+
+async function requireAuthorizedMandate({ gateway, quote }, intent, remote) {
+  if (remote.status !== 'authenticated' || remote.charge_at !== Date.parse(quote.period_end) / 1000 ||
+      remote.current_start !== null || remote.current_end !== null ||
+      remote.created_at * 1000 !== Date.parse(intent.provider_created_at)) {
+    throw new Error('paid_upgrade_authorization_evidence_mismatch');
+  }
+  await verifyAuthorizationHistory(gateway, remote.id, quote.currency);
+  return remote;
+}
+
 async function readAndRecordAuthorization(owner, context) {
   const { brandId, userId } = owner;
-  const { db, gateway, quote, readIntent } = context;
+  const { db, quote, readIntent } = context;
   const intent = await readIntent();
   if (intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
   if (intent.closed_unstarted_at || !SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) {
     throw new Error('paid_upgrade_mandate_not_bound');
   }
-  const terms = mandateTerms(quote, intent);
-  const remote = await gateway.get(intent.provider_subscription_id);
-  requireMandateEvidence(remote, intent.provider_subscription_id, terms, quote.provider_subscription_id, PRE_CAPTURE_STATES);
+  const remote = await readBoundMandate(context, intent);
   if (remote.status !== 'authenticated') return { status: remote.status, authorization: null };
-  if (remote.charge_at !== terms.startAt || remote.current_start !== null || remote.current_end !== null ||
-      remote.created_at * 1000 !== Date.parse(intent.provider_created_at)) {
-    throw new Error('paid_upgrade_authorization_evidence_mismatch');
-  }
+  await requireAuthorizedMandate(context, intent, remote);
   if (!intent.predecessor_pause_verified_at || (await readPredecessorEvidence(context)).status !== 'paused') {
     throw new Error('paid_upgrade_predecessor_hold_required');
   }
-  await verifyAuthorizationHistory(gateway, remote.id, quote.currency);
   const authorization = await billing.result(db.rpc('record_paid_upgrade_mandate_authorization', {
     p_quote: quote.id, p_brand: brandId, p_owner: userId, p_provider_subscription: remote.id,
     p_target_provider_plan: remote.plan_id, p_provider_start: new Date(remote.start_at * 1000).toISOString(),
@@ -336,14 +350,72 @@ async function captureProration(context, identity, link) {
 
 async function verifyProrationCapture(owner, deps) {
   const context = await loadUpgrade(owner, deps);
-  const { gateway, quote, readIntent } = context;
+  const { quote, readIntent } = context;
   const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
   const intent = await readIntent();
   if (!intent.proration_claimed_at) throw new Error('paid_upgrade_payment_not_claimed');
   const bound = await bindProrationLink(context, identity, intent);
+  return verifyBoundProrationCapture(context, identity, bound);
+}
+
+async function verifyBoundProrationCapture(context, identity, bound) {
+  const { gateway, quote } = context;
   const id = bound.proration_link_id;
   const link = requireProrationLink(await gateway.paymentLink(id), id, prorationTerms(quote, bound), bound);
   return captureProration(context, identity, link);
+}
+
+async function applyVerifiedUpgrade(owner, deps) {
+  if (process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true') throw new Error('paid_upgrade_usage_cycle_unavailable');
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readIntent, readSubscription } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  const intent = await readIntent();
+  if (intent.applied_at) return intent;
+  if (intent.proration_outcome !== 'captured' || intent.abort_requested_at || intent.proration_partial_review_at ||
+      Date.parse(intent.proration_outcome_at) >= Date.parse(intent.proration_expires_at)) {
+    throw new Error('paid_upgrade_application_requires_review');
+  }
+  const plan = plans.find(p => p.id === quote.target_plan_version);
+  if (!plan || plan.amount_paise !== quote.target_amount_paise || plan.currency !== quote.currency ||
+      await billing.verifiedProviderPlan(plan, gateway) !== intent.target_provider_plan_id) {
+    throw new Error('paid_upgrade_catalog_changed');
+  }
+  await verifyBoundProrationCapture(context, identity, intent);
+  await requireAuthorizedMandate(context, intent, await readBoundMandate(context, intent));
+  let predecessor = await readPredecessorEvidence(context, { allowRetired: true });
+  if (predecessor.status === 'paused') {
+    const attempt = await billing.result(db.rpc('claim_paid_upgrade_retirement', identity));
+    if (attempt === null) throw new Error('paid_upgrade_retirement_pending');
+    const current = await readSubscription();
+    if (current.cancel_requested_at || current.cancelled_at) throw new Error('paid_upgrade_application_requires_review');
+    try {
+      await gateway.cancel(predecessor.id);
+    } catch (error) {
+      if (error.httpStatus === 429) {
+        await billing.result(db.rpc('defer_paid_upgrade_retirement', {
+          ...identity, p_attempt: attempt, p_retry_seconds: error.retryAfterSeconds
+        }));
+      }
+      throw error;
+    }
+    predecessor = await readPredecessorEvidence(context, { allowRetired: true });
+  } else if (!intent.retirement_started_at) {
+    throw new Error('paid_upgrade_retirement_unowned');
+  }
+  if (predecessor.status !== 'cancelled' || !Number.isSafeInteger(predecessor.ended_at)) {
+    throw new Error('paid_upgrade_retirement_pending');
+  }
+  // Cancellation can take time. Verify both the paid checkout and new
+  // future debit again before committing any entitlement or allowance.
+  const captured = await verifyBoundProrationCapture(context, identity, intent);
+  const candidate = await requireAuthorizedMandate(context, intent, await readBoundMandate(context, intent));
+  return billing.result(db.rpc('apply_verified_paid_upgrade', {
+    ...identity, p_predecessor: predecessor.id, p_predecessor_plan: predecessor.plan_id,
+    p_predecessor_start: iso(predecessor.start_at), p_predecessor_ended: iso(predecessor.ended_at),
+    p_candidate: candidate.id, p_charge_at: iso(candidate.charge_at), p_payment: captured.proration_payment_id,
+    p_features: plan.features, p_calls: plan.max_calls_per_day, p_tokens: plan.max_tokens_per_day
+  }));
 }
 
 function prorationClosureArgs(identity, link) {
@@ -498,5 +570,5 @@ async function abort(owner, deps) {
 
 module.exports = {
   enabled, prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
-  reconcileProrationEvent, abort
+  reconcileProrationEvent, abort, applyVerifiedUpgrade
 };

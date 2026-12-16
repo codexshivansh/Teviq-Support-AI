@@ -4,7 +4,8 @@ const express = require('express');
 const billing = require('../services/subscriptionBilling.service');
 const webhooks = require('../services/paidUpgradeWebhook.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture, abort } = require('../services/paidUpgradeMandate.service');
+const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
+  abort, applyVerifiedUpgrade } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -167,8 +168,27 @@ function fixture() {
           assert.equal(args.p_payment,'pay_Proration');
           state.intent.proration_payment_id=args.p_payment;
           state.intent.proration_order_id=args.p_order;
+          state.intent.proration_outcome_at ||= args.p_payment_updated;
         }
         state.intent.proration_outcome=args.p_status || 'captured';
+        return {data:{...state.intent}};
+      }
+      if (name==='claim_paid_upgrade_retirement') {
+        assert.equal(state.intent.proration_outcome,'captured');
+        if (state.intent.retirement_started_at) return {data:null};
+        state.intent.retirement_started_at=new Date().toISOString();
+        return {data:1};
+      }
+      if (name==='apply_verified_paid_upgrade') {
+        assert.ok(state.intent.retirement_started_at);
+        assert.equal(state.predecessor.status,'cancelled');
+        assert.equal(args.p_predecessor,prior.id);
+        assert.equal(args.p_predecessor_ended,new Date(state.predecessor.ended_at*1000).toISOString());
+        assert.equal(args.p_candidate,validRemote.id);
+        assert.equal(args.p_charge_at,quote.period_end);
+        assert.equal(args.p_payment,'pay_Proration');
+        assert.deepEqual(args.p_features,['widget','whatsapp']);
+        state.intent.applied_at=new Date().toISOString();
         return {data:{...state.intent}};
       }
       assert.equal(name,'bind_paid_upgrade_mandate');
@@ -227,6 +247,13 @@ function fixture() {
         assert.deepEqual(JSON.parse(options.body),{pause_at:'now'});
         state.predecessor={...prior,status:'paused',charge_at:null};
         if(state.pauseTimeout) throw new Error('fixture_pause_timeout');
+        return {ok:true,json:async()=>state.predecessor};
+      }
+      if (url.pathname==='/v1/subscriptions/sub_Previous/cancel' && options.method==='POST') {
+        assert.deepEqual(JSON.parse(options.body),{cancel_at_cycle_end:false});
+        assert.ok(state.intent.retirement_started_at);
+        state.predecessor={...prior,status:'cancelled',charge_at:null,ended_at:Math.floor(Date.now()/1000)};
+        if (state.retirementTimeout) throw new Error('fixture_retirement_timeout');
         return {ok:true,json:async()=>state.predecessor};
       }
       if (url.pathname==='/v1/subscriptions/sub_Previous/resume' && options.method==='POST') {
@@ -473,6 +500,33 @@ function fixture() {
   assert.equal((await verifyProrationCapture(owner,capturedLink.deps)).proration_outcome,'captured');
   await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_already_captured/);
   assert.equal(capturedLink.state.requests.some(r=>r.path.endsWith('/cancel')||r.path.endsWith('/resume')),false);
+  await assert.rejects(applyVerifiedUpgrade(owner,capturedLink.deps),/paid_upgrade_usage_cycle_unavailable/);
+  process.env.AI_WALLET_FOUNDATION_ENABLED='true';
+  await assert.rejects(applyVerifiedUpgrade(owner,capturedLink.deps),/paid_upgrade_application_requires_review/);
+  const payableUpgrade=await pausedUpgrade();
+  await prepareProration(owner,paymentTerms,payableUpgrade.deps);
+  const paidAt=payableUpgrade.state.paymentLink.created_at;
+  Object.assign(payableUpgrade.state.paymentLink,{status:'paid',amount_paid:quote.total_paise,order_id:'order_Proration',
+    updated_at:paidAt,payments:[{...paymentAllocation,created_at:paidAt}]});
+  payableUpgrade.state.prorationPayment={...capturedLink.state.prorationPayment,created_at:paidAt};
+  await verifyProrationCapture(owner,payableUpgrade.deps);
+  payableUpgrade.state.remote.charge_at=startAt+1;
+  await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/paid_upgrade_authorization_evidence_mismatch/);
+  payableUpgrade.state.remote.charge_at=startAt;
+  payableUpgrade.state.prorationPayment.amount_refunded=100;
+  await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/paid_upgrade_proration_capture_unverified/);
+  assert.equal(payableUpgrade.state.requests.some(r=>r.path.endsWith('/sub_Previous/cancel')),false);
+  payableUpgrade.state.prorationPayment.amount_refunded=0;
+  payableUpgrade.state.retirementTimeout=true;
+  await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/fixture_retirement_timeout/);
+  assert.equal(payableUpgrade.state.intent.applied_at,undefined);
+  const activeUpgrade=await applyVerifiedUpgrade(owner,payableUpgrade.deps);
+  assert.ok(activeUpgrade.applied_at);
+  const appliedRequestCount=payableUpgrade.state.requests.length;
+  assert.deepEqual(await applyVerifiedUpgrade(owner,payableUpgrade.deps),activeUpgrade);
+  assert.equal(payableUpgrade.state.requests.length,appliedRequestCount);
+  assert.equal(payableUpgrade.state.requests.filter(r=>r.path.endsWith('/sub_Previous/cancel')).length,1);
+  console.log('PASS paid upgrade retirement recovery, fresh candidate/capture verification and application replay');
   console.log('PASS exact proration checkout, ambiguous recovery, and capture-versus-abort safety');
   customerCancelled.state.localStatus.provider_status='cancelled';
   customerCancelled.state.localStatus.cancelled_at=new Date().toISOString();

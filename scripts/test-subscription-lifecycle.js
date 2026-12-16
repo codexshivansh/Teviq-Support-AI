@@ -20,6 +20,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216194707_recover_aborted_paid_upgrade.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216195713_bind_paid_upgrade_proration_checkout.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216200703_record_paid_upgrade_proration_webhooks.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216201454_apply_verified_paid_upgrade_atomically.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -35,6 +36,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  ) returning trial_ends_at as starts_at, trial_ends_at + interval '30 days' as ends_at`, [upgradeSubscription]);
  await db.query(`select apply_verified_subscription_payment($1,'sub_S','pay_UpgradeSource','inv_UpgradeSource',
    99900,'INR',$2,$3,$2)`, [upgradeSubscription, upgradePeriod.starts_at, upgradePeriod.ends_at]);
+ const {rows:[upgradeCycle]}=await db.query(
+   "select record_subscription_usage_cycle($1,'pay_UpgradeSource') as cycle",[upgradeSubscription]);
+ await db.query('update ai_usage_cycles set included_used=400000 where id=$1',[upgradeCycle.cycle]);
  const upgradeQuote = (id, { owner = 'upgrade-owner', brand = 'upgrade-qa', amount = 249900, tax = 1800 } = {}) =>
    db.query('select * from record_paid_upgrade_quote($1,$2,$3,$4,$5,$6,$7,$8)',
      [id, brand, owner, 'standard-test-v1', amount, 'INR', 'test-tax-v1', tax]).then(r => r.rows[0]);
@@ -190,6 +194,60 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await assert.rejects(closeProration(),/paid_upgrade_proration_closure_unverified/);
  await assert.rejects(capture(secondQuote.total_paise-1),/paid_upgrade_proration_capture_unverified/);
  await assert.rejects(receipt('payment_link.paid','captured'),/paid_upgrade_webhook_evidence_missing/);
+
+ // Exercise successful application and its errors without losing the same checkout's abort fixture.
+ const retire=async ()=>(await db.query('select claim_paid_upgrade_retirement($1,$2,$3) as attempt',ownerArgs)).rows[0].attempt;
+ const applyUpgrade=(ended, charge=secondQuote.period_end, features=['widget','whatsapp'])=>db.query(
+   'select * from apply_verified_paid_upgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)',[
+    ...ownerArgs,'sub_S','plan_S',secondQuote.period_start,ended,'sub_StandardQA',charge,'pay_ProrationQA',
+    JSON.stringify(features),30,30000]);
+ const expectedCycle=()=>db.query(`select included_allowance,included_used,included_reserved,source_payment_id,period_end
+   from ai_usage_cycles where id=$1`,[upgradeCycle.cycle]).then(r=>r.rows[0]);
+ const expectUpgradeRejection=async (op,pattern)=>{
+   await db.exec('savepoint rejected_paid_switch');
+   await assert.rejects(op(),pattern);
+   await db.exec('rollback to savepoint rejected_paid_switch');
+   await db.exec('release savepoint rejected_paid_switch');
+ };
+ await assert.rejects(retire(),/paid_upgrade_application_requires_review/);
+ await db.exec('begin');
+ const reservationId=randomUUID();
+ assert.equal((await db.query("select reserve_wallet_usage($1,'upgrade-qa','widget','fixture',200,100000000) as result",
+   [reservationId])).rows[0].result,'allowed');
+ const before=await expectedCycle();
+ await capture();
+ assert.equal(await retire(),1);
+ assert.equal(await retire(),null);
+ const ended=new Date(Math.floor(Date.now()/1000)*1000);
+ await expectUpgradeRejection(()=>applyUpgrade(ended,boundTerms.expires_at),/paid_upgrade_application_evidence_mismatch/);
+ await expectUpgradeRejection(()=>applyUpgrade(ended,secondQuote.period_end,['instagram']),/paid_upgrade_catalog_snapshot_invalid/);
+ await db.query("update billing_subscriptions set cancel_requested_at=clock_timestamp() where id=$1",[upgradeSubscription]);
+ await expectUpgradeRejection(()=>applyUpgrade(ended),/paid_upgrade_application_requires_review/);
+ await db.query("update billing_subscriptions set cancel_requested_at=null, provider_status='cancelled',cancelled_at=clock_timestamp() where id=$1",[upgradeSubscription]);
+ const applied=(await applyUpgrade(ended)).rows[0];
+ assert.ok(applied.applied_at);
+ assert.equal(applied.applied_cycle_id,upgradeCycle.cycle);
+ assert.deepEqual((await applyUpgrade(ended)).rows[0],applied);
+ const after=await expectedCycle();
+ assert.equal(Number(after.included_allowance)-Number(before.included_allowance),Number(secondQuote.included_token_increment));
+ assert.equal(after.included_used,before.included_used);
+ assert.equal(after.included_reserved,before.included_reserved);
+ assert.equal(after.source_payment_id,'pay_UpgradeSource');
+ assert.deepEqual(after.period_end,secondQuote.period_end);
+ const {rows:[switched]}=await db.query(`select plan_version,provider_subscription_id,provider_status,provider_start_at,
+   paid_until,cancelled_at from billing_subscriptions where id=$1`,[upgradeSubscription]);
+ assert.equal(switched.plan_version,'standard-test-v1');
+ assert.equal(switched.provider_subscription_id,'sub_StandardQA');
+ assert.equal(switched.provider_status,'authenticated');
+ assert.deepEqual(switched.provider_start_at,secondQuote.period_end);
+ assert.deepEqual(switched.paid_until,secondQuote.period_end);
+ assert.equal(switched.cancelled_at,null);
+ assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','whatsapp') as allowed")).rows[0].allowed,true);
+ assert.equal(Number((await db.query('select count(*) as n from billing_subscription_payments where subscription_id=$1',[upgradeSubscription])).rows[0].n),1);
+ assert.ok(await openReplacement(),'an applied upgrade releases the plan-change fence');
+ await db.exec('rollback');
+ console.log('PASS atomic paid upgrade preserves paid-through date, settled usage, reservations and invoice history');
+
  await assert.rejects(abort([secondQuote.id,'upgrade-qa','other-owner']),/query returned no rows/);
  await assert.rejects(closed(),/paid_upgrade_candidate_closure_unverified/);
  assert.ok((await abort()).abort_requested_at);

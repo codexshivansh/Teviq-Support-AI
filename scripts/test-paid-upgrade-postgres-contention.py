@@ -43,7 +43,9 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
             plan_version text, amount_paise integer, currency text,
             cancel_requested_at timestamptz, cancelled_at timestamptz,
             review_required boolean default false, renewal_charge_review_required boolean default false,
-            subscription_refund_review_required boolean default false, last_checked_at timestamptz
+            subscription_refund_review_required boolean default false, last_checked_at timestamptz,
+            provider_start_at timestamptz, trial_ends_at timestamptz, features jsonb default '["widget"]',
+            max_calls_per_day integer default 30, max_tokens_per_day integer default 30000
           );
           create table billing_subscription_payments (
             payment_id text primary key, subscription_id uuid references billing_subscriptions(id),
@@ -52,6 +54,15 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
           create table billing_mandate_replacements (
             id uuid primary key, subscription_id uuid references billing_subscriptions(id),
             activated_at timestamptz, closed_at timestamptz, provider_subscription_id text
+          );
+          create table ai_trial_limits (
+            brand_id text primary key, enabled boolean, access_mode text, starts_at timestamptz, ends_at timestamptz,
+            max_calls_per_day integer, max_tokens_per_day integer
+          );
+          create table ai_usage_cycles (
+            id uuid primary key default gen_random_uuid(), brand_id text, subscription_id uuid,
+            source_payment_id text, cycle_kind text, period_start timestamptz, period_end timestamptz,
+            included_allowance bigint, included_used bigint, included_reserved bigint
           );
           create function subscription_token_allowance(plan text, trial boolean)
           returns bigint language sql immutable as $$
@@ -64,7 +75,9 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                      "20261216193243_record_verified_upgrade_authorization.sql",
                      "20261216194105_verify_paid_upgrade_predecessor_hold.sql",
                      "20261216194707_recover_aborted_paid_upgrade.sql",
-                     "20261216195713_bind_paid_upgrade_proration_checkout.sql"):
+                     "20261216195713_bind_paid_upgrade_proration_checkout.sql",
+                     "20261216200703_record_paid_upgrade_proration_webhooks.sql",
+                     "20261216201454_apply_verified_paid_upgrade_atomically.sql"):
             sql((ROOT / "supabase/migrations" / file).read_text())
 
         def fixture(brand, count):
@@ -209,5 +222,53 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                 assert result.count("blocked") == 1, result
 
         print("PASS PostgreSQL: checkout claims, capture versus closure, competing mandates and predecessor resumes")
+
+        switch_sub, [upgrade] = fixture("switch", 1)
+        assert confirm(upgrade, "switch") == str(upgrade)
+        sql(f"""
+          update billing_subscriptions set provider_start_at=paid_until-interval '30 days' where id='{switch_sub}';
+          insert into ai_trial_limits select brand_id,true,'paid',provider_start_at,paid_until,30,30000
+            from billing_subscriptions where id='{switch_sub}';
+          insert into ai_usage_cycles(brand_id,subscription_id,source_payment_id,cycle_kind,period_start,period_end,
+              included_allowance,included_used,included_reserved)
+            select brand_id,id,'pay_switch','paid',provider_start_at,paid_until,1000000,400000,100 from billing_subscriptions
+            where id='{switch_sub}';
+          select claim_paid_upgrade_mandate_creation('{upgrade}','switch','owner');
+          select bind_paid_upgrade_mandate(q.id,'switch','owner','sub_SwitchTarget','plan_Standard',
+            q.period_end,date_trunc('second',q.expires_at),date_trunc('second',i.provider_create_claimed_at),1,0,'created')
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{upgrade}';
+          select claim_paid_upgrade_predecessor_pause('{upgrade}','switch','owner');
+          select record_paid_upgrade_predecessor_pause(q.id,'switch','owner','sub_Starter','plan_Starter','paused',
+            q.period_start,q.period_end,null,q.source_payment_id)
+          from billing_paid_upgrade_quotes q where q.id='{upgrade}';
+          select record_paid_upgrade_mandate_authorization(q.id,'switch','owner','sub_SwitchTarget','plan_Standard',
+            q.period_end,q.period_end,date_trunc('second',q.expires_at),i.provider_created_at,'authenticated',0)
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{upgrade}';
+          select claim_paid_upgrade_proration(q.id,'switch','owner','paid-upgrade-payment-v1',q.total_paise,q.currency)
+          from billing_paid_upgrade_quotes q where q.id='{upgrade}';
+          select bind_paid_upgrade_proration(q.id,'switch','owner','plink_Switch','tu_' || replace(q.id::text,'-',''),
+            q.total_paise,q.currency,i.proration_expires_at,date_trunc('second',i.proration_claimed_at))
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{upgrade}';
+          select record_paid_upgrade_proration_capture(q.id,'switch','owner',i.proration_link_id,'pay_SwitchCapture',
+            'order_SwitchCapture',q.total_paise,q.currency,i.proration_provider_created_at,i.proration_provider_created_at)
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{upgrade}';
+        """)
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            retirements=list(pool.map(lambda _: sql(
+                f"select claim_paid_upgrade_retirement('{upgrade}','switch','owner');"),range(16)))
+        assert retirements.count("1") == 1 and retirements.count("") == 15, retirements
+        apply=f"""select (apply_verified_paid_upgrade(q.id,'switch','owner','sub_Starter','plan_Starter',
+          q.period_start,date_trunc('second',i.retirement_started_at),'sub_SwitchTarget',q.period_end,
+          'pay_SwitchCapture','["widget","whatsapp"]',30,30000)).applied_at
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{upgrade}';"""
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            applications=list(pool.map(lambda _: sql(apply),range(16)))
+        assert len(set(applications)) == 1 and applications[0], applications
+        assert sql(f"""select c.included_allowance=1000000+q.included_token_increment
+            and c.included_used=400000 and c.included_reserved=100 and c.period_end=q.period_end
+            and s.paid_until=q.period_end and s.provider_subscription_id='sub_SwitchTarget'
+            from billing_paid_upgrade_quotes q join ai_usage_cycles c on c.subscription_id=q.subscription_id
+            join billing_subscriptions s on q.subscription_id=s.id where q.id='{upgrade}';""") == "t"
+        print("PASS PostgreSQL: 16 competing retirement claims and 16 replays preserve one allowance increment")
     finally:
         run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
