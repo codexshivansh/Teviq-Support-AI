@@ -18,6 +18,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216193243_record_verified_upgrade_authorization.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216194105_verify_paid_upgrade_predecessor_hold.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216194707_recover_aborted_paid_upgrade.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216195713_bind_paid_upgrade_proration_checkout.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -163,15 +164,47 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const finish=(status='active',anchor=secondQuote.period_end)=>db.query(
    'select * from finish_paid_upgrade_abort($1,$2,$3,$4,$5,$6,$7,$8)',[
      ...ownerArgs,'sub_S',status,anchor,secondQuote.period_start,secondQuote.period_end]);
+ const claimProration=async (total=secondQuote.total_paise)=>(await db.query(
+   'select claim_paid_upgrade_proration($1,$2,$3,$4,$5,$6) as reply',
+   [...ownerArgs,'paid-upgrade-payment-v1',total,secondQuote.currency])).rows[0].reply;
+ await assert.rejects(claimProration(secondQuote.total_paise+1),/paid_upgrade_proration_consent_mismatch/);
+ const {claimed,intent:paymentIntent}=await claimProration();
+ assert.equal(claimed,true);
+ assert.equal((await claimProration()).claimed,false);
+ assert.ok(Date.parse(paymentIntent.proration_expires_at)>secondQuote.expires_at.getTime());
+ const linkCreated=new Date(Math.floor(Date.parse(paymentIntent.proration_claimed_at)/1000)*1000);
+ const ref='tu_'+secondQuote.id.replaceAll('-','');
+ const bindProration=(reference=ref)=>db.query('select * from bind_paid_upgrade_proration($1,$2,$3,$4,$5,$6,$7,$8,$9)',[
+   ...ownerArgs,'plink_UpgradeQA',reference,secondQuote.total_paise,secondQuote.currency,paymentIntent.proration_expires_at,linkCreated]);
+ const closeProration=(paid=0)=>db.query('select * from record_paid_upgrade_proration_closed($1,$2,$3,$4,$5,$6,$7)',[
+   ...ownerArgs,'plink_UpgradeQA','cancelled',paid,linkCreated]);
+ const capture=(total=secondQuote.total_paise)=>db.query(
+   'select * from record_paid_upgrade_proration_capture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[
+     ...ownerArgs,'plink_UpgradeQA','pay_ProrationQA','order_ProrationQA',total,'INR',linkCreated,linkCreated]);
+ await assert.rejects(bindProration('foreign'),/paid_upgrade_payment_link_mismatch/);
+ assert.equal((await bindProration()).rows[0].proration_link_id,'plink_UpgradeQA');
+ await assert.rejects(closeProration(),/paid_upgrade_proration_closure_unverified/);
+ await assert.rejects(capture(secondQuote.total_paise-1),/paid_upgrade_proration_capture_unverified/);
  await assert.rejects(abort([secondQuote.id,'upgrade-qa','other-owner']),/query returned no rows/);
  await assert.rejects(closed(),/paid_upgrade_candidate_closure_unverified/);
  assert.ok((await abort()).abort_requested_at);
  assert.deepEqual(await abort(),await abort());
+ await assert.rejects(claimProration(),/paid_upgrade_payment_ineligible/);
  await assert.rejects(authorizeUpgrade(),/paid_upgrade_quote_stale/);
  await assert.rejects(resume(),/paid_upgrade_predecessor_resume_ineligible/);
  await assert.rejects(closed('authenticated'),/paid_upgrade_candidate_closure_unverified/);
  await assert.rejects(closed('cancelled','sub_S'),/paid_upgrade_candidate_closure_unverified/);
  await assert.rejects(closed('cancelled','sub_StandardQA',1),/paid_upgrade_candidate_closure_unverified/);
+ await assert.rejects(closed(),/paid_upgrade_abort_requires_unpaid_checkout/);
+ await assert.rejects(closeProration(1),/paid_upgrade_proration_closure_unverified/);
+ await db.exec('begin');
+ const captureProof=(await capture()).rows[0];
+ assert.equal(captureProof.proration_outcome,'captured');
+ assert.deepEqual((await capture()).rows[0],captureProof);
+ assert.equal((await db.query('select provider_subscription_id from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].provider_subscription_id,'sub_S');
+ await db.exec('rollback');
+ assert.equal((await closeProration()).rows[0].proration_outcome,'cancelled');
+ await assert.rejects(capture(),/paid_upgrade_proration_capture_conflict/);
  assert.ok((await closed()).rows[0].abort_candidate_closed_at);
  await assert.rejects(finish(),/paid_upgrade_abort_predecessor_unverified/);
  await assert.rejects(openReplacement(),/paid_upgrade_already_in_progress/);
@@ -196,6 +229,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('reset role');
  console.log('PASS exact paid upgrade consent, mutually exclusive mandates, stale-state checks and durable create claim');
  console.log('PASS upgrade abort evidence, predecessor restoration and atomic retry fencing');
+ console.log('PASS proration consent, exact link binding, capture replay and abort exclusion');
  await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1', [upgradeSubscription]);
  await assert.rejects(upgradeQuote(randomUUID()), /paid_upgrade_quote_ineligible/);
  console.log('PASS immutable paid upgrade quote, exact proration and tax, replay and owner isolation');

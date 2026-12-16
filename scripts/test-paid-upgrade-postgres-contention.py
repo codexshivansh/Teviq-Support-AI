@@ -63,7 +63,8 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                      "20261216192748_bind_verified_paid_upgrade_mandate.sql",
                      "20261216193243_record_verified_upgrade_authorization.sql",
                      "20261216194105_verify_paid_upgrade_predecessor_hold.sql",
-                     "20261216194707_recover_aborted_paid_upgrade.sql"):
+                     "20261216194707_recover_aborted_paid_upgrade.sql",
+                     "20261216195713_bind_paid_upgrade_proration_checkout.sql"):
             sql((ROOT / "supabase/migrations" / file).read_text())
 
         def fixture(brand, count):
@@ -116,7 +117,61 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
           select record_paid_upgrade_predecessor_pause(q.id,'upgrade','owner','sub_Starter','plan_Starter','paused',
             q.period_start,q.period_end,null,q.source_payment_id)
           from billing_paid_upgrade_quotes q where q.id='{winner}';
+          select record_paid_upgrade_mandate_authorization(q.id,'upgrade','owner','sub_Replacement','plan_Standard',
+            q.period_end,q.period_end,date_trunc('second',q.expires_at),i.provider_created_at,'authenticated',0)
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{winner}';
+        """)
+        claim_payment = f"""select (claim_paid_upgrade_proration(q.id,'upgrade','owner',
+          'paid-upgrade-payment-v1',q.total_paise,q.currency)->>'claimed')
+          from billing_paid_upgrade_quotes q where q.id='{winner}';"""
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            payment_claims = list(pool.map(lambda _: sql(claim_payment), range(16)))
+        assert payment_claims.count("true") == 1 and payment_claims.count("false") == 15, payment_claims
+        sql(f"""
+          select bind_paid_upgrade_proration(q.id,'upgrade','owner','plink_Contention',
+            'tu_' || replace(q.id::text,'-',''),q.total_paise,q.currency,
+            i.proration_expires_at,date_trunc('second',i.proration_claimed_at))
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{winner}';
           select request_paid_upgrade_abort('{winner}','upgrade','owner');
+        """)
+        def settle_link(statement):
+            try:
+                return sql(statement)
+            except subprocess.CalledProcessError as error:
+                if not any(code in error.stderr for code in (
+                    "paid_upgrade_proration_capture_conflict", "paid_upgrade_proration_closure_unverified"
+                )):
+                    raise
+                return "blocked"
+
+        def link_outcome(outcome):
+            args = "'plink_Contention','cancelled',0,date_trunc('second',clock_timestamp())"
+            rpc = "record_paid_upgrade_proration_closed"
+            if outcome == "captured":
+                rpc = "record_paid_upgrade_proration_capture"
+                args = ("'plink_Contention','pay_Upgrade','order_Upgrade',q.total_paise,q.currency,"
+                        "i.proration_provider_created_at,date_trunc('second',clock_timestamp())")
+            return settle_link(f"""select ({rpc}(q.id,'upgrade','owner',{args})).proration_outcome
+              from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{winner}';""")
+
+        # Ensure the resume test below exercises the unpaid winner while both
+        # outcome paths attempt to enter through their production row locks.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(link_outcome, ["cancelled", "captured"]))
+        assert outcomes.count("blocked") == 1, outcomes
+        if "captured" in outcomes:
+            try:
+                sql(f"select record_paid_upgrade_candidate_closed('{winner}','upgrade','owner','sub_Replacement','cancelled',0);")
+            except subprocess.CalledProcessError as error:
+                assert "paid_upgrade_abort_requires_unpaid_checkout" in error.stderr
+            else:
+                raise AssertionError("capture allowed predecessor recovery")
+            # Reset only disposable fixture data to cover the other branch.
+            sql(f"""update billing_paid_upgrade_intents set proration_outcome=null,proration_outcome_at=null,
+              proration_verified_at=null,proration_payment_id=null,proration_order_id=null,proration_payment_created_at=null
+              where quote_id='{winner}';""")
+            assert link_outcome("cancelled") == "cancelled"
+        sql(f"""
           select record_paid_upgrade_candidate_closed('{winner}','upgrade','owner','sub_Replacement','cancelled',0);
         """)
         resume = f"select claim_paid_upgrade_predecessor_resume('{winner}','upgrade','owner');"
@@ -153,6 +208,6 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                 result = [upgrade.result(), replacement.result()]
                 assert result.count("blocked") == 1, result
 
-        print("PASS PostgreSQL: upgrade creation, competing replacements, and 16 contenders for each of two resume attempts")
+        print("PASS PostgreSQL: checkout claims, capture versus closure, competing mandates and predecessor resumes")
     finally:
         run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")

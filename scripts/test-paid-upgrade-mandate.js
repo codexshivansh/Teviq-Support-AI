@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { prepare, preparePredecessorHold, verifyAuthorization, abort } = require('../services/paidUpgradeMandate.service');
+const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture, abort } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -11,7 +11,7 @@ const startAt = now + 86400;
 const expireBy = now + 600;
 const quote = {
   id: quoteId, subscription_id: subscriptionId, owner_user_id: owner.userId,
-  target_plan_version: 'standard-test-v1', target_amount_paise: 249900, currency: 'INR',
+  target_plan_version: 'standard-test-v1', target_amount_paise: 249900, total_paise:5900, currency: 'INR',
   provider_subscription_id: 'sub_Previous', period_end: new Date(startAt*1000).toISOString(),
   expires_at: new Date(expireBy*1000+123).toISOString()
 };
@@ -27,6 +27,9 @@ const priorCapture = {id:'pay_Previous',order_id:'order_Previous',status:'captur
 const prior = {id:'sub_Previous',plan_id:'plan_Starter',start_at:oldStart,current_start:oldStart,
   current_end:startAt,charge_at:startAt,status:'active',paid_count:1,quantity:1};
 const initial = { quote_id: quoteId, subscription_id: subscriptionId, target_provider_plan_id: 'plan_Standard' };
+const paymentTerms = {consent:'paid-upgrade-payment-v1',totalPaise:quote.total_paise,currency:'INR'};
+const linkRef = 'tu_'+quoteId.replaceAll('-','');
+const linkId = 'plink_Proration';
 const validRemote = {
   id: 'sub_New', plan_id: 'plan_Standard', start_at: startAt, expire_by: expireBy, created_at: now,
   quantity: 1, paid_count: 0, status: 'created', current_start:null, current_end:null, charge_at:null,
@@ -62,11 +65,13 @@ function fixture() {
       assert.equal(args.p_brand, owner.brandId);
       assert.equal(args.p_owner, owner.userId);
       if (name==='request_paid_upgrade_abort') {
+        if (state.intent.proration_outcome==='captured') return {error:new Error('paid_upgrade_proration_already_captured')};
         state.intent.abort_requested_at ||= new Date().toISOString();
         if (!state.intent.provider_create_claimed_at) state.intent.closed_unstarted_at ||= state.intent.abort_requested_at;
         return {data:{...state.intent}};
       }
       if (name==='record_paid_upgrade_candidate_closed') {
+        if (state.intent.proration_claimed_at) assert.ok(['cancelled','expired'].includes(state.intent.proration_outcome));
         assert.equal(args.p_candidate,validRemote.id);
         assert.ok(['cancelled','expired'].includes(args.p_status));
         assert.equal(args.p_paid_count,0);
@@ -119,6 +124,34 @@ function fixture() {
         state.intent.mandate_authorization_verified_at ||= new Date().toISOString();
         return {data:{...state.intent}};
       }
+      if (name==='claim_paid_upgrade_proration') {
+        if (args.p_consent!==paymentTerms.consent || args.p_total!==paymentTerms.totalPaise || args.p_currency!==paymentTerms.currency) {
+          return {error:new Error('paid_upgrade_proration_consent_mismatch')};
+        }
+        assert.ok(state.intent.mandate_authorization_verified_at);
+        if (state.intent.abort_requested_at) return {error:new Error('paid_upgrade_payment_ineligible')};
+        const claim=!state.intent.proration_claimed_at;
+        state.intent.proration_claimed_at ||= new Date().toISOString();
+        state.intent.proration_expires_at ||= new Date((now+960)*1000).toISOString();
+        return {data:{claimed:claim,intent:{...state.intent}}};
+      }
+      if (name==='bind_paid_upgrade_proration') {
+        assert.equal(args.p_link,linkId);
+        assert.equal(args.p_reference,linkRef);
+        state.intent.proration_link_id=args.p_link;
+        state.intent.proration_provider_created_at=args.p_created;
+        return {data:{...state.intent}};
+      }
+      if (name==='record_paid_upgrade_proration_closed' || name==='record_paid_upgrade_proration_capture') {
+        assert.equal(args.p_link,linkId);
+        if (name.endsWith('_closed')) assert.equal(args.p_paid,0);
+        else {
+          assert.equal(args.p_amount,quote.total_paise);
+          assert.equal(args.p_payment,'pay_Proration');
+        }
+        state.intent.proration_outcome=args.p_status || 'captured';
+        return {data:{...state.intent}};
+      }
       assert.equal(name,'bind_paid_upgrade_mandate');
       assert.equal(args.p_provider_subscription,validRemote.id);
       assert.equal(args.p_paid_count,0);
@@ -136,6 +169,33 @@ function fixture() {
       state.requests.push({ path:url.pathname, method:options.method, body:options.body&&JSON.parse(options.body) });
       if (url.pathname==='/v1/plans/plan_Standard') {
         return {ok:true,json:async()=>({period:'monthly',interval:1,item:{amount:249900,currency:'INR'}})};
+      }
+      if (url.pathname==='/v1/payment_links' && options.method==='POST') {
+        const body=JSON.parse(options.body);
+        assert.equal(body.reference_id,linkRef);
+        assert.equal(body.expire_by,now+960);
+        assert.equal(body.amount,quote.total_paise);
+        assert.equal(body.accept_partial,false);
+        assert.deepEqual(body.notify,{sms:false,email:false});
+        state.paymentLink={...body,id:linkId,status:'created',amount_paid:0,
+          created_at:Math.floor(Date.parse(state.intent.proration_claimed_at)/1000),payments:null};
+        if (state.linkTimeout) throw new Error('fixture_link_timeout');
+        return {ok:true,json:async()=>({id:linkId})};
+      }
+      if (url.pathname==='/v1/payment_links' && options.method==='GET') {
+        assert.equal(url.searchParams.get('reference_id'),linkRef);
+        return {ok:true,json:async()=>({payment_links:state.linkList || [state.paymentLink]})};
+      }
+      if (url.pathname===`/v1/payment_links/${linkId}`) {
+        return {ok:true,json:async()=>state.paymentLink};
+      }
+      if (url.pathname===`/v1/payment_links/${linkId}/cancel` && options.method==='POST') {
+        state.paymentLink={...state.paymentLink,status:'cancelled',cancelled_at:state.paymentLink.created_at};
+        if (state.linkCancelTimeout) throw new Error('fixture_link_cancel_timeout');
+        return {ok:true,json:async()=>state.paymentLink};
+      }
+      if (url.pathname==='/v1/payments/pay_Proration') {
+        return {ok:true,json:async()=>state.prorationPayment};
       }
       if (url.pathname==='/v1/subscriptions'&&options.method==='POST') {
         if (state.timeout) throw new Error('fixture_timeout');
@@ -359,6 +419,42 @@ function fixture() {
   customerCancelled.state.cancelOnResumeClaim=true;
   await assert.rejects(abort(owner,customerCancelled.deps),/paid_upgrade_predecessor_cancellation_pending/);
   assert.equal(customerCancelled.state.requests.some(r=>r.path.endsWith('/resume')),false);
+
+  const unknownLink=await pausedUpgrade();
+  unknownLink.state.linkTimeout=true;
+  await assert.rejects(prepareProration(owner,{...paymentTerms,totalPaise:1},unknownLink.deps),/paid_upgrade_proration_consent_mismatch/);
+  await assert.rejects(prepareProration(owner,paymentTerms,unknownLink.deps),/fixture_link_timeout/);
+  unknownLink.state.linkList=[];
+  await assert.rejects(abort(owner,unknownLink.deps),/paid_upgrade_payment_link_recovery_pending/);
+  assert.equal(unknownLink.state.requests.some(r=>r.path.endsWith('/cancel')),false);
+  unknownLink.state.linkList=[unknownLink.state.paymentLink,unknownLink.state.paymentLink];
+  await assert.rejects(abort(owner,unknownLink.deps),/duplicate_upgrade_payment_links_require_review/);
+  unknownLink.state.linkList=[unknownLink.state.paymentLink];
+  unknownLink.state.linkCancelTimeout=true;
+  await assert.rejects(abort(owner,unknownLink.deps),/fixture_link_cancel_timeout/);
+  assert.equal(unknownLink.state.requests.some(r=>r.path.endsWith('/sub_New/cancel')),false);
+  assert.equal((await abort(owner,unknownLink.deps)).abort_predecessor_outcome,'active');
+  assert.equal(unknownLink.state.requests.filter(r=>r.path==='/v1/payment_links'&&r.method==='POST').length,1);
+  assert.equal(unknownLink.state.requests.filter(r=>r.path.endsWith('/plink_Proration/cancel')).length,1);
+
+  const capturedLink=await pausedUpgrade();
+  const boundLink=await prepareProration(owner,paymentTerms,capturedLink.deps);
+  assert.equal(boundLink.proration_link_id,linkId);
+  assert.deepEqual(await prepareProration(owner,paymentTerms,capturedLink.deps),boundLink);
+  const checkoutTime=capturedLink.state.paymentLink.created_at;
+  const paymentAllocation={payment_id:'pay_Proration',created_at:checkoutTime,
+    amount:quote.total_paise,status:'captured'};
+  Object.assign(capturedLink.state.paymentLink,{status:'paid',amount_paid:quote.total_paise,
+    order_id:'order_Proration',updated_at:checkoutTime,payments:[paymentAllocation]});
+  capturedLink.state.prorationPayment={id:'pay_Proration',order_id:'order_Proration',amount:quote.total_paise,
+    currency:'INR',captured:true,status:'captured',amount_refunded:1,created_at:checkoutTime};
+  await assert.rejects(verifyProrationCapture(owner,capturedLink.deps),/paid_upgrade_proration_capture_unverified/);
+  await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_capture_unverified/);
+  capturedLink.state.prorationPayment.amount_refunded=0;
+  assert.equal((await verifyProrationCapture(owner,capturedLink.deps)).proration_outcome,'captured');
+  await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_already_captured/);
+  assert.equal(capturedLink.state.requests.some(r=>r.path.endsWith('/cancel')||r.path.endsWith('/resume')),false);
+  console.log('PASS exact proration checkout, ambiguous recovery, and capture-versus-abort safety');
   customerCancelled.state.localStatus.provider_status='cancelled';
   customerCancelled.state.localStatus.cancelled_at=new Date().toISOString();
   customerCancelled.state.predecessor={...prior,status:'cancelled',charge_at:null};

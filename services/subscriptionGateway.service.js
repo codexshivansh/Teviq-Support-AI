@@ -16,6 +16,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   return response.json();
  }
  const sid=id=>{if(!/^sub_[a-zA-Z0-9]+$/.test(id||''))throw new Error('invalid_subscription');return id;};
+ const paymentLinkId=id=>{if(!/^plink_[A-Za-z0-9]+$/.test(id||''))throw new Error('invalid_payment_link');return id;};
  return {keyId,
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
   create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),
@@ -80,6 +81,24 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   cancel:id=>request(`subscriptions/${sid(id)}/cancel`,{cancel_at_cycle_end:false}),
   pauseSubscription:id=>request(`subscriptions/${sid(id)}/pause`,{pause_at:'now'}),
   resumeSubscription:id=>request(`subscriptions/${sid(id)}/resume`,{resume_at:'now'}),
+  createPaidUpgradePaymentLink({quoteId,subscriptionId,reference,amount,currency,expiresAt}) {
+   return request('payment_links',{
+    amount,currency,reference_id:reference,expire_by:expiresAt,description:'Teviq plan upgrade',
+    accept_partial:false,notify:{sms:false,email:false},reminder_enable:false,
+    notes:{teviq_upgrade_quote_id:quoteId,teviq_subscription_id:subscriptionId}
+   });
+  },
+  async recoverPaidUpgradePaymentLink(reference) {
+   if(!/^tu_[a-f0-9]{32}$/.test(reference||''))throw new Error('invalid_payment_link_reference');
+   const result=await request(`payment_links?reference_id=${reference}`);
+   if(!Array.isArray(result.payment_links) || result.payment_links.some(link=>link?.reference_id!==reference)) {
+    throw new Error('paid_upgrade_payment_lookup_incomplete');
+   }
+   if(result.payment_links.length>1)throw new Error('duplicate_upgrade_payment_links_require_review');
+   return result.payment_links[0] || null;
+  },
+  paymentLink:id=>request(`payment_links/${paymentLinkId(id)}`),
+  cancelPaymentLink:id=>request(`payment_links/${paymentLinkId(id)}/cancel`,{}),
   async invoices(id) {
    const subscriptionId=sid(id), items=[], seen=new Set();
    // Bound provider work; never return a partial history as complete.

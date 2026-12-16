@@ -2,6 +2,9 @@ const billing = require('./subscriptionBilling.service');
 const { plans } = require('./billingCatalog.service');
 
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
+const PAYMENT_LINK_ID = /^plink_[A-Za-z0-9]+$/;
+const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
+const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PRE_AUTHORIZATION_STATES = new Set(['created', 'expired', 'cancelled']);
 const CLOSED_STATES = new Set(['expired', 'cancelled']);
@@ -23,6 +26,32 @@ function mandateTerms(quote, intent) {
     startAt,
     expireBy
   };
+}
+
+function prorationTerms(quote, intent) {
+  return {
+    quoteId: quote.id,
+    subscriptionId: quote.subscription_id,
+    reference: `tu_${quote.id.replaceAll('-', '').toLowerCase()}`,
+    amount: quote.total_paise,
+    currency: quote.currency,
+    expiresAt: Date.parse(intent.proration_expires_at) / 1000
+  };
+}
+
+function requireProrationLink(link, id, terms, intent) {
+  if (!link || link.id !== id || !PAYMENT_LINK_ID.test(id || '') || link.reference_id !== terms.reference ||
+      link.amount !== terms.amount || link.currency !== terms.currency || link.expire_by !== terms.expiresAt ||
+      link.accept_partial !== false || link.notify?.sms !== false || link.notify?.email !== false ||
+      link.notify?.whatsapp === true || link.reminder_enable !== false ||
+      !Number.isSafeInteger(link.created_at) || link.created_at < Math.floor(Date.parse(intent.proration_claimed_at) / 1000) ||
+      link.created_at >= terms.expiresAt ||
+      (intent.proration_provider_created_at && link.created_at * 1000 !== Date.parse(intent.proration_provider_created_at)) ||
+      link.notes?.teviq_upgrade_quote_id !== terms.quoteId ||
+      link.notes?.teviq_subscription_id !== terms.subscriptionId) {
+    throw new Error('paid_upgrade_payment_link_mismatch');
+  }
+  return link;
 }
 
 function requireMandateEvidence(remote, mandateId, terms, predecessorId, allowedStates) {
@@ -206,8 +235,11 @@ async function verifyAuthorizationHistory(gateway, mandateId, currency) {
 }
 
 async function verifyAuthorization(owner, deps) {
+  return readAndRecordAuthorization(owner, await loadUpgrade(owner, deps));
+}
+
+async function readAndRecordAuthorization(owner, context) {
   const { brandId, userId } = owner;
-  const context = await loadUpgrade(owner, deps);
   const { db, gateway, quote, readIntent } = context;
   const intent = await readIntent();
   if (intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
@@ -235,6 +267,110 @@ async function verifyAuthorization(owner, deps) {
     p_provider_status: remote.status, p_paid_count: remote.paid_count
   }));
   return { status: 'authenticated', authorization };
+}
+
+async function bindProrationLink(context, identity, intent, candidate) {
+  const { db, gateway, quote, readIntent } = context;
+  if (intent.proration_link_id) return intent;
+  const terms = prorationTerms(quote, intent);
+  if (!candidate) {
+    const latest = await readIntent();
+    if (latest.proration_link_id) return latest;
+    candidate = await gateway.recoverPaidUpgradePaymentLink(terms.reference);
+    if (!candidate) throw new Error('paid_upgrade_payment_link_recovery_pending');
+  }
+  if (!PAYMENT_LINK_ID.test(candidate.id || '')) throw new Error('paid_upgrade_payment_link_mismatch');
+  const link = requireProrationLink(await gateway.paymentLink(candidate.id), candidate.id, terms, intent);
+  return billing.result(db.rpc('bind_paid_upgrade_proration', {
+    ...identity, p_link: link.id, p_reference: link.reference_id, p_amount: link.amount, p_currency: link.currency,
+    p_expires: iso(link.expire_by), p_created: iso(link.created_at)
+  }));
+}
+
+async function prepareProration(owner, { consent, totalPaise, currency }, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readIntent } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  let intent = await readIntent();
+  if (!intent.proration_claimed_at) {
+    const authorization = await readAndRecordAuthorization(owner, context);
+    if (!authorization.authorization) throw new Error('paid_upgrade_authorization_required');
+  }
+  const claim = await billing.result(db.rpc('claim_paid_upgrade_proration', {
+    ...identity, p_consent: consent, p_total: totalPaise, p_currency: currency
+  }));
+  intent = claim.intent;
+  let candidate;
+  if (claim.claimed) candidate = await gateway.createPaidUpgradePaymentLink(prorationTerms(quote, intent));
+  // This internal step returns provider identity only. Checkout delivery is
+  // gated until signed event processing and the entitlement commit are wired.
+  return bindProrationLink(context, identity, intent, candidate);
+}
+
+async function captureProration(context, identity, link) {
+  const { db, gateway, quote } = context;
+  const allocation = Array.isArray(link.payments) && link.payments.length === 1 ? link.payments[0] : null;
+  if (link.status !== 'paid' || link.amount_paid !== quote.total_paise ||
+      !ORDER_ID.test(link.order_id || '') || !allocation ||
+      (allocation.plink_id != null && allocation.plink_id !== link.id) || allocation.amount !== quote.total_paise ||
+      allocation.status !== 'captured' || !PAYMENT_ID.test(allocation.payment_id || '') ||
+      !Number.isSafeInteger(allocation.created_at) || allocation.created_at < link.created_at ||
+      !Number.isSafeInteger(link.updated_at) || link.updated_at < allocation.created_at) {
+    throw new Error('paid_upgrade_proration_capture_unverified');
+  }
+  const payment = await gateway.payment(allocation.payment_id);
+  if (payment.id !== allocation.payment_id || payment.order_id !== link.order_id ||
+      !Number.isSafeInteger(payment.created_at) || payment.created_at < link.created_at ||
+      payment.created_at > link.updated_at ||
+      payment.amount !== quote.total_paise || payment.currency !== quote.currency ||
+      payment.status !== 'captured' || payment.captured !== true || payment.amount_refunded !== 0) {
+    throw new Error('paid_upgrade_proration_capture_unverified');
+  }
+  return billing.result(db.rpc('record_paid_upgrade_proration_capture', {
+    ...identity, p_link: link.id, p_payment: payment.id, p_order: payment.order_id,
+    p_amount: payment.amount, p_currency: payment.currency,
+    p_created: iso(payment.created_at), p_payment_updated: iso(link.updated_at)
+  }));
+}
+
+async function verifyProrationCapture(owner, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { gateway, quote, readIntent } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  const intent = await readIntent();
+  if (!intent.proration_claimed_at) throw new Error('paid_upgrade_payment_not_claimed');
+  const bound = await bindProrationLink(context, identity, intent);
+  const id = bound.proration_link_id;
+  const link = requireProrationLink(await gateway.paymentLink(id), id, prorationTerms(quote, bound), bound);
+  return captureProration(context, identity, link);
+}
+
+async function closeProration(context, identity, intent) {
+  if (intent.proration_outcome === 'captured') throw new Error('paid_upgrade_proration_already_captured');
+  if (CLOSED_STATES.has(intent.proration_outcome)) return intent;
+  const { db, gateway, quote } = context;
+  const bound = await bindProrationLink(context, identity, intent);
+  const id = bound.proration_link_id;
+  const terms = prorationTerms(quote, bound);
+  const readLink = async () => requireProrationLink(await gateway.paymentLink(id), id, terms, bound);
+  let link = await readLink();
+  if (link.status === 'created' && link.amount_paid === 0 && link.payments === null) {
+    await gateway.cancelPaymentLink(id);
+    link = await readLink();
+  }
+  if (link.status === 'paid') {
+    await captureProration(context, identity, link);
+    throw new Error('paid_upgrade_proration_already_captured');
+  }
+  const terminalAt = link.status === 'expired' ? link.expired_at : link.cancelled_at;
+  if (!CLOSED_STATES.has(link.status) || link.amount_paid !== 0 ||
+      !(link.payments === null || (Array.isArray(link.payments) && link.payments.length === 0)) ||
+      !Number.isSafeInteger(terminalAt) || terminalAt < link.created_at) {
+    throw new Error('paid_upgrade_proration_closure_unverified');
+  }
+  return billing.result(db.rpc('record_paid_upgrade_proration_closed', {
+    ...identity, p_link: id, p_status: link.status, p_paid: link.amount_paid, p_terminal_at: iso(terminalAt)
+  }));
 }
 
 async function closeCandidate(owner, context, intent) {
@@ -272,6 +408,7 @@ async function abort(owner, deps) {
   const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
   let intent = await billing.result(db.rpc('request_paid_upgrade_abort', identity));
   if (intent.closed_unstarted_at || intent.closed_aborted_at) return intent;
+  if (intent.proration_claimed_at) intent = await closeProration(context, identity, intent);
   if (!intent.provider_subscription_id) intent = await bindCandidate(owner, context, intent);
   if (!intent.abort_candidate_closed_at) intent = await closeCandidate(owner, context, intent);
 
@@ -325,4 +462,4 @@ async function abort(owner, deps) {
   }));
 }
 
-module.exports = { prepare, preparePredecessorHold, verifyAuthorization, abort };
+module.exports = { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture, abort };
