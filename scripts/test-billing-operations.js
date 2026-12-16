@@ -41,7 +41,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
     if (table==='billing_paid_upgrade_intents') {
-      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null');
+      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null');
       return this;
     }
     assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true');

@@ -78,7 +78,8 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                      "20261216195713_bind_paid_upgrade_proration_checkout.sql",
                      "20261216200703_record_paid_upgrade_proration_webhooks.sql",
                      "20261216201454_apply_verified_paid_upgrade_atomically.sql",
-                     "20261216202319_recover_paid_upgrades_in_background.sql"):
+                     "20261216202319_recover_paid_upgrades_in_background.sql",
+                     "20261216203439_reconcile_paid_upgrade_financial_reviews.sql"):
             sql((ROOT / "supabase/migrations" / file).read_text())
 
         def fixture(brand, count):
@@ -284,5 +285,28 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
             from billing_paid_upgrade_quotes q join ai_usage_cycles c on c.subscription_id=q.subscription_id
             join billing_subscriptions s on q.subscription_id=s.id where q.id='{upgrade}';""") == "t"
         print("PASS PostgreSQL: 16 competing retirement claims and 16 replays preserve one allowance increment")
+
+        def refund(refund_id, amount, cumulative):
+            try:
+                return sql(f"""select record_verified_paid_upgrade_refund(q.id,'plink_Switch','order_SwitchCapture',
+                  'pay_SwitchCapture',q.total_paise,q.currency,null,null,'{refund_id}',{amount},{cumulative})
+                  from billing_paid_upgrade_quotes q where q.id='{upgrade}';""")
+            except subprocess.CalledProcessError as error:
+                if "paid_upgrade_refund_total_exceeds_evidence" not in error.stderr:
+                    raise
+                return "blocked"
+
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            receipts=list(pool.map(lambda _: refund("rfnd_Repeat",100,100),range(16)))
+        assert receipts.count("recorded") == 1 and receipts.count("already_recorded") == 15, receipts
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            receipts=list(pool.map(lambda key: refund(key,100,200),["rfnd_ParallelA","rfnd_ParallelB"]))
+        assert receipts.count("recorded") == 1 and receipts.count("blocked") == 1, receipts
+        assert sql(f"select sum(amount_paise) from billing_paid_upgrade_refunds where quote_id='{upgrade}';") == "200"
+        assert sql(f"""select i.proration_financial_review_reason='refund' and i.applied_at is not null
+            and s.paid_until=q.period_end from billing_paid_upgrade_intents i
+            join billing_paid_upgrade_quotes q on q.id=i.quote_id join billing_subscriptions s on q.subscription_id=s.id
+            where q.id='{upgrade}';""") == "t"
+        print("PASS PostgreSQL: duplicate refund deliveries and competing distinct refunds preserve provider totals")
     finally:
         run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")

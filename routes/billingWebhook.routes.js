@@ -6,6 +6,7 @@ const { plans } = require('../services/billingCatalog.service');
 const { inspectCurrentMandate } = require('../services/billingFinancialEvidence.service');
 const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWebhookReceipt.service');
 const paidUpgradeWebhook = require('../services/paidUpgradeWebhook.service');
+const upgradeFinancialReview = require('../services/paidUpgradeFinancialReview.service');
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), process.env.RAZORPAY_WEBHOOK_SECRET)) return res.sendStatus(401);
@@ -111,8 +112,15 @@ router.post('/', async (req, res) => {
       return await acknowledge();
     } catch { return res.sendStatus(503); }
   }
+  if (upgradeFinancialReview.DISPUTE_EVENTS.has(req.body?.event)) {
+    try {
+      await upgradeFinancialReview.recordDispute(req.body);
+      return res.sendStatus(200);
+    } catch { return res.sendStatus(503); }
+  }
   if (req.body.event === 'refund.processed') {
     try {
+      if (await upgradeFinancialReview.recordRefund(req.body)) return res.sendStatus(200);
       const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
       const subscriptionHandled = await require('../services/subscriptionRefundReview.service')
         .recordProcessedRefund(req.body,db);

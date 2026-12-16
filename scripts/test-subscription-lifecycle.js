@@ -22,6 +22,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216200703_record_paid_upgrade_proration_webhooks.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216201454_apply_verified_paid_upgrade_atomically.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216202319_recover_paid_upgrades_in_background.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216203439_reconcile_paid_upgrade_financial_reviews.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -226,6 +227,49 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    await db.exec('rollback to savepoint rejected_paid_switch');
    await db.exec('release savepoint rejected_paid_switch');
  };
+ const adjustmentArgs=[secondQuote.id,'plink_UpgradeQA','order_ProrationQA','pay_ProrationQA',secondQuote.total_paise,'INR',linkCreated,linkCreated];
+ const refund=(id,amount,cumulative,args=adjustmentArgs)=>db.query(
+   'select record_verified_paid_upgrade_refund($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as outcome',
+   [...args,id,amount,cumulative]).then(r=>r.rows[0].outcome);
+ const dispute=(status,deducted)=>db.query(
+   'select record_verified_paid_upgrade_dispute($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) as outcome',
+   [...adjustmentArgs,'disp_UpgradeQA',status,'chargeback',500,deducted]).then(r=>r.rows[0].outcome);
+ const readUpgrade=async()=>(await db.query('select * from billing_paid_upgrade_intents where quote_id=$1',[secondQuote.id])).rows[0];
+ await db.exec('begin');
+ await expectUpgradeRejection(()=>refund('rfnd_Mismatch',100,100,[
+   ...adjustmentArgs.slice(0,4),secondQuote.total_paise-1,...adjustmentArgs.slice(5)
+ ]),/paid_upgrade_adjustment_target_mismatch/);
+ await expectUpgradeRejection(()=>refund('rfnd_TooMuch',100,99),/paid_upgrade_refund_evidence_mismatch/);
+ assert.equal((await readUpgrade()).proration_outcome,null,'invalid refund cannot backfill capture');
+ await db.query('select * from record_paid_upgrade_refund_observation($1,$2,$3,$4,$5,$6,$7,$8,$9)',
+   [...adjustmentArgs,300]);
+ assert.equal((await readUpgrade()).proration_financial_review_reason,'refund');
+ assert.equal(Number((await db.query('select count(*) as n from billing_paid_upgrade_refunds')).rows[0].n),0);
+ assert.equal(await refund('rfnd_SecondQA',200,300),'recorded');
+ assert.equal(await refund('rfnd_FirstQA',100,300),'recorded');
+ assert.equal(await refund('rfnd_FirstQA',100,300),'already_recorded');
+ await expectUpgradeRejection(()=>refund('rfnd_FirstQA',101,300),/paid_upgrade_refund_identity_conflict/);
+ await expectUpgradeRejection(()=>refund('rfnd_ExtraQA',1,300),/paid_upgrade_refund_total_exceeds_evidence/);
+ const refunded=await readUpgrade();
+ assert.equal(refunded.proration_outcome,'captured','refund delivered first preserves original capture evidence');
+ assert.equal(refunded.proration_financial_review_reason,'refund');
+ assert.equal(refunded.proration_provider_refunded_paise,300);
+ await expectUpgradeRejection(retire,/paid_upgrade_application_requires_review/);
+ assert.equal((await holdHandoff()).paid_handoff_hold_reason,'financial_review');
+ await db.exec('rollback');
+
+ await db.exec('begin');
+ assert.equal(await dispute('won',0),'recorded');
+ assert.equal((await readUpgrade()).proration_financial_review_at,null);
+ assert.equal(await dispute('open',null),'recorded');
+ assert.equal(await dispute('open',null),'already_recorded');
+ assert.equal(await dispute('lost',500),'recorded');
+ assert.equal(await dispute('open',null),'already_recorded');
+ assert.equal((await readUpgrade()).proration_financial_review_reason,'dispute');
+ assert.equal(Number((await db.query('select count(*) as n from billing_paid_upgrade_dispute_observations')).rows[0].n),3);
+ await expectUpgradeRejection(retire,/paid_upgrade_application_requires_review/);
+ await db.exec('rollback');
+
  await assert.rejects(retire(),/paid_upgrade_application_requires_review/);
  await db.exec('begin');
  const reservationId=randomUUID();
@@ -264,9 +308,13 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(switched.cancelled_at,null);
  assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','whatsapp') as allowed")).rows[0].allowed,true);
  assert.equal(Number((await db.query('select count(*) as n from billing_subscription_payments where subscription_id=$1',[upgradeSubscription])).rows[0].n),1);
+ assert.equal(await refund('rfnd_AfterApplyQA',100,100),'recorded');
+ assert.deepEqual(await expectedCycle(),after,'refund review preserves reserved and consumed allowances');
+ assert.equal((await readUpgrade()).proration_financial_review_reason,'refund');
  assert.ok(await openReplacement(),'an applied upgrade releases the plan-change fence');
  await db.exec('rollback');
  console.log('PASS atomic paid upgrade preserves paid-through date, settled usage, reservations and invoice history');
+ console.log('PASS proration adjustment targets, refund totals, dispute observations and application fencing');
 
  await assert.rejects(abort([secondQuote.id,'upgrade-qa','other-owner']),/query returned no rows/);
  await assert.rejects(closed(),/paid_upgrade_candidate_closure_unverified/);

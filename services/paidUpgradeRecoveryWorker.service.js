@@ -53,8 +53,8 @@ function createRecoveryWorker({ db, gateway, recover = upgrade.recover, now = Da
 
 async function listRecoveryReviews(db) {
   const rows = await billing.result(db.from('billing_paid_upgrade_intents')
-    .select('quote_id,subscription_id,proration_outcome,paid_handoff_hold_reason,paid_handoff_candidate_closed_at,recovery_review_at')
-    .or('recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null')
+    .select('quote_id,subscription_id,proration_outcome,proration_financial_review_at,proration_financial_review_reason,proration_provider_refunded_paise,paid_handoff_hold_reason,paid_handoff_candidate_closed_at,recovery_review_at')
+    .or('recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null')
     .order('recovery_review_at', { ascending: true, nullsFirst: true })
     .order('paid_handoff_hold_at', { ascending: true })
     .order('quote_id', { ascending: true })

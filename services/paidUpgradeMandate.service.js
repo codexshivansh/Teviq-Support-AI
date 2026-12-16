@@ -322,8 +322,7 @@ async function prepareProration(owner, { consent, totalPaise, currency }, deps) 
   return bindProrationLink(context, identity, intent, candidate);
 }
 
-async function captureProration(context, identity, link) {
-  const { db, gateway, quote } = context;
+function capturedAllocation(quote, link) {
   const allocation = Array.isArray(link.payments) && link.payments.length === 1 ? link.payments[0] : null;
   if (link.status !== 'paid' || link.amount_paid !== quote.total_paise ||
       !ORDER_ID.test(link.order_id || '') || !allocation ||
@@ -333,19 +332,57 @@ async function captureProration(context, identity, link) {
       !Number.isSafeInteger(link.updated_at) || link.updated_at < allocation.created_at) {
     throw new Error('paid_upgrade_proration_capture_unverified');
   }
-  const payment = await gateway.payment(allocation.payment_id);
-  if (payment.id !== allocation.payment_id || payment.order_id !== link.order_id ||
+  return allocation;
+}
+
+function requireCapturedProrationPayment(quote, link, allocation, payment) {
+  const validStatus = (payment?.status === 'captured' && payment.captured === true) ||
+    (payment?.status === 'refunded' && payment.amount_refunded > 0);
+  if (payment?.id !== allocation.payment_id || payment.order_id !== link.order_id ||
       !Number.isSafeInteger(payment.created_at) || payment.created_at < link.created_at ||
       payment.created_at > link.updated_at ||
       payment.amount !== quote.total_paise || payment.currency !== quote.currency ||
-      payment.status !== 'captured' || payment.captured !== true || payment.amount_refunded !== 0) {
+      !validStatus ||
+      !Number.isSafeInteger(payment.amount_refunded) || payment.amount_refunded < 0 ||
+      payment.amount_refunded > payment.amount) {
     throw new Error('paid_upgrade_proration_capture_unverified');
+  }
+}
+
+async function captureProration(context, identity, link) {
+  const { db, gateway, quote } = context;
+  const allocation = capturedAllocation(quote, link);
+  const payment = await gateway.payment(allocation.payment_id);
+  requireCapturedProrationPayment(quote, link, allocation, payment);
+  if (payment.amount_refunded > 0) {
+    return billing.result(db.rpc('record_paid_upgrade_refund_observation', {
+      p_quote: quote.id, p_link: link.id, p_payment: payment.id, p_order: payment.order_id,
+      p_total: payment.amount, p_currency: payment.currency, p_payment_created: iso(payment.created_at),
+      p_link_updated: iso(link.updated_at), p_provider_refunded: payment.amount_refunded
+    }));
   }
   return billing.result(db.rpc('record_paid_upgrade_proration_capture', {
     ...identity, p_link: link.id, p_payment: payment.id, p_order: payment.order_id,
     p_amount: payment.amount, p_currency: payment.currency,
     p_created: iso(payment.created_at), p_payment_updated: iso(link.updated_at)
   }));
+}
+
+async function readFinancialAdjustmentLink(owner, order, payment, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { gateway, quote, readIntent } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  const intent = await readIntent();
+  const terms = prorationTerms(quote, intent);
+  if (!intent.proration_claimed_at || order.id !== payment.order_id || order.receipt !== terms.reference ||
+      order.currency !== quote.currency || order.amount !== quote.total_paise || order.amount_paid !== quote.total_paise ||
+      order.amount_due !== 0 || order.status !== 'paid') throw new Error('paid_upgrade_adjustment_order_mismatch');
+  const bound = await bindProrationLink(context, identity, intent);
+  const id = bound.proration_link_id;
+  const link = requireProrationLink(await gateway.paymentLink(id), id, terms, bound);
+  const allocation = capturedAllocation(quote, link);
+  requireCapturedProrationPayment(quote, link, allocation, payment);
+  return { linkId: link.id, paymentCreated: iso(payment.created_at), linkUpdated: iso(link.updated_at) };
 }
 
 async function verifyProrationCapture(owner, deps) {
@@ -362,7 +399,9 @@ async function verifyBoundProrationCapture(context, identity, bound) {
   const { gateway, quote } = context;
   const id = bound.proration_link_id;
   const link = requireProrationLink(await gateway.paymentLink(id), id, prorationTerms(quote, bound), bound);
-  return captureProration(context, identity, link);
+  const captured = await captureProration(context, identity, link);
+  if (captured.proration_financial_review_at) throw new Error('paid_upgrade_application_requires_review');
+  return captured;
 }
 
 async function applyVerifiedUpgrade(owner, deps) {
@@ -373,7 +412,7 @@ async function applyVerifiedUpgrade(owner, deps) {
   const intent = await readIntent();
   if (intent.applied_at) return intent;
   if (intent.proration_outcome !== 'captured' || intent.abort_requested_at || intent.proration_partial_review_at ||
-      intent.paid_handoff_hold_at ||
+      intent.proration_financial_review_at || intent.paid_handoff_hold_at ||
       Date.parse(intent.proration_outcome_at) >= Date.parse(intent.proration_expires_at)) {
     throw new Error('paid_upgrade_application_requires_review');
   }
@@ -391,7 +430,8 @@ async function applyVerifiedUpgrade(owner, deps) {
     const [current, latest] = await Promise.all([readSubscription(), readIntent()]);
     if (current.cancel_requested_at || current.cancelled_at || current.review_required ||
         current.renewal_charge_review_required || current.subscription_refund_review_required ||
-        latest.paid_handoff_hold_at || latest.abort_requested_at) throw new Error('paid_upgrade_application_requires_review');
+        latest.proration_financial_review_at || latest.paid_handoff_hold_at ||
+        latest.abort_requested_at) throw new Error('paid_upgrade_application_requires_review');
     try {
       await gateway.cancel(predecessor.id);
     } catch (error) {
@@ -635,5 +675,5 @@ async function recover(owner, deps) {
 
 module.exports = {
   enabled, prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
-  reconcileProrationEvent, abort, applyVerifiedUpgrade, recover
+  readFinancialAdjustmentLink, reconcileProrationEvent, abort, applyVerifiedUpgrade, recover
 };

@@ -70,6 +70,24 @@ function fixture() {
     async rpc(name,args) {
       state.dbWrites.push({name,args});
       assert.equal(args.p_quote, quoteId);
+      if (name==='record_verified_paid_upgrade_refund' || name==='record_verified_paid_upgrade_dispute' ||
+          name==='record_paid_upgrade_refund_observation') {
+        assert.equal(args.p_link,linkId);
+        assert.equal(args.p_order,'order_Proration');
+        assert.equal(args.p_payment,'pay_Proration');
+        assert.equal(args.p_total,quote.total_paise);
+        if (!state.intent.proration_payment_id) {
+          assert.ok(args.p_payment_created && args.p_link_updated);
+          state.intent.proration_payment_id=args.p_payment;
+          state.intent.proration_order_id=args.p_order;
+          state.intent.proration_outcome='captured';
+          state.intent.proration_outcome_at=args.p_link_updated;
+        }
+        const kind=name.endsWith('dispute')?'dispute':'refund';
+        state.intent.proration_financial_review_at ||= new Date().toISOString();
+        state.intent.proration_financial_review_reason ||= kind;
+        return {data:name.endsWith('observation')?{...state.intent}:'recorded'};
+      }
       if (name==='record_paid_upgrade_webhook_receipt') {
         assert.equal(args.p_subscription,subscriptionId);
         assert.equal(args.p_link,linkId);
@@ -187,7 +205,8 @@ function fixture() {
         return {data:{...state.intent}};
       }
       if (name==='hold_unapplicable_paid_upgrade') {
-        const reason=state.intent.proration_partial_review_at ? 'partial_payment' : state.localStatus.cancel_requested_at
+        const reason=state.intent.proration_partial_review_at ? 'partial_payment' : state.intent.proration_financial_review_at
+          ? 'financial_review' : state.localStatus.cancel_requested_at
           ? 'customer_cancelled' : state.intent.abort_requested_at ? 'paid_abort' : null;
         if (reason) {
           state.intent.paid_handoff_hold_reason ||= reason;
@@ -259,6 +278,16 @@ function fixture() {
       }
       if (url.pathname==='/v1/payments/pay_Proration') {
         return {ok:true,json:async()=>state.prorationPayment};
+      }
+      if (url.pathname==='/v1/orders/order_Proration') {
+        return {ok:true,json:async()=>({id:'order_Proration',receipt:linkRef,amount:quote.total_paise,currency:'INR',
+          amount_paid:quote.total_paise,amount_due:0,status:'paid'})};
+      }
+      if (url.pathname==='/v1/payments/pay_Proration/refunds/rfnd_Proration') {
+        return {ok:true,json:async()=>state.prorationRefund};
+      }
+      if (url.pathname==='/v1/disputes/disp_Proration') {
+        return {ok:true,json:async()=>state.prorationDispute};
       }
       if (url.pathname==='/v1/subscriptions'&&options.method==='POST') {
         if (state.timeout) throw new Error('fixture_timeout');
@@ -518,10 +547,12 @@ function fixture() {
     order_id:'order_Proration',updated_at:checkoutTime,payments:[paymentAllocation]});
   capturedLink.state.prorationPayment={id:'pay_Proration',order_id:'order_Proration',amount:quote.total_paise,
     currency:'INR',captured:true,status:'captured',amount_refunded:1,created_at:checkoutTime};
-  await assert.rejects(verifyProrationCapture(owner,capturedLink.deps),/paid_upgrade_proration_capture_unverified/);
-  await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_capture_unverified/);
+  await assert.rejects(verifyProrationCapture(owner,capturedLink.deps),/paid_upgrade_application_requires_review/);
+  assert.equal(capturedLink.state.intent.proration_financial_review_reason,'refund');
+  assert.equal(capturedLink.state.dbWrites.some(w=>w.name==='record_verified_paid_upgrade_refund'),false);
+  await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_already_captured/);
   capturedLink.state.prorationPayment.amount_refunded=0;
-  assert.equal((await verifyProrationCapture(owner,capturedLink.deps)).proration_outcome,'captured');
+  await assert.rejects(verifyProrationCapture(owner,capturedLink.deps),/paid_upgrade_application_requires_review/);
   await assert.rejects(abort(owner,capturedLink.deps),/paid_upgrade_proration_already_captured/);
   assert.equal(capturedLink.state.requests.some(r=>r.path.endsWith('/cancel')||r.path.endsWith('/resume')),false);
   await assert.rejects(applyVerifiedUpgrade(owner,capturedLink.deps),/paid_upgrade_usage_cycle_unavailable/);
@@ -537,10 +568,10 @@ function fixture() {
   payableUpgrade.state.remote.charge_at=startAt+1;
   await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/paid_upgrade_authorization_evidence_mismatch/);
   payableUpgrade.state.remote.charge_at=startAt;
-  payableUpgrade.state.prorationPayment.amount_refunded=100;
+  payableUpgrade.state.prorationPayment.amount=101;
   await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/paid_upgrade_proration_capture_unverified/);
   assert.equal(payableUpgrade.state.requests.some(r=>r.path.endsWith('/sub_Previous/cancel')),false);
-  payableUpgrade.state.prorationPayment.amount_refunded=0;
+  payableUpgrade.state.prorationPayment.amount=quote.total_paise;
   payableUpgrade.state.retirementTimeout=true;
   await assert.rejects(applyVerifiedUpgrade(owner,payableUpgrade.deps),/fixture_retirement_timeout/);
   assert.equal(payableUpgrade.state.intent.applied_at,undefined);
@@ -601,10 +632,10 @@ function fixture() {
   await new Promise(resolve=>server.once('listening',resolve));
   let current;
   billing.dependencies=()=>current.deps;
-  const post=(event,{signed=true,id=linkId,reference=linkRef,eventId='original'}={})=>{
+  const post=(event,{signed=true,id=linkId,reference=linkRef,eventId='original',payload}={})=>{
     // Financial fields in the signed webhook are deliberately different.
     // Only authenticated read-back can supply money and checkout evidence.
-    const body=JSON.stringify({event,payload:{payment_link:{entity:{
+    const body=JSON.stringify({event,payload:payload||{payment_link:{entity:{
       id,reference_id:reference,amount:1,amount_paid:0
     }}}});
     const headers={'content-type':'application/json','x-razorpay-event-id':eventId};
@@ -664,6 +695,46 @@ function fixture() {
     assert.ok(current.state.intent.abort_requested_at);
     assert.equal(current.state.requests.slice(beforeClosure).some(r=>r.method==='POST'),false);
     assert.equal(current.state.receipts.size,1);
+
+    current=await capturedWithoutWebhook();
+    current.state.prorationPayment.amount_refunded=100;
+    current.state.prorationRefund={id:'rfnd_Proration',payment_id:'pay_Proration',status:'processed',amount:100,currency:'INR'};
+    const refundPayload={refund:{entity:{...current.state.prorationRefund}}};
+    assert.equal((await post('refund.processed',{payload:refundPayload,signed:false})).status,401);
+    assert.equal((await post('refund.processed',{payload:refundPayload})).status,200);
+    assert.equal(current.state.intent.proration_outcome,'captured');
+    assert.equal(current.state.intent.proration_financial_review_reason,'refund');
+    assert.equal(current.state.requests.filter(r=>r.path==='/v1/orders/order_Proration').length,1);
+    assert.equal((await post('refund.processed',{payload:refundPayload})).status,200);
+    assert.equal(current.state.requests.filter(r=>r.path==='/v1/orders/order_Proration').length,1);
+    current.state.prorationRefund.amount=101;
+    assert.equal((await post('refund.processed',{payload:refundPayload})).status,503);
+    assert.equal(current.state.dbWrites.filter(w=>w.name==='record_verified_paid_upgrade_refund').length,2);
+    await assert.rejects(applyVerifiedUpgrade(owner,current.deps),/paid_upgrade_application_requires_review/);
+    assert.equal(await recover(owner,current.deps),'review');
+    assert.ok(current.state.intent.paid_handoff_candidate_closed_at);
+
+    current=await capturedWithoutWebhook();
+    Object.assign(current.state.prorationPayment,{status:'refunded',captured:false,amount_refunded:quote.total_paise});
+    current.state.prorationRefund={id:'rfnd_Proration',payment_id:'pay_Proration',status:'processed',
+      amount:quote.total_paise,currency:'INR'};
+    const fullRefund=await post('refund.processed',{payload:{refund:{entity:{...current.state.prorationRefund}}}});
+    assert.equal(fullRefund.status,200);
+    assert.equal(current.state.intent.proration_outcome,'captured');
+    assert.equal(current.state.intent.proration_financial_review_reason,'refund');
+    assert.equal(current.state.intent.applied_at,undefined);
+
+    current=await capturedWithoutWebhook();
+    current.state.prorationDispute={id:'disp_Proration',payment_id:'pay_Proration',amount:100,
+      phase:'chargeback',status:'lost',amount_deducted:100,currency:'INR'};
+    const disputePayload={dispute:{entity:{id:'disp_Proration',payment_id:'pay_Proration',status:'open',amount:1}}};
+    assert.equal((await post('payment.dispute.created',{payload:disputePayload,signed:false})).status,401);
+    assert.equal((await post('payment.dispute.created',{payload:disputePayload})).status,200);
+    const observation=current.state.dbWrites.find(w=>w.name==='record_verified_paid_upgrade_dispute');
+    assert.equal(observation.args.p_status,'lost');
+    assert.equal(observation.args.p_amount,100);
+    assert.equal(current.state.intent.proration_financial_review_reason,'dispute');
+    assert.equal(current.state.intent.applied_at,undefined);
     process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
     assert.equal((await post('payment_link.paid')).status,200);
   } finally {
