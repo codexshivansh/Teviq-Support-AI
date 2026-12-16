@@ -15,6 +15,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216162647_paid_upgrade_quote_evidence.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216192236_fence_paid_upgrade_confirmation.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216192748_bind_verified_paid_upgrade_mandate.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216193243_record_verified_upgrade_authorization.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -122,6 +123,21 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(active.plan_version,'starter-test-v1');
  assert.equal(active.provider_subscription_id,'sub_S');
  assert.equal(active.paid_until.getTime(),upgradePeriod.ends_at.getTime());
+ const authorizeUpgrade = ({chargeAt=secondQuote.period_end,paidCount=0,status='authenticated'}={})=>
+   db.query('select * from record_paid_upgrade_mandate_authorization($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)',
+     [secondQuote.id,'upgrade-qa','upgrade-owner','sub_StandardQA','plan_Standard',secondQuote.period_end,
+      chargeAt,boundTerms.expires_at,boundTerms.created_at,status,paidCount]).then(r=>r.rows[0]);
+ await assert.rejects(authorizeUpgrade({chargeAt:boundTerms.expires_at}), /paid_upgrade_authorization_evidence_mismatch/);
+ await assert.rejects(authorizeUpgrade({paidCount:1}), /paid_upgrade_authorization_evidence_mismatch/);
+ await assert.rejects(authorizeUpgrade({status:'created'}), /paid_upgrade_authorization_evidence_mismatch/);
+ await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1',[upgradeSubscription]);
+ await assert.rejects(authorizeUpgrade(), /paid_upgrade_quote_stale/);
+ await db.query('update billing_subscriptions set renewal_charge_review_required=false where id=$1',[upgradeSubscription]);
+ const authorizedUpgrade = await authorizeUpgrade();
+ assert.ok(authorizedUpgrade.mandate_authorization_verified_at);
+ assert.deepEqual(await authorizeUpgrade(),authorizedUpgrade);
+ assert.equal((await db.query('select plan_version from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].plan_version,'starter-test-v1');
+
  assert.equal(await closeUpgrade(secondQuote),'reconciliation_required');
 
  await assert.rejects(openReplacement(), /paid_upgrade_already_in_progress/);

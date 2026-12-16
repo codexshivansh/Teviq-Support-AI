@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { prepare } = require('../services/paidUpgradeMandate.service');
+const { prepare, verifyAuthorization } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -23,7 +23,7 @@ const validRemote = {
 };
 
 function fixture() {
-  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], requests: [], dbWrites: [] };
+  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], requests: [], dbWrites: [] };
   const db = {
     from(table) {
       const filters = {};
@@ -51,10 +51,18 @@ function fixture() {
         state.intent.provider_create_claimed_at = new Date().toISOString();
         return {data:'claimed'};
       }
+      if (name==='record_paid_upgrade_mandate_authorization') {
+        assert.equal(args.p_provider_subscription,validRemote.id);
+        assert.equal(args.p_provider_charge_at,quote.period_end);
+        assert.equal(args.p_paid_count,0);
+        state.intent.mandate_authorization_verified_at ||= new Date().toISOString();
+        return {data:{...state.intent}};
+      }
       assert.equal(name,'bind_paid_upgrade_mandate');
       assert.equal(args.p_provider_subscription,validRemote.id);
       assert.equal(args.p_paid_count,0);
       state.intent.provider_subscription_id = args.p_provider_subscription;
+      state.intent.provider_created_at = args.p_provider_created;
       return {data:{...state.intent}};
     }
   };
@@ -73,6 +81,13 @@ function fixture() {
       }
       if (url.pathname==='/v1/subscriptions'&&options.method==='GET') {
         return {ok:true,json:async()=>({items:state.list})};
+      }
+      if (url.pathname==='/v1/invoices') {
+        assert.equal(url.searchParams.get('subscription_id'),validRemote.id);
+        return {ok:true,json:async()=>({items:state.invoices})};
+      }
+      if (url.pathname==='/v1/payments/pay_Nominal') {
+        return {ok:true,json:async()=>state.payment};
       }
       if (url.pathname==='/v1/subscriptions/sub_New') {
         return {ok:true,json:async()=>state.remote};
@@ -132,5 +147,37 @@ function fixture() {
     await assert.rejects(mismatch.run(),/paid_upgrade_mandate_evidence_mismatch/);
     assert.equal(mismatch.state.dbWrites.some(w=>w.name==='bind_paid_upgrade_mandate'),false);
   }
+  const verify = () => verifyAuthorization(owner,fresh.deps);
+  await assert.rejects(verifyAuthorization({...owner,userId:'other-owner'},fresh.deps), /fixture_not_found/);
+  assert.deepEqual(await verify(),{status:'created',authorization:null});
+  const authenticated = {...validRemote,status:'authenticated',current_start:null,current_end:null,charge_at:startAt};
+  fresh.state.remote={...authenticated,paid_count:1};
+  await assert.rejects(verify(),/paid_upgrade_mandate_evidence_mismatch/);
+  fresh.state.remote={...authenticated,charge_at:startAt+1};
+  await assert.rejects(verify(),/paid_upgrade_authorization_evidence_mismatch/);
+  fresh.state.remote={...authenticated,current_start:startAt-1};
+  await assert.rejects(verify(),/paid_upgrade_authorization_evidence_mismatch/);
+  fresh.state.remote=authenticated;
+  fresh.state.invoices=[{id:'inv_Nominal',subscription_id:validRemote.id,status:'issued',
+    amount:249900,currency:'INR',amount_paid:0,billing_start:startAt}];
+  await assert.rejects(verify(),/paid_upgrade_unexpected_mandate_invoice/);
+  fresh.state.invoices=[{id:'inv_Nominal',subscription_id:validRemote.id,status:'paid',
+    amount:500,currency:'INR',amount_paid:500,amount_due:0,payment_id:'pay_Nominal',order_id:'order_Nominal'}];
+  fresh.state.payment={id:'pay_Nominal',order_id:'order_Wrong',amount:500,currency:'INR',amount_refunded:500,status:'refunded'};
+  await assert.rejects(verify(),/paid_upgrade_unexpected_authorization_payment/);
+  assert.equal(fresh.state.dbWrites.some(w=>w.name==='record_paid_upgrade_mandate_authorization'),false);
+  // Provider Test Mode read-back for an authenticated probe returned no invoices.
+  fresh.state.invoices=[];
+  const verified=await verify();
+  assert.ok(verified.authorization.mandate_authorization_verified_at);
+  assert.equal(verified.status,'authenticated');
+  fresh.state.invoices=[{id:'inv_Nominal',subscription_id:validRemote.id,status:'paid',
+    amount:500,currency:'INR',amount_paid:500,amount_due:0,payment_id:'pay_Nominal',order_id:'order_Nominal'}];
+  fresh.state.payment.order_id='order_Nominal';
+  assert.deepEqual(await verify(),verified);
+  fresh.state.invoices.push({...fresh.state.invoices[0],id:'inv_DuplicateNominal'});
+  await assert.rejects(verify(),/paid_upgrade_unexpected_mandate_invoice/);
+  assert.equal(fresh.state.requests.filter(r=>r.method==='POST').length,1);
+  console.log('PASS paid upgrade authorization matches bound mandate, blocks recurring charges and keeps capture separate');
   console.log('PASS paid upgrade mandate anchor, independent read-back, no duplicate POST after timeout and stage-only access');
 })().catch(error=>{console.error(error);process.exitCode=1;});

@@ -4,6 +4,7 @@ const { plans } = require('./billingCatalog.service');
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PRE_AUTHORIZATION_STATES = new Set(['created', 'expired', 'cancelled']);
+const MAX_TEST_AUTHORIZATION_PAISE = 500;
 
 function mandateTerms(quote, intent) {
   const periodEnd = Date.parse(quote.period_end);
@@ -22,12 +23,12 @@ function mandateTerms(quote, intent) {
   };
 }
 
-function requireMandateEvidence(remote, mandateId, terms, predecessorId) {
+function requireMandateEvidence(remote, mandateId, terms, predecessorId, allowedStates) {
   if (!remote || remote.id !== mandateId || mandateId === predecessorId ||
       remote.plan_id !== terms.providerPlanId || remote.quantity !== 1 || remote.paid_count !== 0 ||
       remote.start_at !== terms.startAt || remote.expire_by !== terms.expireBy ||
       !Number.isSafeInteger(remote.created_at) || remote.created_at <= 0 ||
-      !PRE_AUTHORIZATION_STATES.has(remote.status) ||
+      !allowedStates.has(remote.status) ||
       remote.notes?.teviq_upgrade_quote_id !== terms.quoteId ||
       remote.notes?.teviq_subscription_id !== terms.subscriptionId) {
     throw new Error('paid_upgrade_mandate_evidence_mismatch');
@@ -36,7 +37,7 @@ function requireMandateEvidence(remote, mandateId, terms, predecessorId) {
 
 // This internal service remains dormant until the staging checkout, capture,
 // cancellation and authorization recovery paths are integrated.
-async function prepare({ brandId, userId, quoteId }, deps) {
+async function loadUpgrade({ brandId, userId, quoteId }, deps) {
   if (process.env.NODE_ENV !== 'staging' || process.env.BILLING_TEST_PAID_UPGRADE_ENABLED !== 'true' ||
       !billing.enabled()) throw new Error('paid_upgrade_unavailable');
   if (!UUID.test(quoteId || '')) throw new Error('invalid_upgrade_quote');
@@ -49,6 +50,12 @@ async function prepare({ brandId, userId, quoteId }, deps) {
     .eq('id', quoteId).eq('subscription_id', subscription.id).eq('owner_user_id', userId).single());
   const readIntent = () => billing.result(db.from('billing_paid_upgrade_intents').select('*')
     .eq('quote_id', quote.id).eq('subscription_id', subscription.id).single());
+  return { db, gateway, quote, readIntent };
+}
+
+async function prepare(owner, deps) {
+  const { brandId, userId } = owner;
+  const { db, gateway, quote, readIntent } = await loadUpgrade(owner, deps);
   const intent = await readIntent();
   if (intent.closed_unstarted_at) throw new Error('paid_upgrade_intent_closed');
   if (intent.provider_subscription_id) return intent;
@@ -81,7 +88,7 @@ async function prepare({ brandId, userId, quoteId }, deps) {
   }
   if (!SUBSCRIPTION_ID.test(candidate.id || '')) throw new Error('paid_upgrade_mandate_evidence_mismatch');
   const remote = await gateway.get(candidate.id);
-  requireMandateEvidence(remote, candidate.id, terms, quote.provider_subscription_id);
+  requireMandateEvidence(remote, candidate.id, terms, quote.provider_subscription_id, PRE_AUTHORIZATION_STATES);
   return billing.result(db.rpc('bind_paid_upgrade_mandate', {
     p_quote: quote.id, p_brand: brandId, p_owner: userId, p_provider_subscription: remote.id,
     p_target_provider_plan: remote.plan_id, p_provider_start: new Date(remote.start_at * 1000).toISOString(),
@@ -91,4 +98,65 @@ async function prepare({ brandId, userId, quoteId }, deps) {
   }));
 }
 
-module.exports = { prepare };
+const PRE_CAPTURE_STATES = new Set(['created', 'authenticated', 'expired', 'cancelled']);
+
+async function verifyAuthorizationHistory(gateway, mandateId, currency) {
+  const history = await gateway.invoices(mandateId);
+  if (history.complete !== true || !Array.isArray(history.items)) {
+    throw new Error('paid_upgrade_authorization_history_incomplete');
+  }
+  // Test Mode can omit the nominal authorization invoice entirely. A visible
+  // invoice is acceptable only when it is an independently matched, nominal
+  // authorization attempt with no service period or unresolved payment.
+  let matchedNominalPayment = false;
+  for (const invoice of history.items) {
+    if (invoice.subscription_id !== mandateId || invoice.currency !== currency ||
+        !Number.isSafeInteger(invoice.amount) || invoice.amount <= 0 || invoice.amount > MAX_TEST_AUTHORIZATION_PAISE ||
+        invoice.billing_start != null || invoice.billing_end != null) {
+      throw new Error('paid_upgrade_unexpected_mandate_invoice');
+    }
+    if (['expired', 'cancelled'].includes(invoice.status) && invoice.amount_paid === 0 && !invoice.payment_id) continue;
+    if (matchedNominalPayment || invoice.status !== 'paid' || invoice.amount_paid !== invoice.amount || invoice.amount_due !== 0 ||
+        !/^pay_[A-Za-z0-9]+$/.test(invoice.payment_id || '') ||
+        !/^order_[A-Za-z0-9]+$/.test(invoice.order_id || '')) {
+      throw new Error('paid_upgrade_unexpected_mandate_invoice');
+    }
+    const payment = await gateway.payment(invoice.payment_id);
+    if (payment.id !== invoice.payment_id || payment.order_id !== invoice.order_id ||
+        payment.amount !== invoice.amount || payment.currency !== currency ||
+        !((payment.status === 'captured' && payment.amount_refunded === 0) ||
+          (payment.status === 'refunded' && payment.amount_refunded === invoice.amount))) {
+      throw new Error('paid_upgrade_unexpected_authorization_payment');
+    }
+    matchedNominalPayment = true;
+  }
+}
+
+async function verifyAuthorization(owner, deps) {
+  const { brandId, userId } = owner;
+  const { db, gateway, quote, readIntent } = await loadUpgrade(owner, deps);
+  const intent = await readIntent();
+  if (intent.closed_unstarted_at || !SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) {
+    throw new Error('paid_upgrade_mandate_not_bound');
+  }
+  const terms = mandateTerms(quote, intent);
+  const remote = await gateway.get(intent.provider_subscription_id);
+  requireMandateEvidence(remote, intent.provider_subscription_id, terms, quote.provider_subscription_id, PRE_CAPTURE_STATES);
+  if (remote.status !== 'authenticated') return { status: remote.status, authorization: null };
+  if (remote.charge_at !== terms.startAt || remote.current_start !== null || remote.current_end !== null ||
+      remote.created_at * 1000 !== Date.parse(intent.provider_created_at)) {
+    throw new Error('paid_upgrade_authorization_evidence_mismatch');
+  }
+  await verifyAuthorizationHistory(gateway, remote.id, quote.currency);
+  const authorization = await billing.result(db.rpc('record_paid_upgrade_mandate_authorization', {
+    p_quote: quote.id, p_brand: brandId, p_owner: userId, p_provider_subscription: remote.id,
+    p_target_provider_plan: remote.plan_id, p_provider_start: new Date(remote.start_at * 1000).toISOString(),
+    p_provider_charge_at: new Date(remote.charge_at * 1000).toISOString(),
+    p_provider_expires: new Date(remote.expire_by * 1000).toISOString(),
+    p_provider_created: new Date(remote.created_at * 1000).toISOString(),
+    p_provider_status: remote.status, p_paid_count: remote.paid_count
+  }));
+  return { status: 'authenticated', authorization };
+}
+
+module.exports = { prepare, verifyAuthorization };
