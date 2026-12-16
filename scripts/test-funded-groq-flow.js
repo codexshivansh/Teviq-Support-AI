@@ -10,8 +10,12 @@ process.env.AI_WALLET_RATE_SUBPAISE_PER_MILLION = '199000000';
 
 const { callGroq } = require('../services/ai.service');
 const originalFetch = global.fetch;
+const originalWarn = console.warn;
+const providerWarnings = [];
+console.warn = (...args) => providerWarnings.push(args);
 const events = [];
 let providerFails = false;
+let providerStatus;
 let reserveOutcome = 'allowed';
 
 global.fetch = async (raw, options = {}) => {
@@ -28,6 +32,11 @@ global.fetch = async (raw, options = {}) => {
   if (url.hostname === 'api.groq.com') {
     events.push({ kind: 'groq' });
     if (providerFails) throw new Error('Simulated provider timeout');
+    if (providerStatus) return {
+      ok: false, status: providerStatus,
+      headers: new Headers({ 'x-request-id': 'req_groqTest123' }),
+      async json() { return { error: { message: 'private-groq-payload', code: providerStatus === 401 ? 'invalid_api_key' : 'internal_error' } }; }
+    };
     return { ok: true, async json() { return {
       choices: [{ message: { content: 'A complete answer.' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 150, completion_tokens: 20, total_tokens: 170 }
@@ -54,6 +63,28 @@ global.fetch = async (raw, options = {}) => {
   assert.equal(events[2].body.p_total, null);
   assert.equal(events[0].body.p_id, events[2].body.p_id);
 
+  providerFails = false;
+  providerStatus = 401;
+  events.length = 0;
+  await assert.rejects(callGroq('Private question', { brandId: 'customer-a', channel: 'instagram' }), {
+    message: 'Groq returned HTTP 401'
+  });
+  assert.deepEqual(events.map(event => event.kind), ['reserve', 'groq', 'settle']);
+  assert.equal(events[2].body.p_total, 0);
+  assert.deepEqual(providerWarnings.at(-1), ['[ai-usage] Groq request failed', {
+    reservationId: events[0].body.p_id, outcome: 'invalid_api_key',
+    httpStatus: 401, providerRequestId: 'req_groqTest123'
+  }]);
+  assert.ok(!JSON.stringify(providerWarnings).includes('private-groq-payload'));
+  assert.ok(!JSON.stringify(providerWarnings).includes('Private question'));
+  providerStatus = 500;
+  events.length = 0;
+  await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }), {
+    message: 'Groq returned HTTP 500'
+  });
+  assert.equal(events[2].body.p_total, null, 'an ambiguous failure must retain the reservation');
+  providerStatus = undefined;
+
   for (const outcome of ['insufficient_credit', 'daily_spending_cap', 'cycle_spending_cap']) {
     events.length = 0;
     reserveOutcome = outcome;
@@ -70,4 +101,4 @@ global.fetch = async (raw, options = {}) => {
   }
   console.log('PASS funded Groq: reserve before provider, settle actual, hold unknown, block unfunded');
 })().catch(error => { console.error(error); process.exitCode = 1; })
-  .finally(() => { global.fetch = originalFetch; });
+  .finally(() => { global.fetch = originalFetch; console.warn = originalWarn; });

@@ -49,7 +49,14 @@ async function postJson(url, payload, options = {}) {
 
     const data = await response.json().catch(() => null);
     if (!response.ok) {
-      throw new Error(data?.error?.message || `HTTP ${response.status}`);
+      const error = new Error(`Groq returned HTTP ${response.status}`);
+      error.httpStatus = response.status;
+      error.rejectedBeforeInference = response.status === 401 && data?.error?.code === 'invalid_api_key';
+      const requestId = response.headers?.get('x-request-id') || response.headers?.get('x-groq-request-id');
+      if (/^(?:req|rq)_[A-Za-z0-9_-]{6,100}$/.test(requestId || '')) {
+        error.providerRequestId = requestId;
+      }
+      throw error;
     }
 
     return data;
@@ -176,6 +183,7 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
   async function requestCompletion(maxCompletionTokens) {
     const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt, maxCompletionTokens });
     let data;
+    let rejectedBeforeInference = false;
     try {
       data = await postJson(
       "https://api.groq.com/openai/v1/chat/completions",
@@ -207,11 +215,25 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
         }
       }
       );
+    } catch (error) {
+      rejectedBeforeInference = error.rejectedBeforeInference === true;
+      const httpStatus = Number.isInteger(error.httpStatus) ? error.httpStatus : null;
+      console.warn('[ai-usage] Groq request failed', {
+        reservationId: reservation?.id ?? null,
+        outcome: rejectedBeforeInference ? 'invalid_api_key' : httpStatus !== null ? 'provider_error' :
+          error.name === 'AbortError' ? 'timeout' : 'transport_failure',
+        httpStatus,
+        providerRequestId: error.providerRequestId ?? null
+      });
+      throw error;
     } finally {
-      // A failed/ambiguous provider request keeps its conservative reservation
-      // rather than undercounting tokens that may have been processed remotely.
+      // Invalid credentials are rejected at admission. All other failures
+      // remain held unless a provider usage receipt proves the actual cost.
+      const usage = rejectedBeforeInference
+        ? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
+        : data?.usage;
       try {
-        await finishAiCall(reservation, data?.usage);
+        await finishAiCall(reservation, usage);
       } catch (_) {
         // The durable reservation remains charged against capacity. Do not
         // discard a valid reply or replace the original provider error.
