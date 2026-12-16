@@ -3,9 +3,10 @@ const { randomUUID, createHmac } = require('node:crypto');
 const express = require('express');
 const billing = require('../services/subscriptionBilling.service');
 const webhooks = require('../services/paidUpgradeWebhook.service');
+const { stagingEnabled, createRecoveryWorker } = require('../services/paidUpgradeRecoveryWorker.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
-  abort, applyVerifiedUpgrade } = require('../services/paidUpgradeMandate.service');
+  abort, applyVerifiedUpgrade, recover } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -178,6 +179,29 @@ function fixture() {
         if (state.intent.retirement_started_at) return {data:null};
         state.intent.retirement_started_at=new Date().toISOString();
         return {data:1};
+      }
+      if (name==='record_paid_upgrade_partial_observation') {
+        assert.equal(args.p_link,linkId);
+        assert.ok(args.p_paid>0 && args.p_paid<quote.total_paise);
+        state.intent.proration_partial_review_at ||= new Date().toISOString();
+        return {data:{...state.intent}};
+      }
+      if (name==='hold_unapplicable_paid_upgrade') {
+        const reason=state.intent.proration_partial_review_at ? 'partial_payment' : state.localStatus.cancel_requested_at
+          ? 'customer_cancelled' : state.intent.abort_requested_at ? 'paid_abort' : null;
+        if (reason) {
+          state.intent.paid_handoff_hold_reason ||= reason;
+          state.intent.paid_handoff_hold_at ||= new Date().toISOString();
+        }
+        return {data:{...state.intent}};
+      }
+      if (name==='record_held_upgrade_candidate_closed') {
+        assert.ok(state.intent.paid_handoff_hold_at);
+        assert.equal(args.p_candidate,validRemote.id);
+        assert.equal(args.p_paid_count,0);
+        assert.equal(args.p_status,'cancelled');
+        state.intent.paid_handoff_candidate_closed_at ||= new Date().toISOString();
+        return {data:{...state.intent}};
       }
       if (name==='apply_verified_paid_upgrade') {
         assert.ok(state.intent.retirement_started_at);
@@ -527,6 +551,41 @@ function fixture() {
   assert.equal(payableUpgrade.state.requests.length,appliedRequestCount);
   assert.equal(payableUpgrade.state.requests.filter(r=>r.path.endsWith('/sub_Previous/cancel')).length,1);
   console.log('PASS paid upgrade retirement recovery, fresh candidate/capture verification and application replay');
+  async function capturedWithoutWebhook({ customerCancelled = false } = {}) {
+    const upgrade=await pausedUpgrade();
+    await prepareProration(owner,paymentTerms,upgrade.deps);
+    const paidAt=upgrade.state.paymentLink.created_at;
+    Object.assign(upgrade.state.paymentLink,{status:'paid',amount_paid:quote.total_paise,order_id:'order_Proration',
+      updated_at:paidAt,payments:[{...paymentAllocation,created_at:paidAt}]});
+    upgrade.state.prorationPayment={...capturedLink.state.prorationPayment,created_at:paidAt};
+    if (customerCancelled) upgrade.state.localStatus.cancel_requested_at=new Date().toISOString();
+    return upgrade;
+  }
+  const missedCapture=await capturedWithoutWebhook();
+  assert.equal(missedCapture.state.intent.proration_outcome,undefined);
+  assert.equal(await recover(owner,missedCapture.deps),'done');
+  assert.ok(missedCapture.state.intent.applied_at);
+  const cancelledDuringPayment=await capturedWithoutWebhook({customerCancelled:true});
+  assert.equal(await recover(owner,cancelledDuringPayment.deps),'review');
+  assert.equal(cancelledDuringPayment.state.intent.proration_outcome,'captured');
+  assert.equal(cancelledDuringPayment.state.intent.paid_handoff_hold_reason,'customer_cancelled');
+  assert.ok(cancelledDuringPayment.state.intent.paid_handoff_candidate_closed_at);
+  assert.equal(cancelledDuringPayment.state.intent.applied_at,undefined);
+  assert.equal(cancelledDuringPayment.state.requests.some(r=>r.path.endsWith('/sub_Previous/cancel')||r.path.endsWith('/resume')),false);
+  const missedClosure=await pausedUpgrade();
+  await prepareProration(owner,paymentTerms,missedClosure.deps);
+  assert.equal(await recover(owner,missedClosure.deps),'waiting');
+  Object.assign(missedClosure.state.paymentLink,{status:'cancelled',cancelled_at:missedClosure.state.paymentLink.created_at});
+  assert.equal(await recover(owner,missedClosure.deps),'done');
+  assert.equal(missedClosure.state.intent.abort_predecessor_outcome,'active');
+  const partialWithoutWebhook=await pausedUpgrade();
+  await prepareProration(owner,paymentTerms,partialWithoutWebhook.deps);
+  Object.assign(partialWithoutWebhook.state.paymentLink,{status:'partially_paid',amount_paid:1});
+  assert.equal(await recover(owner,partialWithoutWebhook.deps),'review');
+  assert.ok(partialWithoutWebhook.state.intent.proration_partial_review_at);
+  assert.equal(partialWithoutWebhook.state.intent.paid_handoff_hold_reason,'partial_payment');
+  assert.ok(partialWithoutWebhook.state.intent.paid_handoff_candidate_closed_at);
+  console.log('PASS background upgrade recovery handles lost webhooks, unpaid checkout and a paid cancellation hold');
   console.log('PASS exact proration checkout, ambiguous recovery, and capture-versus-abort safety');
   customerCancelled.state.localStatus.provider_status='cancelled';
   customerCancelled.state.localStatus.cancelled_at=new Date().toISOString();
@@ -612,6 +671,48 @@ function fixture() {
     await new Promise(resolve=>server.close(resolve));
   }
   console.log('PASS signed proration webhook identity, stale events, retry and receipt deduplication');
+
+  const config={
+    NODE_ENV:'staging',BILLING_TEST_ENABLED:'true',AI_TRIAL_METERING_ENABLED:'true',
+    AI_WALLET_FOUNDATION_ENABLED:'true',BILLING_TEST_PAID_UPGRADE_ENABLED:'true',
+    SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co/',SUPABASE_SERVICE_ROLE_KEY:'fixture',
+    RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'
+  };
+  assert.equal(stagingEnabled(config),true);
+  assert.equal(stagingEnabled({...config,SUPABASE_URL:'https://other.supabase.co'}),false);
+  assert.equal(stagingEnabled({...config,RAZORPAY_KEY_ID:'rzp_live_fixture'}),false);
+  assert.equal(stagingEnabled({...config,NODE_ENV:'production'}),false);
+  const jobs=[{quote_id:randomUUID(),period_end:new Date(Date.now()+3600000).toISOString()},
+    {quote_id:randomUUID(),period_end:new Date(Date.now()-3600000).toISOString()},
+    {quote_id:randomUUID(),period_end:new Date(Date.now()+3600000).toISOString()}].map(
+    job=>({...job,brand_id:owner.brandId,owner_user_id:owner.userId}));
+  let currentLease;
+  let jobIndex=0;
+  const completions=[];
+  const worker=createRecoveryWorker({
+    db:{async rpc(name,args){
+      if(name==='claim_paid_upgrade_recovery'){
+        currentLease=args.p_lease;
+        assert.match(currentLease,/^[a-f0-9-]+$/);
+        return {data:jobs[jobIndex]?[jobs[jobIndex++]]:[]};
+      }
+      assert.equal(name,'finish_paid_upgrade_recovery');
+      assert.equal(args.p_lease,currentLease);
+      completions.push(args);
+      return {data:true};
+    }},
+    recover:async({quoteId})=>{
+      if(quoteId!==jobs[2].quote_id) throw new Error('fixture provider failure');
+      return 'waiting';
+    },
+    report:()=>{}
+  });
+  await Promise.all([worker.drain(),worker.drain()]);
+  assert.deepEqual(completions.map(x=>x.p_result),['retry','review','waiting']);
+  worker.stop();
+  await worker.drain();
+  assert.equal(completions.length,3);
+  console.log('PASS bounded recovery worker serializes drains and separates retry from overdue review');
   console.log('PASS paid upgrade abort handles ambiguous writes, rate limiting and customer cancellation');
   console.log('PASS paid upgrade authorization matches bound mandate, blocks recurring charges and keeps capture separate');
   console.log('PASS paid upgrade mandate anchor, independent read-back, no duplicate POST after timeout and stage-only access');

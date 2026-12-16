@@ -373,6 +373,7 @@ async function applyVerifiedUpgrade(owner, deps) {
   const intent = await readIntent();
   if (intent.applied_at) return intent;
   if (intent.proration_outcome !== 'captured' || intent.abort_requested_at || intent.proration_partial_review_at ||
+      intent.paid_handoff_hold_at ||
       Date.parse(intent.proration_outcome_at) >= Date.parse(intent.proration_expires_at)) {
     throw new Error('paid_upgrade_application_requires_review');
   }
@@ -387,8 +388,10 @@ async function applyVerifiedUpgrade(owner, deps) {
   if (predecessor.status === 'paused') {
     const attempt = await billing.result(db.rpc('claim_paid_upgrade_retirement', identity));
     if (attempt === null) throw new Error('paid_upgrade_retirement_pending');
-    const current = await readSubscription();
-    if (current.cancel_requested_at || current.cancelled_at) throw new Error('paid_upgrade_application_requires_review');
+    const [current, latest] = await Promise.all([readSubscription(), readIntent()]);
+    if (current.cancel_requested_at || current.cancelled_at || current.review_required ||
+        current.renewal_charge_review_required || current.subscription_refund_review_required ||
+        latest.paid_handoff_hold_at || latest.abort_requested_at) throw new Error('paid_upgrade_application_requires_review');
     try {
       await gateway.cancel(predecessor.id);
     } catch (error) {
@@ -480,7 +483,15 @@ async function closeProration(context, identity, intent) {
 }
 
 async function closeCandidate(owner, context, intent) {
-  const { db, gateway, quote } = context;
+  const { db, quote } = context;
+  const remote = await ensureCandidateClosed(context, intent);
+  return billing.result(db.rpc('record_paid_upgrade_candidate_closed', {
+    p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId,
+    p_candidate: remote.id, p_status: remote.status, p_paid_count: remote.paid_count
+  }));
+}
+
+async function ensureCandidateClosed({ gateway, quote }, intent) {
   const candidateId = intent.provider_subscription_id;
   const terms = mandateTerms(quote, intent);
   async function readCandidate() {
@@ -501,11 +512,10 @@ async function closeCandidate(owner, context, intent) {
     await gateway.cancel(candidateId);
     remote = await readCandidate();
   }
-  if (!CLOSED_STATES.has(remote.status)) throw new Error('paid_upgrade_candidate_closure_unverified');
-  return billing.result(db.rpc('record_paid_upgrade_candidate_closed', {
-    p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId,
-    p_candidate: candidateId, p_status: remote.status, p_paid_count: remote.paid_count
-  }));
+  if (!CLOSED_STATES.has(remote.status) || remote.charge_at !== null) {
+    throw new Error('paid_upgrade_candidate_closure_unverified');
+  }
+  return remote;
 }
 
 async function abort(owner, deps) {
@@ -568,7 +578,62 @@ async function abort(owner, deps) {
   }));
 }
 
+async function recoverPaidHandoff(owner, context, identity) {
+  const { db } = context;
+  const intent = await billing.result(db.rpc('hold_unapplicable_paid_upgrade', identity));
+  if (intent.applied_at) return 'done';
+  if (!intent.paid_handoff_hold_at) {
+    await applyVerifiedUpgrade(owner, context);
+    return 'done';
+  }
+  // A held checkout cannot switch tiers. Stop its future mandate only when
+  // the exact candidate has no recurring charge. Paid funds stay recorded.
+  if (!intent.paid_handoff_candidate_closed_at) {
+    const remote = await ensureCandidateClosed(context, intent);
+    await billing.result(db.rpc('record_held_upgrade_candidate_closed', {
+      ...identity, p_candidate: remote.id, p_status: remote.status, p_paid_count: remote.paid_count
+    }));
+  }
+  return 'review';
+}
+
+async function recover(owner, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readIntent, subscription } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  let intent = await readIntent();
+  if (intent.applied_at || intent.closed_aborted_at || intent.closed_unstarted_at) return 'done';
+  if (intent.proration_outcome === 'captured' || intent.proration_partial_review_at || intent.paid_handoff_hold_at) {
+    return recoverPaidHandoff(owner, context, identity);
+  }
+
+  let dueToAbort = Boolean(intent.abort_requested_at || subscription.cancel_requested_at);
+  if (intent.proration_claimed_at && !intent.proration_outcome) {
+    intent = await bindProrationLink(context, identity, intent);
+    const id = intent.proration_link_id;
+    const link = requireProrationLink(await gateway.paymentLink(id), id, prorationTerms(quote, intent), intent);
+    if (link.status === 'paid') {
+      await captureProration(context, identity, link);
+      return recoverPaidHandoff(owner, context, identity);
+    }
+    if (link.status === 'partially_paid') {
+      await billing.result(db.rpc('record_paid_upgrade_partial_observation', {
+        ...identity, p_link: link.id, p_paid: link.amount_paid
+      }));
+      return recoverPaidHandoff(owner, context, identity);
+    }
+    dueToAbort ||= CLOSED_STATES.has(link.status) || Date.now() >= link.expire_by * 1000;
+  } else if (intent.proration_claimed_at) {
+    dueToAbort ||= CLOSED_STATES.has(intent.proration_outcome);
+  } else {
+    dueToAbort ||= Date.now() >= Date.parse(quote.expires_at);
+  }
+  if (!dueToAbort) return 'waiting';
+  await abort(owner, context);
+  return 'done';
+}
+
 module.exports = {
   enabled, prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
-  reconcileProrationEvent, abort, applyVerifiedUpgrade
+  reconcileProrationEvent, abort, applyVerifiedUpgrade, recover
 };

@@ -353,5 +353,7 @@ const stopAiUsageMonitor = startAiUsageReconciliationMonitor();
 server.on('close', stopAiUsageMonitor);
 const { startWalletAlertEmailWorker } = require('./services/walletAlertEmail.service');
 server.on('close', startWalletAlertEmailWorker());
+const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
+server.on('close', startPaidUpgradeRecoveryWorker());
 
 module.exports = { app, server };

@@ -21,6 +21,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216195713_bind_paid_upgrade_proration_checkout.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216200703_record_paid_upgrade_proration_webhooks.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216201454_apply_verified_paid_upgrade_atomically.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216202319_recover_paid_upgrades_in_background.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -172,9 +173,20 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const claimProration=async (total=secondQuote.total_paise)=>(await db.query(
    'select claim_paid_upgrade_proration($1,$2,$3,$4,$5,$6) as reply',
    [...ownerArgs,'paid-upgrade-payment-v1',total,secondQuote.currency])).rows[0].reply;
+ const leaseId=randomUUID();
+ const lease=async(id=leaseId)=>(await db.query('select * from claim_paid_upgrade_recovery($1)',[id])).rows[0];
+ const finishLease=async(id,result)=>(await db.query('select finish_paid_upgrade_recovery($1,$2,$3) as saved',
+   [secondQuote.id,id,result])).rows[0].saved;
+ assert.equal(await lease(),undefined);
  await assert.rejects(claimProration(secondQuote.total_paise+1),/paid_upgrade_proration_consent_mismatch/);
  const {claimed,intent:paymentIntent}=await claimProration();
  assert.equal(claimed,true);
+ assert.equal((await lease()).quote_id,secondQuote.id);
+ assert.equal(await lease(randomUUID()),undefined);
+ assert.equal(await finishLease(randomUUID(),'waiting'),false);
+ assert.equal(await finishLease(leaseId,'done'),false);
+ assert.equal(await finishLease(leaseId,'waiting'),true);
+ assert.equal(await lease(),undefined);
  assert.equal((await claimProration()).claimed,false);
  assert.ok(Date.parse(paymentIntent.proration_expires_at)>secondQuote.expires_at.getTime());
  const linkCreated=new Date(Math.floor(Date.parse(paymentIntent.proration_claimed_at)/1000)*1000);
@@ -186,6 +198,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const capture=(total=secondQuote.total_paise)=>db.query(
    'select * from record_paid_upgrade_proration_capture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[
      ...ownerArgs,'plink_UpgradeQA','pay_ProrationQA','order_ProrationQA',total,'INR',linkCreated,linkCreated]);
+ const holdHandoff=async()=>(await db.query('select * from hold_unapplicable_paid_upgrade($1,$2,$3)',ownerArgs)).rows[0];
+ const closeHeld=async(status='cancelled')=>(await db.query(
+   'select * from record_held_upgrade_candidate_closed($1,$2,$3,$4,$5,$6)',
+   [...ownerArgs,'sub_StandardQA',status,0])).rows[0];
  const receipt=(event,result,id='evt_Original',link='plink_UpgradeQA')=>db.query(
    'select record_paid_upgrade_webhook_receipt($1,$2,$3,$4,$5,$6,$7)',
    [secondQuote.id,upgradeSubscription,link,'a'.repeat(64),event,id,result]);
@@ -193,6 +209,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal((await bindProration()).rows[0].proration_link_id,'plink_UpgradeQA');
  await assert.rejects(closeProration(),/paid_upgrade_proration_closure_unverified/);
  await assert.rejects(capture(secondQuote.total_paise-1),/paid_upgrade_proration_capture_unverified/);
+ await assert.rejects(closeHeld(),/paid_upgrade_held_candidate_closure_unverified/);
  await assert.rejects(receipt('payment_link.paid','captured'),/paid_upgrade_webhook_evidence_missing/);
 
  // Exercise successful application and its errors without losing the same checkout's abort fixture.
@@ -216,6 +233,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    [reservationId])).rows[0].result,'allowed');
  const before=await expectedCycle();
  await capture();
+ // New verified evidence wakes the job even after an earlier waiting poll.
+ assert.equal((await lease()).quote_id,secondQuote.id);
+ assert.equal(await finishLease(leaseId,'waiting'),true);
  assert.equal(await retire(),1);
  assert.equal(await retire(),null);
  const ended=new Date(Math.floor(Date.now()/1000)*1000);
@@ -264,6 +284,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const captureProof=(await capture()).rows[0];
  assert.equal(captureProof.proration_outcome,'captured');
  assert.deepEqual((await capture()).rows[0],captureProof);
+ assert.equal((await holdHandoff()).paid_handoff_hold_reason,'paid_abort');
+ assert.ok((await closeHeld()).paid_handoff_candidate_closed_at);
+ assert.equal((await closeHeld()).abort_candidate_closed_at,null);
  await receipt('payment_link.paid','captured');
  await receipt('payment_link.paid','captured','evt_DifferentHeader');
  assert.equal((await db.query('select provider_event_id from billing_paid_upgrade_webhook_receipts')).rows[0].provider_event_id,'evt_Original');
@@ -272,6 +295,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('begin');
  await receipt('payment_link.partially_paid','partial_review');
  assert.ok((await abort()).proration_partial_review_at);
+ assert.equal((await holdHandoff()).paid_handoff_hold_reason,'partial_payment');
  await assert.rejects(closeProration(),/paid_upgrade_partial_receipt_blocks_unpaid_closure/);
  await db.exec('rollback');
  assert.equal((await closeProration()).rows[0].proration_outcome,'cancelled');

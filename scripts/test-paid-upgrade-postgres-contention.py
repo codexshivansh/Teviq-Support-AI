@@ -77,7 +77,8 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                      "20261216194707_recover_aborted_paid_upgrade.sql",
                      "20261216195713_bind_paid_upgrade_proration_checkout.sql",
                      "20261216200703_record_paid_upgrade_proration_webhooks.sql",
-                     "20261216201454_apply_verified_paid_upgrade_atomically.sql"):
+                     "20261216201454_apply_verified_paid_upgrade_atomically.sql",
+                     "20261216202319_recover_paid_upgrades_in_background.sql"):
             sql((ROOT / "supabase/migrations" / file).read_text())
 
         def fixture(brand, count):
@@ -222,6 +223,19 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                 assert result.count("blocked") == 1, result
 
         print("PASS PostgreSQL: checkout claims, capture versus closure, competing mandates and predecessor resumes")
+
+        leases=[uuid4() for _ in range(16)]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            lease_results=list(pool.map(lambda lease: sql(
+                f"select quote_id from claim_paid_upgrade_recovery('{lease}');"),leases))
+        assert lease_results.count(winner) == 1 and lease_results.count("") == 15, lease_results
+        original_lease=leases[lease_results.index(winner)]
+        sql(f"update billing_paid_upgrade_intents set recovery_lease_until=now()-interval '1 second' where quote_id='{winner}';")
+        renewed_lease=uuid4()
+        assert sql(f"select quote_id from claim_paid_upgrade_recovery('{renewed_lease}');") == winner
+        assert sql(f"select finish_paid_upgrade_recovery('{winner}','{original_lease}','review');") == "f"
+        assert sql(f"select finish_paid_upgrade_recovery('{winner}','{renewed_lease}','waiting');") == "t"
+        print("PASS PostgreSQL: one recovery lease for 16 contenders and stale lease rejection")
 
         switch_sub, [upgrade] = fixture("switch", 1)
         assert confirm(upgrade, "switch") == str(upgrade)

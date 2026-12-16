@@ -60,16 +60,25 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   const service = require('../services/subscriptionBilling.service');
   if (!service.enabled()) return res.status(503).json({ message: 'Subscription billing is not enabled.' });
   const { listBillingIssues } = require('../services/billingOperations.service');
-  const report = await listBillingIssues(service);
+  const upgradeRecovery = require('../services/paidUpgradeRecoveryWorker.service');
+  const [report, recovery] = await Promise.all([
+    listBillingIssues(service),
+    upgradeRecovery.stagingEnabled(process.env)
+      ? upgradeRecovery.listRecoveryReviews(service.dependencies().db)
+      : null
+  ]);
   res.set('Cache-Control', 'no-store');
   if (res.locals.billingScheduler) {
     return res.json({
       scanned: report.scanned,
-      truncated: report.truncated,
-      issues: report.issues.map(({ severity }) => ({ severity }))
+      truncated: report.truncated || Boolean(recovery?.truncated),
+      issues: [
+        ...report.issues.map(({ severity }) => ({ severity })),
+        ...(recovery?.reviews.map(() => ({ severity: 'critical' })) || [])
+      ]
     });
   }
-  return res.json(report);
+  return res.json(recovery ? { ...report, paidUpgradeRecovery: recovery } : report);
 }));
 router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
   if (process.env.NODE_ENV === 'production' ||

@@ -30,12 +30,20 @@ assert.deepEqual(findBillingIssues(rows, now).map(issue => issue.reason), [
 ]);
 
 const recordedActions = [];
+const upgradeReviews = [{
+  quote_id:'upgrade-review',subscription_id:'own-fixture',proration_outcome:'captured',
+  paid_handoff_hold_reason:'customer_cancelled',paid_handoff_candidate_closed_at:null,recovery_review_at:null
+}];
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
 service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
   select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
+    if (table==='billing_paid_upgrade_intents') {
+      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null');
+      return this;
+    }
     assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true');
     this.scanCandidates = true;
     return this;
@@ -45,6 +53,10 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   insert(payload) { this.payload = payload; return this; },
   single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
   limit(count) {
+    if (table==='billing_paid_upgrade_intents') {
+      assert.equal(count,51);
+      return Promise.resolve({data:upgradeReviews,error:null});
+    }
     if (table==='ai_wallet_refund_events') {
       assert.equal(count,51);
       const refunds=this.id===rows[0].id?[{provider_refund_id:'rfnd_verified',provider_payment_id:'pay_verified',
@@ -109,6 +121,15 @@ service.reconcile = async () => {};
       scanned: data.scanned, truncated: data.truncated,
       issues: data.issues.map(({ severity }) => ({ severity }))
     });
+    Object.assign(process.env,{BILLING_TEST_PAID_UPGRADE_ENABLED:'true',AI_WALLET_FOUNDATION_ENABLED:'true',
+      SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture',
+      RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'});
+    const recoveryScan=await fetch(url,{headers:schedulerHeaders});
+    assert.deepEqual(await recoveryScan.json(),{scanned:data.scanned,truncated:data.truncated,
+      issues:[...data.issues.map(({severity})=>({severity})),{severity:'critical'}]});
+    const protectedRecovery=await fetch(url,{headers:{Authorization:'Bearer synthetic-test-secret'}});
+    assert.deepEqual((await protectedRecovery.json()).paidUpgradeRecovery,{reviews:upgradeReviews,truncated:false});
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
     assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
