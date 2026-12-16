@@ -17,6 +17,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216192748_bind_verified_paid_upgrade_mandate.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216193243_record_verified_upgrade_authorization.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216194105_verify_paid_upgrade_predecessor_hold.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216194707_recover_aborted_paid_upgrade.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -153,9 +154,48 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await closeUpgrade(secondQuote),'reconciliation_required');
 
  await assert.rejects(openReplacement(), /paid_upgrade_already_in_progress/);
+ const ownerArgs=[secondQuote.id,'upgrade-qa','upgrade-owner'];
+ const abort=async(args=ownerArgs)=>(await db.query('select * from request_paid_upgrade_abort($1,$2,$3)',args)).rows[0];
+ const closed=(status='cancelled',mandate='sub_StandardQA',paid=0)=>db.query(
+   'select * from record_paid_upgrade_candidate_closed($1,$2,$3,$4,$5,$6)',[...ownerArgs,mandate,status,paid]);
+ const resume=async()=> (await db.query('select claim_paid_upgrade_predecessor_resume($1,$2,$3) as attempt',ownerArgs)).rows[0].attempt;
+ const defer=(attempt,seconds)=>db.query('select defer_paid_upgrade_predecessor_resume($1,$2,$3,$4,$5)',[...ownerArgs,attempt,seconds]);
+ const finish=(status='active',anchor=secondQuote.period_end)=>db.query(
+   'select * from finish_paid_upgrade_abort($1,$2,$3,$4,$5,$6,$7,$8)',[
+     ...ownerArgs,'sub_S',status,anchor,secondQuote.period_start,secondQuote.period_end]);
+ await assert.rejects(abort([secondQuote.id,'upgrade-qa','other-owner']),/query returned no rows/);
+ await assert.rejects(closed(),/paid_upgrade_candidate_closure_unverified/);
+ assert.ok((await abort()).abort_requested_at);
+ assert.deepEqual(await abort(),await abort());
+ await assert.rejects(authorizeUpgrade(),/paid_upgrade_quote_stale/);
+ await assert.rejects(resume(),/paid_upgrade_predecessor_resume_ineligible/);
+ await assert.rejects(closed('authenticated'),/paid_upgrade_candidate_closure_unverified/);
+ await assert.rejects(closed('cancelled','sub_S'),/paid_upgrade_candidate_closure_unverified/);
+ await assert.rejects(closed('cancelled','sub_StandardQA',1),/paid_upgrade_candidate_closure_unverified/);
+ assert.ok((await closed()).rows[0].abort_candidate_closed_at);
+ await assert.rejects(finish(),/paid_upgrade_abort_predecessor_unverified/);
+ await assert.rejects(openReplacement(),/paid_upgrade_already_in_progress/);
+ await db.query("update billing_subscriptions set cancel_requested_at=clock_timestamp() where id=$1",[upgradeSubscription]);
+ await assert.rejects(resume(),/paid_upgrade_predecessor_resume_ineligible/);
+ await assert.rejects(finish('cancelled',null),/paid_upgrade_abort_predecessor_unverified/);
+ await db.query('update billing_subscriptions set cancel_requested_at=null where id=$1',[upgradeSubscription]);
+ assert.equal(await resume(),1);
+ assert.equal(await resume(),null);
+ await defer(2,60);
+ assert.equal((await abort()).abort_resume_retry_at,null);
+ await assert.rejects(defer(1,1),/invalid_resume_retry/);
+ await defer(1,90);
+ assert.ok((await abort()).abort_resume_retry_at);
+ assert.equal(await resume(),null);
+ await assert.rejects(finish('active',boundTerms.expires_at),/paid_upgrade_abort_predecessor_unverified/);
+ assert.equal((await finish()).rows[0].abort_predecessor_outcome,'active');
+ assert.ok((await finish()).rows[0].closed_aborted_at);
+ assert.equal((await db.query('select provider_status from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].provider_status,'active');
+ await confirm(await upgradeQuote(randomUUID()));
  await assert.rejects(db.query('update billing_paid_upgrade_intents set provider_create_claimed_at=null'), /permission denied/);
  await db.exec('reset role');
  console.log('PASS exact paid upgrade consent, mutually exclusive mandates, stale-state checks and durable create claim');
+ console.log('PASS upgrade abort evidence, predecessor restoration and atomic retry fencing');
  await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1', [upgradeSubscription]);
  await assert.rejects(upgradeQuote(randomUUID()), /paid_upgrade_quote_ineligible/);
  console.log('PASS immutable paid upgrade quote, exact proration and tax, replay and owner isolation');

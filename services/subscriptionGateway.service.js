@@ -2,7 +2,18 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  if (!/^rzp_test_/.test(keyId||'') || !keySecret) throw new Error('test_credentials_required');
  async function request(path, body) {
   const response=await fetchImpl(`https://api.razorpay.com/v1/${path}`,{method:body?'POST':'GET',headers:{Authorization:`Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(12000)});
-  if(!response.ok) throw new Error('gateway_unavailable'); return response.json();
+  if(!response.ok) {
+   const error=new Error('gateway_unavailable');
+   error.httpStatus=response.status;
+   if(response.status===429) {
+    const retryAfter=response.headers?.get('retry-after')?.trim();
+    const seconds=retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter)
+     : Math.ceil((Date.parse(retryAfter)-Date.now())/1000);
+    error.retryAfterSeconds=Number.isSafeInteger(seconds) ? Math.min(2147483647,Math.max(60,seconds)) : 60;
+   }
+   throw error;
+  }
+  return response.json();
  }
  const sid=id=>{if(!/^sub_[a-zA-Z0-9]+$/.test(id||''))throw new Error('invalid_subscription');return id;};
  return {keyId,
@@ -68,6 +79,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   get:id=>request(`subscriptions/${sid(id)}`),
   cancel:id=>request(`subscriptions/${sid(id)}/cancel`,{cancel_at_cycle_end:false}),
   pauseSubscription:id=>request(`subscriptions/${sid(id)}/pause`,{pause_at:'now'}),
+  resumeSubscription:id=>request(`subscriptions/${sid(id)}/resume`,{resume_at:'now'}),
   async invoices(id) {
    const subscriptionId=sid(id), items=[], seen=new Set();
    // Bound provider work; never return a partial history as complete.

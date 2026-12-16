@@ -43,7 +43,7 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
             plan_version text, amount_paise integer, currency text,
             cancel_requested_at timestamptz, cancelled_at timestamptz,
             review_required boolean default false, renewal_charge_review_required boolean default false,
-            subscription_refund_review_required boolean default false
+            subscription_refund_review_required boolean default false, last_checked_at timestamptz
           );
           create table billing_subscription_payments (
             payment_id text primary key, subscription_id uuid references billing_subscriptions(id),
@@ -51,7 +51,7 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
           );
           create table billing_mandate_replacements (
             id uuid primary key, subscription_id uuid references billing_subscriptions(id),
-            activated_at timestamptz, closed_at timestamptz
+            activated_at timestamptz, closed_at timestamptz, provider_subscription_id text
           );
           create function subscription_token_allowance(plan text, trial boolean)
           returns bigint language sql immutable as $$
@@ -59,7 +59,11 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
           $$;
         """)
         for file in ("20261216162647_paid_upgrade_quote_evidence.sql",
-                     "20261216192236_fence_paid_upgrade_confirmation.sql"):
+                     "20261216192236_fence_paid_upgrade_confirmation.sql",
+                     "20261216192748_bind_verified_paid_upgrade_mandate.sql",
+                     "20261216193243_record_verified_upgrade_authorization.sql",
+                     "20261216194105_verify_paid_upgrade_predecessor_hold.sql",
+                     "20261216194707_recover_aborted_paid_upgrade.sql"):
             sql((ROOT / "supabase/migrations" / file).read_text())
 
         def fixture(brand, count):
@@ -103,6 +107,33 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
             ))
         assert claims.count("claimed") == 1 and claims.count("already_claimed") == 15, claims
 
+        # Use database timestamps and the same evidence RPCs as the service.
+        sql(f"""
+          select bind_paid_upgrade_mandate(q.id,'upgrade','owner','sub_Replacement','plan_Standard',
+            q.period_end,date_trunc('second',q.expires_at),date_trunc('second',i.provider_create_claimed_at),1,0,'created')
+          from billing_paid_upgrade_quotes q join billing_paid_upgrade_intents i on q.id=i.quote_id where q.id='{winner}';
+          select claim_paid_upgrade_predecessor_pause('{winner}','upgrade','owner');
+          select record_paid_upgrade_predecessor_pause(q.id,'upgrade','owner','sub_Starter','plan_Starter','paused',
+            q.period_start,q.period_end,null,q.source_payment_id)
+          from billing_paid_upgrade_quotes q where q.id='{winner}';
+          select request_paid_upgrade_abort('{winner}','upgrade','owner');
+          select record_paid_upgrade_candidate_closed('{winner}','upgrade','owner','sub_Replacement','cancelled',0);
+        """)
+        resume = f"select claim_paid_upgrade_predecessor_resume('{winner}','upgrade','owner');"
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            claims = list(pool.map(lambda _: sql(resume), range(16)))
+        assert claims.count("1") == 1 and claims.count("") == 15, claims
+        sql(f"select defer_paid_upgrade_predecessor_resume('{winner}','upgrade','owner',1,60);")
+        assert sql(resume) == ""
+        sql(f"""update billing_paid_upgrade_intents
+          set abort_resume_retry_at=abort_resume_claimed_at+interval '1 microsecond'
+          where quote_id='{winner}';""")
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            claims = list(pool.map(lambda _: sql(resume), range(16)))
+        assert claims.count("2") == 1 and claims.count("") == 15, claims
+        sql(f"select defer_paid_upgrade_predecessor_resume('{winner}','upgrade','owner',1,60);")
+        assert sql(f"select abort_resume_retry_at is null from billing_paid_upgrade_intents where quote_id='{winner}';") == 't'
+
         for run_index in range(8):
             brand = f"replacement{run_index}"
             sub, [quote] = fixture(brand, 1)
@@ -122,6 +153,6 @@ with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
                 result = [upgrade.result(), replacement.result()]
                 assert result.count("blocked") == 1, result
 
-        print("PASS PostgreSQL: 16 upgrade confirmations, one provider claim and 8 competing replacement pairs")
+        print("PASS PostgreSQL: upgrade creation, competing replacements, and 16 contenders for each of two resume attempts")
     finally:
         run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")

@@ -4,7 +4,9 @@ const { plans } = require('./billingCatalog.service');
 const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PRE_AUTHORIZATION_STATES = new Set(['created', 'expired', 'cancelled']);
+const CLOSED_STATES = new Set(['expired', 'cancelled']);
 const MAX_TEST_AUTHORIZATION_PAISE = 500;
+const iso = seconds => new Date(seconds * 1000).toISOString();
 
 function mandateTerms(quote, intent) {
   const periodEnd = Date.parse(quote.period_end);
@@ -44,20 +46,21 @@ async function loadUpgrade({ brandId, userId, quoteId }, deps) {
   const { db, gateway } = deps || billing.dependencies();
   if (!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId || '')) throw new Error('test_credentials_required');
 
-  const subscription = await billing.result(db.from('billing_subscriptions').select('*')
+  const readSubscription = () => billing.result(db.from('billing_subscriptions').select('*')
     .eq('brand_id', brandId).eq('owner_user_id', userId).single());
+  const subscription = await readSubscription();
   const quote = await billing.result(db.from('billing_paid_upgrade_quotes').select('*')
     .eq('id', quoteId).eq('subscription_id', subscription.id).eq('owner_user_id', userId).single());
   const readIntent = () => billing.result(db.from('billing_paid_upgrade_intents').select('*')
     .eq('quote_id', quote.id).eq('subscription_id', subscription.id).single());
-  return { db, gateway, subscription, quote, readIntent };
+  return { db, gateway, subscription, quote, readIntent, readSubscription };
 }
 
 async function prepare(owner, deps) {
-  const { brandId, userId } = owner;
-  const { db, gateway, quote, readIntent } = await loadUpgrade(owner, deps);
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readIntent } = context;
   const intent = await readIntent();
-  if (intent.closed_unstarted_at) throw new Error('paid_upgrade_intent_closed');
+  if (intent.closed_unstarted_at || intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
   if (intent.provider_subscription_id) return intent;
 
   const terms = mandateTerms(quote, intent);
@@ -70,7 +73,7 @@ async function prepare(owner, deps) {
       throw new Error('paid_upgrade_catalog_changed');
     }
     const claim = await billing.result(db.rpc('claim_paid_upgrade_mandate_creation', {
-      p_quote: quote.id, p_brand: brandId, p_owner: userId
+      p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId
     }));
     if (claim === 'claimed') {
       candidate = await gateway.createPaidUpgradeMandate(terms);
@@ -78,6 +81,10 @@ async function prepare(owner, deps) {
       throw new Error('paid_upgrade_intent_closed');
     }
   }
+  return bindCandidate(owner, context, intent, candidate);
+}
+
+async function bindCandidate(owner, { db, gateway, quote, readIntent }, intent, candidate) {
   // A missing list result never permits a repeated POST. It may reflect
   // provider replication lag or a crash before the original dispatch.
   if (!candidate) {
@@ -88,12 +95,11 @@ async function prepare(owner, deps) {
   }
   if (!SUBSCRIPTION_ID.test(candidate.id || '')) throw new Error('paid_upgrade_mandate_evidence_mismatch');
   const remote = await gateway.get(candidate.id);
-  requireMandateEvidence(remote, candidate.id, terms, quote.provider_subscription_id, PRE_AUTHORIZATION_STATES);
+  requireMandateEvidence(remote, candidate.id, mandateTerms(quote, intent), quote.provider_subscription_id, PRE_AUTHORIZATION_STATES);
   return billing.result(db.rpc('bind_paid_upgrade_mandate', {
-    p_quote: quote.id, p_brand: brandId, p_owner: userId, p_provider_subscription: remote.id,
-    p_target_provider_plan: remote.plan_id, p_provider_start: new Date(remote.start_at * 1000).toISOString(),
-    p_provider_expires: new Date(remote.expire_by * 1000).toISOString(),
-    p_provider_created: new Date(remote.created_at * 1000).toISOString(),
+    p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId, p_provider_subscription: remote.id,
+    p_target_provider_plan: remote.plan_id, p_provider_start: iso(remote.start_at),
+    p_provider_expires: iso(remote.expire_by), p_provider_created: iso(remote.created_at),
     p_quantity: remote.quantity, p_paid_count: remote.paid_count, p_provider_status: remote.status
   }));
 }
@@ -137,6 +143,7 @@ async function preparePredecessorHold(owner, deps) {
   const context = await loadUpgrade(owner, deps);
   const { db, gateway, quote, readIntent } = context;
   const intent = await readIntent();
+  if (intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
   if (!intent.provider_bound_at || intent.closed_unstarted_at) throw new Error('paid_upgrade_mandate_not_bound');
   let predecessor = await readPredecessorEvidence(context);
   if (predecessor.status === 'active') {
@@ -152,11 +159,15 @@ async function preparePredecessorHold(owner, deps) {
   if (predecessor.status !== 'paused' || predecessor.charge_at !== null) {
     throw new Error('paid_upgrade_predecessor_pause_pending');
   }
+  return recordPredecessorPause(owner, context, predecessor);
+}
+
+function recordPredecessorPause(owner, { db, quote }, predecessor) {
   return billing.result(db.rpc('record_paid_upgrade_predecessor_pause', {
     p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId, p_provider: predecessor.id,
     p_provider_plan: predecessor.plan_id, p_status: predecessor.status, p_next_charge: null,
-    p_period_start: new Date(predecessor.current_start * 1000).toISOString(),
-    p_period_end: new Date(predecessor.current_end * 1000).toISOString(), p_source_payment: quote.source_payment_id
+    p_period_start: iso(predecessor.current_start),
+    p_period_end: iso(predecessor.current_end), p_source_payment: quote.source_payment_id
   }));
 }
 
@@ -199,6 +210,7 @@ async function verifyAuthorization(owner, deps) {
   const context = await loadUpgrade(owner, deps);
   const { db, gateway, quote, readIntent } = context;
   const intent = await readIntent();
+  if (intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
   if (intent.closed_unstarted_at || !SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) {
     throw new Error('paid_upgrade_mandate_not_bound');
   }
@@ -225,4 +237,92 @@ async function verifyAuthorization(owner, deps) {
   return { status: 'authenticated', authorization };
 }
 
-module.exports = { prepare, preparePredecessorHold, verifyAuthorization };
+async function closeCandidate(owner, context, intent) {
+  const { db, gateway, quote } = context;
+  const candidateId = intent.provider_subscription_id;
+  const terms = mandateTerms(quote, intent);
+  async function readCandidate() {
+    const remote = await gateway.get(candidateId);
+    requireMandateEvidence(remote, candidateId, terms, quote.provider_subscription_id, PRE_CAPTURE_STATES);
+    if (remote.created_at * 1000 !== Date.parse(intent.provider_created_at) ||
+        remote.current_start !== null || remote.current_end !== null) {
+      throw new Error('paid_upgrade_candidate_closure_unverified');
+    }
+    await verifyAuthorizationHistory(gateway, candidateId, quote.currency);
+    return remote;
+  }
+
+  let remote = await readCandidate();
+  if (!CLOSED_STATES.has(remote.status)) {
+    // Cancellation is terminal for this exact mandate. A later recovery
+    // starts with a new provider read, including after a network failure.
+    await gateway.cancel(candidateId);
+    remote = await readCandidate();
+  }
+  if (!CLOSED_STATES.has(remote.status)) throw new Error('paid_upgrade_candidate_closure_unverified');
+  return billing.result(db.rpc('record_paid_upgrade_candidate_closed', {
+    p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId,
+    p_candidate: candidateId, p_status: remote.status, p_paid_count: remote.paid_count
+  }));
+}
+
+async function abort(owner, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readSubscription } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  let intent = await billing.result(db.rpc('request_paid_upgrade_abort', identity));
+  if (intent.closed_unstarted_at || intent.closed_aborted_at) return intent;
+  if (!intent.provider_subscription_id) intent = await bindCandidate(owner, context, intent);
+  if (!intent.abort_candidate_closed_at) intent = await closeCandidate(owner, context, intent);
+
+  const subscription = await readSubscription();
+  let predecessor;
+  if (subscription.cancel_requested_at) {
+    if (!subscription.cancelled_at || subscription.provider_status !== 'cancelled') {
+      throw new Error('paid_upgrade_predecessor_cancellation_pending');
+    }
+    predecessor = await gateway.get(quote.provider_subscription_id);
+    if (predecessor.id !== quote.provider_subscription_id || predecessor.plan_id !== subscription.provider_plan_id ||
+        predecessor.status !== 'cancelled' || predecessor.charge_at !== null) {
+      throw new Error('paid_upgrade_abort_predecessor_unverified');
+    }
+  } else {
+    let resumeAttempt = intent.abort_resume_attempt;
+    predecessor = await readPredecessorEvidence({ ...context, subscription });
+    if (predecessor.status === 'paused') {
+      if (!intent.predecessor_pause_claimed_at) throw new Error('paid_upgrade_predecessor_pause_unowned');
+      if (!intent.predecessor_pause_verified_at) await recordPredecessorPause(owner, context, predecessor);
+      resumeAttempt = await billing.result(db.rpc('claim_paid_upgrade_predecessor_resume', identity));
+      if (resumeAttempt === null) throw new Error('paid_upgrade_predecessor_resume_pending');
+      const current = await readSubscription();
+      if (current.cancel_requested_at || current.cancelled_at) {
+        throw new Error('paid_upgrade_predecessor_cancellation_pending');
+      }
+      try {
+        await gateway.resumeSubscription(predecessor.id);
+      } catch (error) {
+        if (error.httpStatus === 429) {
+          await billing.result(db.rpc('defer_paid_upgrade_predecessor_resume', {
+            ...identity, p_attempt: resumeAttempt,
+            p_retry_seconds: Math.max(error.retryAfterSeconds, 60 * 2 ** (resumeAttempt - 1))
+          }));
+        }
+        throw error;
+      }
+      predecessor = await readPredecessorEvidence({ ...context, subscription });
+    }
+    if (predecessor.status !== 'active' ||
+        (intent.predecessor_pause_claimed_at && !resumeAttempt)) {
+      throw new Error('paid_upgrade_predecessor_resume_pending');
+    }
+  }
+
+  return billing.result(db.rpc('finish_paid_upgrade_abort', {
+    ...identity, p_predecessor: predecessor.id, p_status: predecessor.status,
+    p_charge_at: predecessor.charge_at == null ? null : iso(predecessor.charge_at),
+    p_period_start: predecessor.current_start == null ? null : iso(predecessor.current_start),
+    p_period_end: predecessor.current_end == null ? null : iso(predecessor.current_end)
+  }));
+}
+
+module.exports = { prepare, preparePredecessorHold, verifyAuthorization, abort };
