@@ -12,6 +12,51 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql']){
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
+ await db.exec(fs.readFileSync('supabase/migrations/20261216162647_paid_upgrade_quote_evidence.sql','utf8'));
+ await db.exec("insert into brands values('upgrade-qa')");
+ const upgradeSubscription = randomUUID(), quoteId = randomUUID();
+ const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
+   id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,
+   amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
+   trial_started_at,trial_ends_at,access_started_at,provider_start_at,provider_status
+ ) values ($1,'upgrade-qa','upgrade-owner','starter-test-v1','plan_S','sub_S',
+   99900,'INR','["widget"]',30,30000,'test',
+   date_trunc('second',now())-interval '15 days 78 hours',
+   date_trunc('second',now())-interval '15 days',
+   date_trunc('second',now())-interval '15 days 78 hours',
+   date_trunc('second',now())-interval '15 days','active'
+ ) returning trial_ends_at as starts_at, trial_ends_at + interval '30 days' as ends_at`, [upgradeSubscription]);
+ await db.query(`select apply_verified_subscription_payment($1,'sub_S','pay_UpgradeSource','inv_UpgradeSource',
+   99900,'INR',$2,$3,$2)`, [upgradeSubscription, upgradePeriod.starts_at, upgradePeriod.ends_at]);
+ const upgradeQuote = (id, { owner = 'upgrade-owner', brand = 'upgrade-qa', amount = 249900, tax = 1800 } = {}) =>
+   db.query('select * from record_paid_upgrade_quote($1,$2,$3,$4,$5,$6,$7,$8)',
+     [id, brand, owner, 'standard-test-v1', amount, 'INR', 'test-tax-v1', tax]).then(r => r.rows[0]);
+ await db.exec('set role authenticated');
+ await assert.rejects(upgradeQuote(quoteId), /permission denied/);
+ await assert.rejects(db.query('select * from billing_paid_upgrade_quotes'), /permission denied/);
+ await db.exec('set role service_role');
+ await assert.rejects(upgradeQuote(quoteId, { owner: 'other-owner' }), /query returned no rows/);
+ await assert.rejects(upgradeQuote(quoteId, { tax: null }), /invalid_upgrade_quote_terms/);
+ const paidQuote = await upgradeQuote(quoteId);
+ assert.equal(paidQuote.source_payment_id, 'pay_UpgradeSource');
+ assert.equal(paidQuote.provider_subscription_id, 'sub_S');
+ assert.equal(paidQuote.period_end.getTime(), upgradePeriod.ends_at.getTime());
+ assert.equal(paidQuote.expires_at.getTime() - paidQuote.quoted_at.getTime(), 600000);
+ const base = BigInt(paidQuote.period_end - paidQuote.period_start);
+ const remaining = BigInt(paidQuote.period_end - paidQuote.quoted_at);
+ assert.equal(paidQuote.subtotal_paise, Number((300000n * remaining + base) / (2n * base)));
+ assert.equal(BigInt(paidQuote.included_token_increment), 2000000n * remaining / base);
+ assert.equal(paidQuote.tax_paise, Math.round(paidQuote.subtotal_paise * 0.18));
+ assert.equal(paidQuote.total_paise, paidQuote.subtotal_paise + paidQuote.tax_paise);
+ assert.deepEqual(await upgradeQuote(quoteId), paidQuote);
+ await assert.rejects(upgradeQuote(quoteId, { amount: 249901 }), /upgrade_quote_id_conflict/);
+ await assert.rejects(db.query('update billing_paid_upgrade_quotes set tax_paise=0'), /permission denied/);
+ assert.equal((await db.query('select plan_version from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].plan_version,
+   'starter-test-v1', 'quote does not activate an upgrade');
+ await db.exec('reset role');
+ await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1', [upgradeSubscription]);
+ await assert.rejects(upgradeQuote(randomUUID()), /paid_upgrade_quote_ineligible/);
+ console.log('PASS immutable paid upgrade quote, exact proration and tax, replay and owner isolation');
  await db.exec("begin; insert into brands values('downgrade');");
  const downgradeSubscription=randomUUID(),downgradeIntent=randomUUID();
  const oldPeriod=(await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
@@ -269,7 +314,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await assert.rejects(apply('sub_replaced'),/subscription_mandate_changed/);
  assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments where subscription_id=$1',[id])).rows[0].n,0);
  await assert.rejects(apply(),'a pre-deadline cancellation must block paid access at the database boundary');
- assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments')).rows[0].n,0);
+ assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments where subscription_id=$1', [id])).rows[0].n,0);
  await db.query('update billing_subscriptions set cancel_requested_at=null,cancelled_at=null where id=$1',[id]);
  assert.equal((await apply()).rows[0].state,'paid');assert.equal((await apply()).rows[0].state,'already_applied');
  await assert.rejects(db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7)',[id,'pay_gap','inv_gap',99900,'INR',new Date(end*1000+86400000).toISOString(),new Date(end*1000+31*86400000).toISOString()]),'a later invoice cannot grant an unpaid service gap');
@@ -298,7 +343,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const appliedRenewal=(await db.query("select provider_paid_at from billing_subscription_payments where payment_id='pay_third'")).rows[0];
  assert.equal(appliedRenewal.provider_paid_at.getTime(),paidBeforeCancel.getTime());
  await db.exec('rollback');
- assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments')).rows[0].n,2);
+ assert.equal((await db.query('select count(*)::int as n from billing_subscription_payments where subscription_id=$1', [id])).rows[0].n,2);
  assert.deepEqual((await db.query('select distinct provider_subscription_id from billing_subscription_payments where subscription_id=$1',[id])).rows.map(row=>row.provider_subscription_id),['sub_fixture']);
  await db.query("update billing_subscriptions set provider_status='completed' where id=$1",[id]);
  await db.exec('begin; set local role service_role');
