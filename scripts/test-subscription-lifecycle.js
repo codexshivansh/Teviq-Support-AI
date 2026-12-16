@@ -19,6 +19,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216194105_verify_paid_upgrade_predecessor_hold.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216194707_recover_aborted_paid_upgrade.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216195713_bind_paid_upgrade_proration_checkout.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216200703_record_paid_upgrade_proration_webhooks.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -181,10 +182,14 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const capture=(total=secondQuote.total_paise)=>db.query(
    'select * from record_paid_upgrade_proration_capture($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',[
      ...ownerArgs,'plink_UpgradeQA','pay_ProrationQA','order_ProrationQA',total,'INR',linkCreated,linkCreated]);
+ const receipt=(event,result,id='evt_Original',link='plink_UpgradeQA')=>db.query(
+   'select record_paid_upgrade_webhook_receipt($1,$2,$3,$4,$5,$6,$7)',
+   [secondQuote.id,upgradeSubscription,link,'a'.repeat(64),event,id,result]);
  await assert.rejects(bindProration('foreign'),/paid_upgrade_payment_link_mismatch/);
  assert.equal((await bindProration()).rows[0].proration_link_id,'plink_UpgradeQA');
  await assert.rejects(closeProration(),/paid_upgrade_proration_closure_unverified/);
  await assert.rejects(capture(secondQuote.total_paise-1),/paid_upgrade_proration_capture_unverified/);
+ await assert.rejects(receipt('payment_link.paid','captured'),/paid_upgrade_webhook_evidence_missing/);
  await assert.rejects(abort([secondQuote.id,'upgrade-qa','other-owner']),/query returned no rows/);
  await assert.rejects(closed(),/paid_upgrade_candidate_closure_unverified/);
  assert.ok((await abort()).abort_requested_at);
@@ -201,9 +206,25 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const captureProof=(await capture()).rows[0];
  assert.equal(captureProof.proration_outcome,'captured');
  assert.deepEqual((await capture()).rows[0],captureProof);
+ await receipt('payment_link.paid','captured');
+ await receipt('payment_link.paid','captured','evt_DifferentHeader');
+ assert.equal((await db.query('select provider_event_id from billing_paid_upgrade_webhook_receipts')).rows[0].provider_event_id,'evt_Original');
  assert.equal((await db.query('select provider_subscription_id from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].provider_subscription_id,'sub_S');
  await db.exec('rollback');
+ await db.exec('begin');
+ await receipt('payment_link.partially_paid','partial_review');
+ assert.ok((await abort()).proration_partial_review_at);
+ await assert.rejects(closeProration(),/paid_upgrade_partial_receipt_blocks_unpaid_closure/);
+ await db.exec('rollback');
  assert.equal((await closeProration()).rows[0].proration_outcome,'cancelled');
+ await assert.rejects(receipt('payment_link.paid','unpaid'),/paid_upgrade_webhook_evidence_missing/);
+ await assert.rejects(receipt('payment_link.cancelled','unpaid','evt_Original','plink_Foreign'),/paid_upgrade_webhook_evidence_missing/);
+ await receipt('payment_link.cancelled','unpaid');
+ await assert.rejects(db.query('update billing_paid_upgrade_webhook_receipts set result=\'captured\''),/permission denied/);
+ await db.exec('set role authenticated');
+ await assert.rejects(db.query('select * from billing_paid_upgrade_webhook_receipts'),/permission denied/);
+ await assert.rejects(receipt('payment_link.cancelled','unpaid'),/permission denied/);
+ await db.exec('set role service_role');
  await assert.rejects(capture(),/paid_upgrade_proration_capture_conflict/);
  assert.ok((await closed()).rows[0].abort_candidate_closed_at);
  await assert.rejects(finish(),/paid_upgrade_abort_predecessor_unverified/);

@@ -66,11 +66,12 @@ function requireMandateEvidence(remote, mandateId, terms, predecessorId, allowed
   }
 }
 
-// This internal service remains dormant until the staging checkout, capture,
-// cancellation and authorization recovery paths are integrated.
+function enabled() {
+  return process.env.NODE_ENV === 'staging' && process.env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true' && billing.enabled();
+}
+
 async function loadUpgrade({ brandId, userId, quoteId }, deps) {
-  if (process.env.NODE_ENV !== 'staging' || process.env.BILLING_TEST_PAID_UPGRADE_ENABLED !== 'true' ||
-      !billing.enabled()) throw new Error('paid_upgrade_unavailable');
+  if (!enabled()) throw new Error('paid_upgrade_unavailable');
   if (!UUID.test(quoteId || '')) throw new Error('invalid_upgrade_quote');
   const { db, gateway } = deps || billing.dependencies();
   if (!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId || '')) throw new Error('test_credentials_required');
@@ -345,8 +346,49 @@ async function verifyProrationCapture(owner, deps) {
   return captureProration(context, identity, link);
 }
 
+function prorationClosureArgs(identity, link) {
+  const terminalAt = link.status === 'expired' ? link.expired_at : link.cancelled_at;
+  if (!CLOSED_STATES.has(link.status) || link.amount_paid !== 0 ||
+      !(link.payments === null || (Array.isArray(link.payments) && link.payments.length === 0)) ||
+      !Number.isSafeInteger(terminalAt) || terminalAt < link.created_at ||
+      (link.status === 'expired' && terminalAt < link.expire_by)) {
+    throw new Error('paid_upgrade_proration_closure_unverified');
+  }
+  return { ...identity, p_link: link.id, p_status: link.status, p_paid: link.amount_paid, p_terminal_at: iso(terminalAt) };
+}
+
+async function reconcileProrationEvent(owner, { linkId, isPaymentEvent }, deps) {
+  const context = await loadUpgrade(owner, deps);
+  const { db, gateway, quote, readIntent } = context;
+  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+  const intent = await readIntent();
+  if (!intent.proration_claimed_at ||
+      (intent.proration_link_id && intent.proration_link_id !== linkId)) {
+    throw new Error('paid_upgrade_payment_link_conflict');
+  }
+  const bound = await bindProrationLink(context, identity, intent, { id: linkId });
+  if (bound.proration_link_id !== linkId) throw new Error('paid_upgrade_payment_link_conflict');
+  const link = requireProrationLink(await gateway.paymentLink(linkId), linkId, prorationTerms(quote, bound), bound);
+  // Read-back controls the lifecycle even if a signed delivery is stale.
+  if (link.status === 'paid') {
+    await captureProration(context, identity, link);
+    return 'captured';
+  }
+  if (link.status === 'partially_paid' && Number.isSafeInteger(link.amount_paid) &&
+      link.amount_paid > 0 && link.amount_paid < quote.total_paise) return 'partial_review';
+  // A positive-payment delivery and an apparently unpaid provider read may
+  // reflect a propagation delay. Leave both mandates fenced for a retry.
+  if (isPaymentEvent) throw new Error('paid_upgrade_payment_webhook_reconciliation_pending');
+  if (bound.proration_partial_review_at) throw new Error('paid_upgrade_proration_partial_payment_review');
+  const closure = prorationClosureArgs(identity, link);
+  await billing.result(db.rpc('request_paid_upgrade_abort', identity));
+  await billing.result(db.rpc('record_paid_upgrade_proration_closed', closure));
+  return 'unpaid';
+}
+
 async function closeProration(context, identity, intent) {
   if (intent.proration_outcome === 'captured') throw new Error('paid_upgrade_proration_already_captured');
+  if (intent.proration_partial_review_at) throw new Error('paid_upgrade_proration_partial_payment_review');
   if (CLOSED_STATES.has(intent.proration_outcome)) return intent;
   const { db, gateway, quote } = context;
   const bound = await bindProrationLink(context, identity, intent);
@@ -362,15 +404,7 @@ async function closeProration(context, identity, intent) {
     await captureProration(context, identity, link);
     throw new Error('paid_upgrade_proration_already_captured');
   }
-  const terminalAt = link.status === 'expired' ? link.expired_at : link.cancelled_at;
-  if (!CLOSED_STATES.has(link.status) || link.amount_paid !== 0 ||
-      !(link.payments === null || (Array.isArray(link.payments) && link.payments.length === 0)) ||
-      !Number.isSafeInteger(terminalAt) || terminalAt < link.created_at) {
-    throw new Error('paid_upgrade_proration_closure_unverified');
-  }
-  return billing.result(db.rpc('record_paid_upgrade_proration_closed', {
-    ...identity, p_link: id, p_status: link.status, p_paid: link.amount_paid, p_terminal_at: iso(terminalAt)
-  }));
+  return billing.result(db.rpc('record_paid_upgrade_proration_closed', prorationClosureArgs(identity, link)));
 }
 
 async function closeCandidate(owner, context, intent) {
@@ -462,4 +496,7 @@ async function abort(owner, deps) {
   }));
 }
 
-module.exports = { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture, abort };
+module.exports = {
+  enabled, prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
+  reconcileProrationEvent, abort
+};

@@ -5,9 +5,17 @@ const { createBillingGateway } = require('../services/billingGateway.service');
 const { plans } = require('../services/billingCatalog.service');
 const { inspectCurrentMandate } = require('../services/billingFinancialEvidence.service');
 const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWebhookReceipt.service');
+const paidUpgradeWebhook = require('../services/paidUpgradeWebhook.service');
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), process.env.RAZORPAY_WEBHOOK_SECRET)) return res.sendStatus(401);
+  if (paidUpgradeWebhook.LINK_EVENTS.has(req.body?.event)) {
+    try {
+      return res.sendStatus(await paidUpgradeWebhook.reconcile({
+        event: req.body, rawBody: req.rawBody, eventId: req.get('x-razorpay-event-id')
+      }));
+    } catch { return res.sendStatus(503); }
+  }
   if (typeof req.body.event === 'string' && req.body.event.startsWith('subscription.')) {
     try {
       const service = require('../services/subscriptionBilling.service');
@@ -121,6 +129,7 @@ router.post('/', async (req, res) => {
     const { data: order, error } = await db.from('billing_orders').select('*').eq('provider_order_id', providerId).maybeSingle();
     if (error) return res.sendStatus(503);
     if (!order) {
+      if (await paidUpgradeWebhook.matchesVerifiedOrder(db, req.body, providerId)) return res.sendStatus(200);
       // Wallet orders use the same signed Razorpay webhook, but their credit
       // is posted only after fetching authoritative order/payment evidence.
       const wallet = require('../services/walletRecharge.service');

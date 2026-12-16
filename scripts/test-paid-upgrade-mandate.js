@@ -1,5 +1,8 @@
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHmac } = require('node:crypto');
+const express = require('express');
+const billing = require('../services/subscriptionBilling.service');
+const webhooks = require('../services/paidUpgradeWebhook.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture, abort } = require('../services/paidUpgradeMandate.service');
 
@@ -37,14 +40,16 @@ const validRemote = {
 };
 
 function fixture() {
-  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], predecessor: {...prior}, predecessorInvoices:[priorInvoice], requests: [], dbWrites: [], localStatus:{} };
+  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], predecessor: {...prior}, predecessorInvoices:[priorInvoice], requests: [], dbWrites: [], localStatus:{}, receipts:new Map() };
   const db = {
     from(table) {
       const filters = {};
       return {
         select() { return this; },
         eq(col,value) { filters[col]=value; return this; },
-        async single() {
+        async single() { return this.read(false); },
+        async maybeSingle() { return this.read(true); },
+        read(optional) {
           const row = {
             billing_subscriptions: { id:subscriptionId, brand_id:owner.brandId, owner_user_id:owner.userId,
               provider_subscription_id:'sub_Previous',provider_start_at:quote.period_start,provider_plan_id:'plan_Starter',
@@ -52,16 +57,28 @@ function fixture() {
               ...state.localStatus },
             billing_subscription_payments:{invoice_id:priorInvoice.id,subscription_id:subscriptionId,payment_id:'pay_Previous'},
             billing_paid_upgrade_quotes: quote,
-            billing_paid_upgrade_intents: state.intent
+            billing_paid_upgrade_intents: state.intent,
+            billing_paid_upgrade_webhook_receipts: state.receipts.get(filters.body_sha256)
           }[table];
           return row && Object.entries(filters).every(([key,value])=>row[key]===value)
-            ? {data:{...row}} : {error:new Error('fixture_not_found')};
+            ? {data:{...row}} : optional ? {data:null} : {error:new Error('fixture_not_found')};
         }
       };
     },
     async rpc(name,args) {
       state.dbWrites.push({name,args});
       assert.equal(args.p_quote, quoteId);
+      if (name==='record_paid_upgrade_webhook_receipt') {
+        assert.equal(args.p_subscription,subscriptionId);
+        assert.equal(args.p_link,linkId);
+        assert.match(args.p_digest,/^[0-9a-f]{64}$/);
+        if (state.receiptFails) return {error:new Error('fixture_receipt_write_failed')};
+        if (!state.receipts.has(args.p_digest)) {
+          state.receipts.set(args.p_digest,{body_sha256:args.p_digest,eventId:args.p_event_id,result:args.p_result});
+        }
+        if (args.p_result==='partial_review') state.intent.proration_partial_review_at ||= new Date().toISOString();
+        return {data:null};
+      }
       assert.equal(args.p_brand, owner.brandId);
       assert.equal(args.p_owner, owner.userId);
       if (name==='request_paid_upgrade_abort') {
@@ -148,6 +165,8 @@ function fixture() {
         else {
           assert.equal(args.p_amount,quote.total_paise);
           assert.equal(args.p_payment,'pay_Proration');
+          state.intent.proration_payment_id=args.p_payment;
+          state.intent.proration_order_id=args.p_order;
         }
         state.intent.proration_outcome=args.p_status || 'captured';
         return {data:{...state.intent}};
@@ -460,6 +479,85 @@ function fixture() {
   customerCancelled.state.predecessor={...prior,status:'cancelled',charge_at:null};
   assert.equal((await abort(owner,customerCancelled.deps)).abort_predecessor_outcome,'cancelled');
   assert.equal(customerCancelled.state.requests.some(r=>r.path.endsWith('/resume')),false);
+
+  process.env.RAZORPAY_WEBHOOK_SECRET='fixture-proration-webhook-secret';
+  const app=express();
+  app.use(express.json({verify:(req,_res,body)=>{req.rawBody=body;}}));
+  app.use('/billing-webhook',require('../routes/billingWebhook.routes'));
+  const server=app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  let current;
+  billing.dependencies=()=>current.deps;
+  const post=(event,{signed=true,id=linkId,reference=linkRef,eventId='original'}={})=>{
+    // Financial fields in the signed webhook are deliberately different.
+    // Only authenticated read-back can supply money and checkout evidence.
+    const body=JSON.stringify({event,payload:{payment_link:{entity:{
+      id,reference_id:reference,amount:1,amount_paid:0
+    }}}});
+    const headers={'content-type':'application/json','x-razorpay-event-id':eventId};
+    if (signed) headers['x-razorpay-signature']=createHmac('sha256',process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+    return fetch(`http://127.0.0.1:${server.address().port}/billing-webhook`,{method:'POST',headers,body});
+  };
+  try {
+    current=await pausedUpgrade();
+    current.state.linkTimeout=true;
+    await assert.rejects(prepareProration(owner,paymentTerms,current.deps),/fixture_link_timeout/);
+    assert.equal(current.state.intent.proration_link_id,undefined);
+    assert.equal((await post('payment_link.paid',{signed:false})).status,401);
+    assert.equal((await post('payment_link.expired',{id:'plink_Other',reference:'external'})).status,200);
+    assert.equal((await post('payment_link.paid',{id:'bad'})).status,400);
+    assert.equal(current.state.receipts.size,0);
+    const created=current.state.paymentLink.created_at;
+    Object.assign(current.state.paymentLink,{status:'paid',amount_paid:quote.total_paise,order_id:'order_Proration',
+      updated_at:created,payments:[{status:'captured',payment_id:'pay_Proration',amount:quote.total_paise,created_at:created}]});
+    current.state.prorationPayment={...capturedLink.state.prorationPayment,created_at:created};
+    current.state.receiptFails=true;
+    assert.equal((await post('payment_link.expired')).status,503);
+    assert.equal(current.state.intent.proration_outcome,'captured');
+    assert.equal(current.state.intent.abort_requested_at,undefined);
+    current.state.receiptFails=false;
+    assert.equal((await post('payment_link.expired')).status,200);
+    assert.equal(current.state.receipts.size,1);
+    const calls=current.state.requests.length;
+    assert.equal((await post('payment_link.expired',{eventId:'header-changed'})).status,200);
+    assert.equal(current.state.requests.length,calls);
+    assert.equal([...current.state.receipts.values()][0].eventId,'original');
+    assert.equal(await webhooks.matchesVerifiedOrder(current.deps.db,{event:'payment.captured',payload:{
+      payment:{entity:{id:'pay_Proration',order_id:'order_Proration'}}
+    }},'order_Proration'),true);
+    assert.equal(await webhooks.matchesVerifiedOrder(current.deps.db,{event:'payment.captured',payload:{
+      payment:{entity:{id:'pay_Foreign',order_id:'order_Proration'}}
+    }},'order_Proration'),false);
+
+    current=await pausedUpgrade();
+    await prepareProration(owner,paymentTerms,current.deps);
+    assert.equal((await post('payment_link.cancelled')).status,503);
+    assert.equal(current.state.intent.abort_requested_at,undefined);
+    Object.assign(current.state.paymentLink,{status:'partially_paid',amount_paid:1});
+    assert.equal((await post('payment_link.partially_paid')).status,200);
+    assert.equal([...current.state.receipts.values()][0].result,'partial_review');
+    assert.equal(current.state.intent.proration_outcome,undefined);
+    Object.assign(current.state.paymentLink,{status:'cancelled',amount_paid:0,cancelled_at:current.state.paymentLink.created_at});
+    assert.equal((await post('payment_link.cancelled')).status,503);
+    assert.equal(current.state.intent.abort_requested_at,undefined);
+    current=await pausedUpgrade();
+    await prepareProration(owner,paymentTerms,current.deps);
+    Object.assign(current.state.paymentLink,{status:'cancelled',cancelled_at:current.state.paymentLink.created_at});
+    assert.equal((await post('payment_link.paid')).status,503);
+    assert.equal(current.state.intent.abort_requested_at,undefined);
+    const beforeClosure=current.state.requests.length;
+    assert.equal((await post('payment_link.cancelled')).status,200);
+    assert.equal(current.state.intent.proration_outcome,'cancelled');
+    assert.ok(current.state.intent.abort_requested_at);
+    assert.equal(current.state.requests.slice(beforeClosure).some(r=>r.method==='POST'),false);
+    assert.equal(current.state.receipts.size,1);
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    assert.equal((await post('payment_link.paid')).status,200);
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
+  console.log('PASS signed proration webhook identity, stale events, retry and receipt deduplication');
   console.log('PASS paid upgrade abort handles ambiguous writes, rate limiting and customer cancellation');
   console.log('PASS paid upgrade authorization matches bound mandate, blocks recurring charges and keeps capture separate');
   console.log('PASS paid upgrade mandate anchor, independent read-back, no duplicate POST after timeout and stage-only access');
