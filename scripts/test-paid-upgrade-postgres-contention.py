@@ -1,0 +1,127 @@
+"""Run paid-upgrade concurrency checks on a private, disposable PostgreSQL server."""
+import os
+import secrets
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from uuid import uuid4
+
+ROOT = Path(__file__).resolve().parents[1]
+BIN = Path(os.environ.get("TEVIQ_PG_BIN", "/opt/homebrew/opt/postgresql@17/bin"))
+
+
+def run(binary, *args, input_text=None):
+    return subprocess.run(
+        [str(BIN / binary), *args],
+        input=input_text, text=True, capture_output=True, check=True, timeout=35,
+    ).stdout.strip()
+
+
+with TemporaryDirectory(prefix="teviq-test-upgrades-", dir="/tmp") as directory:
+    temp = Path(directory)
+    data = str(temp / "data")
+    socket = str(temp / "socket")
+    Path(socket).mkdir()
+    port = str(49152 + secrets.randbelow(12000))
+    run("initdb", "-D", data, "-A", "trust", "--no-instructions")
+    run("pg_ctl", "-D", data, "-l", str(temp / "postgres.log"),
+        "-o", f"-k {socket} -p {port} -c listen_addresses=''", "-w", "start")
+    try:
+        def sql(query):
+            return run("psql", "-h", socket, "-p", port, "-d", "postgres",
+                       "-XqAt", "-v", "ON_ERROR_STOP=1", input_text=query)
+
+        sql("""
+          create role anon;
+          create role authenticated;
+          create role service_role;
+          create table billing_subscriptions (
+            id uuid primary key, brand_id text unique, owner_user_id text,
+            paid_until timestamptz, access_started_at timestamptz,
+            provider_subscription_id text, provider_plan_id text, provider_status text,
+            plan_version text, amount_paise integer, currency text,
+            cancel_requested_at timestamptz, cancelled_at timestamptz,
+            review_required boolean default false, renewal_charge_review_required boolean default false,
+            subscription_refund_review_required boolean default false
+          );
+          create table billing_subscription_payments (
+            payment_id text primary key, subscription_id uuid references billing_subscriptions(id),
+            provider_subscription_id text, period_start timestamptz, period_end timestamptz, amount_paise integer
+          );
+          create table billing_mandate_replacements (
+            id uuid primary key, subscription_id uuid references billing_subscriptions(id),
+            activated_at timestamptz, closed_at timestamptz
+          );
+          create function subscription_token_allowance(plan text, trial boolean)
+          returns bigint language sql immutable as $$
+            select case plan when 'starter-test-v1' then 1000000 when 'standard-test-v1' then 3000000 end
+          $$;
+        """)
+        for file in ("20261216162647_paid_upgrade_quote_evidence.sql",
+                     "20261216192236_fence_paid_upgrade_confirmation.sql"):
+            sql((ROOT / "supabase/migrations" / file).read_text())
+
+        def fixture(brand, count):
+            subscription = uuid4()
+            sql(f"""
+              insert into billing_subscriptions values (
+                '{subscription}','{brand}','owner',now()+interval '15 days',now()-interval '20 days',
+                'sub_Starter','plan_Starter','active','starter-test-v1',99900,'INR'
+              );
+              insert into billing_subscription_payments
+              select 'pay_{brand}',id,provider_subscription_id,paid_until-interval '30 days',paid_until,99900
+              from billing_subscriptions where id='{subscription}';
+            """)
+            quotes = [uuid4() for _ in range(count)]
+            for quote in quotes:
+                sql(f"select record_paid_upgrade_quote('{quote}','{brand}','owner',"
+                    "'standard-test-v1',249900,'INR','fixture',0);")
+            return subscription, quotes
+
+        def confirm(quote, brand):
+            try:
+                return sql(f"select (confirm_paid_upgrade_quote('{quote}','{brand}','owner',"
+                           f"'plan_Standard','paid-upgrade-v1',"
+                           f"(select total_paise from billing_paid_upgrade_quotes where id='{quote}'),"
+                           "'INR','fixture',0)).quote_id;")
+            except subprocess.CalledProcessError as error:
+                if "paid_upgrade_already_in_progress" not in error.stderr and "paid_upgrade_quote_stale" not in error.stderr:
+                    raise
+                return "blocked"
+
+        _, quotes = fixture("upgrade", 16)
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            confirmations = list(pool.map(lambda quote: confirm(quote, "upgrade"), quotes))
+        winners = [result for result in confirmations if result != "blocked"]
+        assert len(winners) == 1, confirmations
+        winner = winners[0]
+        with ThreadPoolExecutor(max_workers=16) as pool:
+            claims = list(pool.map(
+                lambda _: sql(f"select claim_paid_upgrade_mandate_creation('{winner}','upgrade','owner');"),
+                range(16),
+            ))
+        assert claims.count("claimed") == 1 and claims.count("already_claimed") == 15, claims
+
+        for run_index in range(8):
+            brand = f"replacement{run_index}"
+            sub, [quote] = fixture(brand, 1)
+
+            def create_replacement():
+                try:
+                    sql(f"insert into billing_mandate_replacements(id,subscription_id) values('{uuid4()}','{sub}');")
+                    return "replacement"
+                except subprocess.CalledProcessError as error:
+                    if "paid_upgrade_already_in_progress" not in error.stderr:
+                        raise
+                    return "blocked"
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                upgrade = pool.submit(confirm, quote, brand)
+                replacement = pool.submit(create_replacement)
+                result = [upgrade.result(), replacement.result()]
+                assert result.count("blocked") == 1, result
+
+        print("PASS PostgreSQL: 16 upgrade confirmations, one provider claim and 8 competing replacement pairs")
+    finally:
+        run("pg_ctl", "-D", data, "-m", "fast", "-w", "stop")
