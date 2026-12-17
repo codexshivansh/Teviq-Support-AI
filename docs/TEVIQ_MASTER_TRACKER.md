@@ -95,6 +95,8 @@ Render staging `815bfe9` is healthy and the canonical Vercel staging alias serve
 
 The full billing suite also verifies signed capture delivery after both enrollment flags are paused. An existing checkout records authorization only after exact order, payment, customer and token read-back. Foreign-tenant orders and unconfirmed tokens cannot authorize. Live Test Mode inventory still shows the prior failed attempt, zero captured paise, zero tokens and no active `token.cancelled` event. The separate trial remains created with zero invoices and zero paid cycles.
 
+Render staging is healthy at `81b3306`. Signed cancellation of a recorded late Standard Checkout token now closes the exact checkout after independent provider read-back. Full billing regression and the isolated PostgREST owner lookup passed. The hosted endpoint rejected an unsigned notification with HTTP 401. Authenticated wallet status and quote still returned HTTP 503, and Razorpay Test Mode still reports the earlier order as attempted with zero captured paise and `token.cancelled` unsubscribed. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md) · [Founder action G1-08](TEVIQ_FOUNDER_ACTIONS.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
