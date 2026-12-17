@@ -19,6 +19,10 @@ let dispute={id:'disp_fixture',payment_id:'pay_fixture',amount:11800,currency:'I
 const disputeEvent={event:'payment.dispute.created',payload:{dispute:{entity:dispute}}};
 let disputeWrites=0;
 let reversals=0;
+let signedEvidenceMissing = false;
+let refundList = [];
+let refundLookupFailed = false;
+const recovered = [];
 
 const gateway = {
   async payment(id) { assert.equal(id, refund.payment_id); return payment; },
@@ -27,6 +31,12 @@ const gateway = {
     return { id, receipt: recordedRecharge.id, status: 'paid', amount: 11800, amount_paid: 11800, amount_due: 0, currency: 'INR' };
   },
   async dispute(id) { assert.equal(id, 'disp_fixture'); return dispute; },
+  async refundsForPayment(paymentId) {
+    assert.equal(paymentId, refund.payment_id);
+    assert.deepEqual(recovered.at(-1), [null, null], 'the review hold is written before querying Razorpay');
+    if (refundLookupFailed) throw new Error('provider lookup unavailable');
+    return refundList;
+  },
   async refund(paymentId, refundId) {
     assert.equal(paymentId, refund.payment_id);
     assert.equal(refundId, refund.id);
@@ -63,8 +73,18 @@ const db = {
         p_recharge:recordedRecharge.id,p_brand:'stage-recharge',p_order:'order_fixture',p_payment:'pay_fixture',
         p_currency:'INR',p_gross:11800,p_operator:'stage-admin'
       });
+      if (signedEvidenceMissing) return { data: 'incomplete_processed_refunds' };
       reversals++;
       return {data:reversals===1?'reversed':'already_reversed'};
+    }
+    if (name === 'recover_full_wallet_recharge_refund') {
+      const { p_refund_ids, p_refund_paise, ...identity } = args;
+      assert.deepEqual(identity, {
+        p_recharge:recordedRecharge.id,p_brand:'stage-recharge',p_order:'order_fixture',p_payment:'pay_fixture',
+        p_currency:'INR',p_gross:11800,p_operator:'stage-admin'
+      });
+      recovered.push([p_refund_ids,p_refund_paise]);
+      return { data:p_refund_ids ? 'reversed' : 'incomplete_processed_refunds' };
     }
     if (payment.refund_status === 'full') {
       assert.equal(name, 'record_verified_wallet_refund');
@@ -136,6 +156,19 @@ const db = {
   reportedRefund={...reportedRefund,status:'processed'};
   assert.equal(await reverse({refundId:refund.id}),'reversed');
   assert.equal(await reverse(),'already_reversed');
+  signedEvidenceMissing = true;
+  const firstPart = { ...refund, amount: 100 };
+  const secondPart = { ...refund, id: 'rfnd_remainder', amount: 11700 };
+  refundList = [firstPart, { ...secondPart, status: 'pending' }];
+  assert.equal(await reverse(),'incomplete_processed_refunds');
+  assert.deepEqual(recovered, [[null,null]]);
+  refundLookupFailed = true;
+  await assert.rejects(reverse(), /provider lookup unavailable/);
+  assert.deepEqual(recovered, [[null,null],[null,null]]);
+  refundLookupFailed = false;
+  refundList = [firstPart, secondPart];
+  assert.equal(await reverse(),'reversed');
+  assert.deepEqual(recovered.at(-1), [[firstPart.id,secondPart.id],[100,11700]]);
   process.env.WALLET_RECHARGE_TEST_BRAND='another';
   assert.equal(await reverse(),'not_found');
   assert.equal(reversals,2);

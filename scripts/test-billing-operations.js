@@ -47,6 +47,9 @@ const autoTopupReviews = [{
   dispatch_claimed_at: new Date(now - 1000).toISOString()
 }];
 const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:'pay_Topup', kind:'refund', amount_paise:100 };
+const paidRecharge = { id:'77777777-1111-4111-8111-777777777777', brand_id:'wallet-qa', status:'paid',
+  net_paise:10000, tax_paise:1800, total_paise:11800, currency:'INR', review_required:false,
+  provider_order_id:'order_WalletPaid', provider_payment_id:'pay_WalletPaid', refund_reversed_at:null };
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
@@ -78,6 +81,11 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   },
   eq(field, id) { (this.filters ||= {})[field] = id; this.id = id; return this; },
   maybeSingle() {
+    if (table === 'ai_wallet_recharges') {
+      assert.equal(this.filters.brand_id, 'wallet-qa');
+      const matches = Object.entries(this.filters).every(([field, value]) => paidRecharge[field] === value);
+      return Promise.resolve({ data: matches ? paidRecharge : null, error: null });
+    }
     const data = table === 'ai_wallet_auto_topup_refund_reversals' ? null :
       table === 'ai_wallet_auto_topup_reservations' ? autoTopupReviews.find(row => row.id === this.id) :
       table === 'billing_paid_upgrade_intents' ? upgradeReviews.find(row => row.quote_id === this.id) :
@@ -319,6 +327,23 @@ service.reconcile = async () => {};
       assert.equal(alerts.status,200);
       assert.equal(alerts.headers.get('cache-control'),'no-store');
       assert.deepEqual(await alerts.json(),{alerts:[{status:'accepted',delivery_status:'bounced'}],truncated:false});
+
+      const lookup = reference => new URL(`/api/admin/billing/wallet-recharge-issues/lookup?reference=${encodeURIComponent(reference)}`, adminUrl);
+      assert.equal((await fetch(lookup('pay_WalletPaid'),{headers:adminHeaders})).status,404);
+      process.env.WALLET_RECHARGE_TEST_ENABLED = 'true';
+      process.env.WALLET_RECHARGE_TEST_BRAND = 'wallet-qa';
+      assert.equal((await fetch(lookup('pay_WalletPaid'))).status,403);
+      assert.equal((await fetch(lookup('PAY_WalletPaid'),{headers:adminHeaders})).status,400);
+      assert.equal((await fetch(lookup('pay_DifferentWorkspace'),{headers:adminHeaders})).status,404);
+      for (const reference of [paidRecharge.id,paidRecharge.provider_payment_id]) {
+        const response = await fetch(lookup(reference),{headers:adminHeaders});
+        assert.equal(response.status,200);
+        assert.equal(response.headers.get('cache-control'),'no-store');
+        const { recharge } = await response.json();
+        assert.equal(recharge.rechargeId,paidRecharge.id);
+        assert.equal(recharge.reviewRequired,false);
+        assert.equal(recharge.totalPaise,'11800');
+      }
 
       const reviewResponse = await fetch(autoTopupPath,{headers:adminHeaders});
       assert.equal(reviewResponse.status,200);

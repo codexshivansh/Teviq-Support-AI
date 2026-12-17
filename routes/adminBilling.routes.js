@@ -49,6 +49,18 @@ router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
   const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');
   return res.json(await listWalletRechargeIssues(db));
 }));
+router.get('/wallet-recharge-issues/lookup', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!require('../services/walletRecharge.service').enabled()) return res.sendStatus(404);
+  const { reference } = req.query;
+  if (typeof reference !== 'string' || !/^(?:pay_[A-Za-z0-9]{1,100}|[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12})$/.test(reference)) {
+    return res.sendStatus(400);
+  }
+  const { db } = service.dependencies();
+  const { findWalletRecharge } = require('../services/walletRechargeIssues.service');
+  const recharge = await findWalletRecharge(db, process.env.WALLET_RECHARGE_TEST_BRAND, reference);
+  return recharge ? res.json({ recharge }) : res.sendStatus(404);
+}));
 router.get('/wallet-auto-topup-reviews', asyncHandler(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!require('../services/walletAutoTopupCapture.service').enabled()) {

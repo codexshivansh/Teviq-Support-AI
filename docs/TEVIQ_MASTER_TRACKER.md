@@ -35,6 +35,8 @@ Staging periodic billing reconciliation reached acceptance under G1-03. Three is
 
 Wallet alert delivery evidence is covered by signed HTTP fixtures, PostgreSQL checks and the billing regression suite. G1-06 still needs a Resend delivery and bounce from the isolated test mailboxes. [Founder actions](TEVIQ_FOUNDER_ACTIONS.md)
 
+Manual wallet recharge review can now look up the exact paid recharge when signed refund delivery was missed. Isolated PostgreSQL verified the prepaid hold, batch verification and one reversal under concurrent retries. The browser fixture exercised lookup and incomplete-evidence retry at mobile width. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

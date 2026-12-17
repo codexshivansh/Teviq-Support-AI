@@ -1,5 +1,6 @@
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
-const { processedRefund, verifyRefundPayment, verifyProcessedRefund } = require('./razorpayRefundEvidence.service');
+const { processedRefund, verifyRefundPayment, verifyProcessedRefund, fullProcessedRefundArgs } =
+  require('./razorpayRefundEvidence.service');
 const { disputeClaim, verifyDispute } = require('./paidUpgradeFinancialReview.service');
 const wallet = require('./walletRecharge.service');
 
@@ -113,10 +114,23 @@ async function reverseFullRefund({ rechargeId, operatorUserId, refundId }, { db,
   if (payment.status !== 'refunded' || payment.refund_status !== 'full' || payment.amount_refunded !== payment.amount) {
     return 'provider_refund_not_full';
   }
-  return result(db.rpc('reverse_verified_full_wallet_recharge_refund', {
+  const evidence = {
     p_recharge: recharge.id, p_brand: recharge.brand_id, p_order: order.id, p_payment: payment.id,
     p_currency: payment.currency, p_gross: payment.amount_refunded, p_operator: operatorUserId
+  };
+  const state = await result(db.rpc('reverse_verified_full_wallet_recharge_refund', evidence));
+  if (!['review_required', 'incomplete_processed_refunds'].includes(state)) return state;
+
+  // Establish the prepaid hold from the verified payment before the separate
+  // refund lookup. A timeout after this point leaves the hold in place.
+  const recoveryState = await result(db.rpc('recover_full_wallet_recharge_refund', {
+    ...evidence, p_refund_ids: null, p_refund_paise: null
   }));
+  if (recoveryState !== 'incomplete_processed_refunds') return recoveryState;
+
+  const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
+  if (!refunds) return recoveryState;
+  return result(db.rpc('recover_full_wallet_recharge_refund', { ...evidence, ...refunds }));
 }
 
 module.exports = { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund };

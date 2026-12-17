@@ -12,7 +12,8 @@ const {PGlite}=require('@electric-sql/pglite');
   for(const name of ['0064_wallet_usage_foundation.sql','0076_verified_wallet_recharges.sql',
    '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql',
    '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql',
-   '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql','20261217100100_revoke_disabled_wallet_mandates.sql'])
+   '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql','20261217100100_revoke_disabled_wallet_mandates.sql',
+   '20261217204234_recover_manual_wallet_refund_evidence.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -143,6 +144,34 @@ const {PGlite}=require('@electric-sql/pglite');
   const dispute=async ({dispute='disp_fixture',status='open',deducted=null,amount=11800,payment='pay_one'}={})=>(await db.query(
    `select record_verified_wallet_recharge_dispute($1,'order_one',$2,$3,11800,$4,'INR',$5,'chargeback',$6) as state`,
    [id,payment,dispute,amount,status,deducted])).rows[0].state;
+  const recover=async ({ids=['rfnd_PartFirst','rfnd_PartSecond'],amounts=[10000,1800],brand='a',payment='pay_one'}={})=>(await db.query(
+   `select recover_full_wallet_recharge_refund($1,$2,'order_one',$3,'INR',11800,'stage-operator',$4,$5) as state`,
+   [id,brand,payment,ids,amounts])).rows[0].state;
+  await db.exec('set role authenticated');
+  await assert.rejects(recover(),/permission denied/);
+  await db.exec('reset role');
+  assert.equal(await recover({brand:'b'}),'not_found');
+  await assert.rejects(recover({payment:'pay_wrong'}),/identity_mismatch/);
+  await assert.rejects(recover({ids:['rfnd_PartFirst','rfnd_PartFirst']}),/incomplete_recovered_refunds/);
+  await assert.rejects(recover({amounts:[10000,1700]}),/incomplete_recovered_refunds/);
+  await db.exec('begin');
+  assert.equal(await recover({ids:null,amounts:null}),'incomplete_processed_refunds');
+  assert.deepEqual((await db.query('select review_required,review_reason from ai_wallet_recharges where id=$1',[id])).rows,
+   [{review_required:true,review_reason:'verified_recharge_full_refund'}]);
+  assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,100000000);
+  assert.equal(await dispute(),'recorded');
+  assert.equal(await recover(),'dispute_requires_review');
+  assert.equal((await db.query('select count(*)::int as count from ai_wallet_refund_events where recharge_id=$1',[id])).rows[0].count,2);
+  await db.exec('rollback');
+  await db.exec('begin');
+  assert.equal((await fullRefund('rfnd_PartFirst',10000,11800)).rows[0].state,'recorded');
+  await db.query("update ai_credit_accounts set available_subpaise=99999999 where brand_id='a'");
+  assert.equal(await recover(),'insufficient_available_credit');
+  await db.query("update ai_credit_accounts set available_subpaise=100000000 where brand_id='a'");
+  assert.equal(await recover(),'reversed');
+  assert.equal(await recover(),'already_reversed');
+  assert.equal((await db.query('select count(*)::int as count from ai_wallet_recharge_refund_reversals')).rows[0].count,1);
+  await db.exec('rollback');
   assert.equal(await reverse(),'review_required');
   assert.equal(await reverse({brand:'b'}),'not_found');
   assert.equal((await fullRefund('rfnd_PartFirst',10000,10000)).rows[0].state,'recorded');

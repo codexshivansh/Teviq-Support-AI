@@ -1,5 +1,14 @@
-const SELECT='id,brand_id,net_paise,tax_paise,total_paise,currency,status,review_required,review_reason,provider_order_id,provider_payment_id,created_at,updated_at,paid_at';
+const SELECT='id,brand_id,net_paise,tax_paise,total_paise,currency,status,review_required,review_reason,provider_order_id,provider_payment_id,created_at,updated_at,paid_at,refund_reversed_at';
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
+function rechargeSummary(row, reason) {
+ return {rechargeId:row.id,brandId:row.brand_id,
+  netPaise:String(row.net_paise),taxPaise:String(row.tax_paise),
+  totalPaise:String(row.total_paise),currency:row.currency,
+  status:row.status,reviewRequired:row.review_required,
+  reason:row.review_required?row.review_reason:reason,
+  providerOrderId:row.provider_order_id,providerPaymentId:row.provider_payment_id,
+  createdAt:row.created_at,updatedAt:row.updated_at,paidAt:row.paid_at,refundReversedAt:row.refund_reversed_at};
+}
 async function listWalletRechargeIssues(db,now=Date.now(),limit=100){
  const intentCutoff=new Date(now-5*60000).toISOString();
  const openCutoff=new Date(now-24*3600000).toISOString();
@@ -13,19 +22,17 @@ async function listWalletRechargeIssues(db,now=Date.now(),limit=100){
  ]);
  const byId=new Map();
  for(const row of [...reviewed,...intents,...open]){
-  byId.set(row.id,{rechargeId:row.id,brandId:row.brand_id,
-   netPaise:String(row.net_paise),taxPaise:String(row.tax_paise),
-   totalPaise:String(row.total_paise),currency:row.currency,
-   status:row.status,reviewRequired:row.review_required,
-   reason:row.review_required?row.review_reason:
-    row.status==='intent'?'provider_order_creation_unresolved':'payment_pending_over_24h',
-   providerOrderId:row.provider_order_id,
-   providerPaymentId:row.provider_payment_id,
-   createdAt:row.created_at,updatedAt:row.updated_at,paidAt:row.paid_at});
+  byId.set(row.id,rechargeSummary(row,row.status==='intent'?'provider_order_creation_unresolved':'payment_pending_over_24h'));
  }
  const issues=[...byId.values()].sort((a,b)=>Date.parse(a.createdAt)-Date.parse(b.createdAt));
  return {issues:issues.slice(0,limit),truncated:issues.length>limit||
   [reviewed,intents,open].some(rows=>rows.length>limit)};
+}
+async function findWalletRecharge(db, brandId, reference) {
+ const column = reference.startsWith('pay_') ? 'provider_payment_id' : 'id';
+ const row = await result(db.from('ai_wallet_recharges').select(SELECT).eq('brand_id',brandId)
+  .eq(column,reference).maybeSingle());
+ return row ? rechargeSummary(row,null) : null;
 }
 async function listWalletRefundEvidence(db,rechargeId,limit=50){
  const rows=await result(db.from('ai_wallet_refund_events')
@@ -36,4 +43,4 @@ async function listWalletRefundEvidence(db,rechargeId,limit=50){
   paymentId:row.provider_payment_id,amountPaise:String(row.amount_paise),currency:row.currency,recordedAt:row.recorded_at})),
   truncated:rows.length>limit};
 }
-module.exports={listWalletRechargeIssues,listWalletRefundEvidence};
+module.exports={listWalletRechargeIssues,listWalletRefundEvidence,findWalletRecharge};
