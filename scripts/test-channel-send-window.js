@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { createChannelMessageWorker, createBillingChannelCheck } = require('../services/channelMessageWorker.service');
+const { createChannelMessageWorker } = require('../services/channelMessageWorker.service');
+const { createBillingChannelCheck } = require('../services/billingAutomationAccess.service');
 
 async function verifyAutomatedAccess() {
   const transitions = [];

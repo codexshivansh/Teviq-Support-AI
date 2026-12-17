@@ -74,10 +74,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('rollback');
  console.log('PASS missed wallet checkout captures enter recovery without relaxing provider or ownership evidence');
  await db.exec(fs.readFileSync('supabase/migrations/20261217231738_gate_automated_channel_replies_during_grace.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217232431_apply_funded_automation_gate_to_widget.sql','utf8'));
  await db.exec('begin');
  await db.exec(fs.readFileSync('scripts/test-automated-channel-grace-access.sql','utf8'));
  await db.exec('rollback');
- console.log('PASS WhatsApp and Instagram grace requires verified renewal failure, prepaid capacity and live entitlement before send');
+ console.log('PASS Website, WhatsApp and Instagram grace require verified failure, prepaid capacity and entitlement at delivery');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);

@@ -4,6 +4,7 @@ const { resolveWidgetSession } = require("../services/widgetSession.service");
 const { getConversationHandoff } = require('../services/conversationHandoff.service');
 const { appendChatLog } = require('../services/analytics.service');
 const { redactContactInfo } = require('../services/privacy.service');
+const { createWidgetBillingCheck } = require('../services/billingAutomationAccess.service');
 
 function normalizeMessage(message) {
   return typeof message === "string" ? message.trim() : "";
@@ -11,6 +12,14 @@ function normalizeMessage(message) {
 
 function normalizeBrandId(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
+function billingUnavailable(res, session, status = 200) {
+  return res.status(status).json({
+    sessionToken: session.token,
+    reply: 'AI replies are temporarily unavailable for this workspace. Please contact the support team for help.',
+    source: 'system', escalated: true, intent: 'human_support', warnings: []
+  });
 }
 
 async function handleChat(req, res, next) {
@@ -77,6 +86,15 @@ async function handleChat(req, res, next) {
         source: 'system', knowledgeCitations: [], knowledgeConfidence: 0, isFallback: true, responseTimeMs: null });
       return res.json({ sessionToken: session.token, reply, source: 'system', escalated: true, intent: 'human_support', warnings: [] });
     }
+    const scope = { brandId, channel: 'widget' };
+    mark('billingAdmission');
+    let checkBilling;
+    try {
+      checkBilling = createWidgetBillingCheck();
+      if (checkBilling && await checkBilling(scope, true) !== 'allowed') return billingUnavailable(res, session);
+    } catch {
+      return billingUnavailable(res, session, 503);
+    }
     mark('brain');
     const result = await processMessage({
       brandId,
@@ -87,6 +105,15 @@ async function handleChat(req, res, next) {
       requestIp: req.ip
     });
 
+    if (checkBilling) {
+      mark('billingDelivery');
+      if (result.limitReached) return billingUnavailable(res, session);
+      try {
+        if (await checkBilling(scope, false) !== 'allowed') return billingUnavailable(res, session);
+      } catch {
+        return billingUnavailable(res, session, 503);
+      }
+    }
     return res.status(result.statusCode || 200).json({
       sessionToken: session.token,
       reply: result.reply,

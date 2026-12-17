@@ -3,11 +3,12 @@ const { resolveWidgetSession, TTL_SECONDS } = require('../services/widgetSession
 const { addConversationMessage, getConversationMemory, resetMemoryForTests } = require('../services/memory.service');
 
 const seen = [];
+let brainResult = { reply: 'synthetic' };
 function stub(path, exports) {
   const id = require.resolve(path);
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
-stub('../brain/supportBrain', { processMessage: async value => { seen.push(value); return { reply: 'synthetic' }; } });
+stub('../brain/supportBrain', { processMessage: async value => { seen.push(value); return brainResult; } });
 stub('../services/brand.service', { getBrandById: async id => ({ brandId: id, isActive: true }) });
 let paused = false;
 stub('../services/conversationHandoff.service', { getConversationHandoff: async () => ({ paused }) });
@@ -36,9 +37,12 @@ async function run() {
     assert.throws(() => resolveWidgetSession('brand-a'), { code: 'widget_session_not_configured' });
     process.env.WIDGET_SESSION_SECRET = 'synthetic-only-32-byte-key-for-tests';
 
-    async function request(body) {
+    async function request(body, expectedStatus = 200) {
       let result;
-      await handleChat({ body, ip: 'synthetic' }, { status() { return this; }, json(value) { result = value; } }, error => { throw error; });
+      let status = 200;
+      await handleChat({ body, ip: 'synthetic' },
+        { status(code) { status = code; return this; }, json(value) { result = value; } }, error => { throw error; });
+      assert.equal(status, expectedStatus);
       return result;
     }
     const response = await request({ brandId: 'brand-a', customerId: 'known-whatsapp-number', channel: 'whatsapp', message: 'Hi' });
@@ -52,6 +56,68 @@ async function run() {
     const waiting = await request({ brandId: 'brand-a', sessionToken: response.sessionToken, message: 'Waiting for human' });
     assert.equal(waiting.escalated, true);
     assert.equal(seen.length, 3, 'paused widget must not call the brain');
+
+    const billingEnv = {
+      NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'true', SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY: 'synthetic', AI_TRIAL_METERING_ENABLED: 'true', AI_WALLET_FOUNDATION_ENABLED: 'true',
+      AI_FUNDED_USAGE_ENABLED: 'true', AI_WALLET_RATE_SUBPAISE_PER_MILLION: '199000000'
+    };
+    const previousBillingEnv = Object.fromEntries(Object.keys(billingEnv).map(key => [key, process.env[key]]));
+    Object.assign(process.env, billingEnv);
+    try {
+      const decisions = [];
+      const calls = [];
+      global.fetch = async (url, options) => {
+        assert.equal(String(url), billingEnv.SUPABASE_URL + '/rest/v1/rpc/billing_automated_channel_access');
+        calls.push(JSON.parse(options.body));
+        assert.ok(decisions.length, 'unexpected widget billing check');
+        const decision = decisions.shift();
+        if (decision instanceof Error) throw decision;
+        return new Response(JSON.stringify(decision), { status: 200, headers: { 'content-type': 'application/json' } });
+      };
+      const body = { brandId: 'brand-a', channel: 'instagram', message: 'Billing probe', sessionToken: response.sessionToken };
+      await request(body);
+      assert.deepEqual(calls, [], 'human handoff needs no billing access');
+      paused = false;
+      for (const gate of ['channel_not_in_plan', 'insufficient_credit', 'daily_spending_cap', 'cycle_spending_cap']) {
+        decisions.push(gate);
+        const denied = await request(body);
+        assert.equal(denied.source, 'system');
+        assert.equal(denied.sessionToken, response.sessionToken);
+      }
+      decisions.push(new Error('private database failure'));
+      const outage = await request(body, 503);
+      assert.doesNotMatch(JSON.stringify(outage), /private database failure/);
+      assert.equal(seen.length, 3, 'denied widget work must never call the brain');
+      assert.deepEqual(calls, Array.from({ length: 5 }, () => ({
+        p_brand: 'brand-a', p_channel: 'widget', p_minimum_subpaise: 199
+      })));
+
+      brainResult = { reply: 'blocked by atomic reservation', limitReached: true };
+      decisions.push('allowed');
+      assert.equal((await request(body)).source, 'system');
+      assert.equal(seen.length, 4);
+      assert.equal(decisions.length, 0);
+      brainResult = { reply: 'funded reply', source: 'groq' };
+      decisions.push('allowed', 'channel_not_in_plan');
+      assert.doesNotMatch(JSON.stringify(await request(body)), /funded reply/);
+      decisions.push('allowed', 'allowed');
+      assert.equal((await request(body)).reply, 'funded reply');
+      assert.equal(seen.length, 6);
+      assert.deepEqual(calls.slice(-2), [
+        { p_brand: 'brand-a', p_channel: 'widget', p_minimum_subpaise: 199 },
+        { p_brand: 'brand-a', p_channel: 'widget', p_minimum_subpaise: null }
+      ]);
+      process.env.NODE_ENV = 'production';
+      assert.equal((await request(body)).reply, 'funded reply');
+      assert.equal(decisions.length, 0);
+      assert.equal(calls.length, 10, 'production must not call the staging billing decision');
+    } finally {
+      for (const [key, value] of Object.entries(previousBillingEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
 
     process.env.SUPABASE_URL = 'https://synthetic.invalid';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'synthetic';
@@ -84,7 +150,7 @@ async function run() {
     addConversationMessage('a:b', 'c', 'assistant', 'secret answer', 'widget');
     const separate = await getConversationMemory('a', 'b:c', 'widget');
     assert.equal(separate.some(item => item.content === 'secret'), false);
-    console.log('PASS signed widget sessions, ignored caller IDs, expiry/rotation/forgery, channel/brand memory isolation, guest and tuple collision protection');
+    console.log('PASS signed widget sessions, staging funded access before generation and before delivery, and channel/tenant isolation');
   } finally {
     for (const [key, value] of [['WIDGET_SESSION_SECRET', old], ['SUPABASE_URL', oldUrl], ['SUPABASE_SERVICE_ROLE_KEY', oldKey]]) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;
