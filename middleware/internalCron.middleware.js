@@ -21,6 +21,7 @@ function requireInternalCronSecret(req, res, next) {
   const billingSecret = process.env.BILLING_TEST_INTERNAL_CRON_SECRET || "";
   if (billingEndpoint && process.env.NODE_ENV === "staging" &&
       process.env.BILLING_TEST_ENABLED === "true" && process.env.AI_TRIAL_METERING_ENABLED === "true" &&
+      process.env.SUPABASE_URL?.replace(/\/$/, "") === "https://eqhuiejxacgjmgrbubgw.supabase.co" &&
       /^[a-f0-9]{64}$/.test(billingSecret) && billingSecret !== expected &&
       matchesSecret(provided, billingSecret)) {
     res.locals.billingScheduler = true;

@@ -169,6 +169,11 @@ service.reconcile = async () => {};
       assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
     }
     process.env.NODE_ENV = 'staging';
+    process.env.SUPABASE_URL = 'https://unrelated-fixture.supabase.co';
+    assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
+    assert.equal((await fetch(reconciliationUrl, schedulerPost)).status, 401);
+    assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
+    process.env.SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
     assert.equal((await fetch(walletReconciliationUrl, { method: 'POST' })).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, {
       method: 'POST', headers: { Authorization: 'Bearer synthetic-test-secret' }
