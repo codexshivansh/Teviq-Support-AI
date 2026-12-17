@@ -63,7 +63,7 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
 
         let outcome;
         try {
-          const state = await reconcile(job.order_id, null, { db, gateway });
+          const state = await reconcile(job.order_id, null, { db, gateway, recoverRefundEvidence: true });
           if (state === 'closed_refunded') {
             // The closure transaction also clears the read-back lease.
             summary.recovered++;

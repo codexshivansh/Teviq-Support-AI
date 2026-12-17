@@ -55,7 +55,7 @@ function fixture() {
   const state = {
     reservation: { ...reservation }, consent: { ...consent }, order: { ...order }, payments: [{ ...capture }],
     payment: { ...payment }, tokens: [{ id: consent.provider_token_id, method: 'upi' }], refund: { ...refund }, dispute: { ...dispute }, calls: [], posts: [],
-    adjustments: [], uncreditedClosures: [], manualCalls: 0
+    adjustments: [], uncreditedClosures: [], recoveredRefunds: [], refundHistory: [], manualCalls: 0
   };
   const db = {
     from(table) {
@@ -94,6 +94,14 @@ function fixture() {
         }
         return { data: status };
       }
+      if (name === 'recover_uncredited_wallet_auto_topup_refund') {
+        const {p_refund_ids,p_refund_paise,...scope}=input;
+        assert.deepEqual(scope,expectedPost);
+        state.recoveredRefunds.push({p_refund_ids,p_refund_paise});
+        const status = state.recoveredRefundResult || 'closed';
+        if (status === 'closed') state.reservation.uncredited_refund_payment_id = input.p_payment;
+        return {data:status};
+      }
       assert.equal(name, 'post_verified_wallet_auto_topup_capture');
       assert.deepEqual(input, expectedPost);
       state.posts.push(input);
@@ -106,7 +114,8 @@ function fixture() {
     async order(id) { assert.equal(id, orderId); state.calls.push('order'); return state.order; },
     async paymentsForOrder(id) { assert.equal(id, orderId); state.calls.push('attempts'); return state.payments; },
     async customerTokens(id) { assert.equal(id, consent.provider_customer_id); state.calls.push('tokens'); return state.tokens; },
-    async payment(id) { assert.equal(id, paymentId); state.calls.push('payment'); return state.payment; }
+    async payment(id) { assert.equal(id, paymentId); state.calls.push('payment'); return state.payment; },
+    async refundsForPayment(id) { assert.equal(id,paymentId); state.calls.push('refunds'); return state.refundHistory; }
   };
   return { state, db, gateway };
 }
@@ -214,6 +223,32 @@ async function verifyUncreditedRefunds() {
   wrongToken.state.payment.token_id = 'token_Other';
   await assert.rejects(autoTopup.reconcile(orderId, paymentId, wrongToken), /capture_evidence_mismatch/);
   assert.deepEqual(wrongToken.state.uncreditedClosures, []);
+
+  const firstSplit = {...refund,id:'rfnd_One',amount:25000};
+  const secondSplit = {...refund,id:'rfnd_Two',amount:34000};
+  const missed = fullRefund();
+  missed.state.refundClosureResult = 'review_required';
+  missed.state.refundHistory = [firstSplit,secondSplit,{...refund,id:'rfnd_Failed',status:'failed'}];
+  await assert.rejects(autoTopup.reconcile(orderId, paymentId, missed), /refund_requires_review/);
+  assert.equal(missed.state.calls.includes('refunds'),false);
+  assert.equal(await autoTopup.reconcile(orderId, null, {...missed,recoverRefundEvidence:true}),'closed_refunded');
+  assert.deepEqual(missed.state.recoveredRefunds, [{p_refund_ids:['rfnd_One','rfnd_Two'],p_refund_paise:[25000,34000]}]);
+  assert.deepEqual(missed.state.posts,[]);
+
+  for (const history of [
+    [firstSplit],
+    [firstSplit,{...secondSplit,status:'pending'}],
+    [firstSplit,{...secondSplit,currency:'USD'}],
+    [firstSplit,secondSplit,{...refund,id:'rfnd_StillPending',status:'pending'}],
+    [firstSplit,{...secondSplit,amount:secondSplit.amount+1}]
+  ]) {
+    const f=fullRefund();
+    f.state.refundClosureResult = 'incomplete_processed_refunds';
+    f.state.refundHistory = history;
+    await assert.rejects(autoTopup.reconcile(orderId, null, {...f,recoverRefundEvidence:true}), /refund_requires_review/);
+    assert.deepEqual(f.state.recoveredRefunds,[]);
+    assert.deepEqual(f.state.posts,[]);
+  }
 }
 
 async function verifyWebhook() {
@@ -378,6 +413,7 @@ async function verifyRecoveryWorker() {
     assert.equal(id, orderId);
     assert.equal(hint, null, 'the worker can recover without a webhook payment ID');
     assert.equal(deps.gateway, gateway);
+    assert.equal(deps.recoverRefundEvidence,true);
     switch (active.job.outcome) {
       case 'refund': throw new Error('wallet_auto_topup_refund_requires_review');
       case 'unavailable': throw new Error('private provider error that must not be logged');

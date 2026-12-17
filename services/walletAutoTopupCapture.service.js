@@ -31,7 +31,8 @@ async function verifyMandatePayment(payment, consent, gateway) {
   }
 }
 
-async function closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt, db, gateway }) {
+async function closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt,
+  db, gateway, recoverRefundEvidence }) {
   const [attempt] = payments;
   const total = Number(reservation.total_paise);
   if (reservation.completed_at || order.status !== 'paid' || order.amount_paid !== total || order.amount_due !== 0 ||
@@ -49,17 +50,30 @@ async function closeUncreditedRefund({ reservation, order, payments, consent, ex
     throw new Error('wallet_auto_topup_refund_requires_review');
   }
   await verifyMandatePayment(payment, consent, gateway);
-  const state = await result(db.rpc('close_verified_uncredited_wallet_auto_topup_refund', {
+  const evidence = {
     p_id: reservation.id, p_brand: reservation.brand_id, p_order: order.id,
     p_payment: payment.id, p_total: total, p_currency: reservation.currency
-  }));
+  };
+  let state = await result(db.rpc('close_verified_uncredited_wallet_auto_topup_refund', evidence));
+  if (recoverRefundEvidence && ['incomplete_processed_refunds', 'review_required'].includes(state)) {
+    const refunds = await gateway.refundsForPayment(payment.id);
+    const processed = refunds.filter(refund => refund.status === 'processed');
+    if (refunds.some(refund => !['processed', 'failed'].includes(refund.status)) ||
+        processed.some(refund => refund.currency !== payment.currency || !Number.isSafeInteger(refund.amount) ||
+          refund.amount <= 0 || refund.amount > total) || processed.reduce((sum, refund) => sum + refund.amount, 0) !== total) {
+      throw new Error('wallet_auto_topup_refund_requires_review');
+    }
+    state = await result(db.rpc('recover_uncredited_wallet_auto_topup_refund', {
+      ...evidence, p_refund_ids: processed.map(refund => refund.id), p_refund_paise: processed.map(refund => refund.amount)
+    }));
+  }
   if (!['closed', 'already_closed'].includes(state)) throw new Error('wallet_auto_topup_refund_requires_review');
   return 'closed_refunded';
 }
 
 // Re-read all payment attempts before settling. An order remains 'paid' at
 // Razorpay after a refund, so order status alone cannot verify the credit.
-async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
+async function reconcile(providerOrderId, expectedPaymentId, { db, gateway, recoverRefundEvidence = false }) {
   if (typeof providerOrderId !== 'string' || !ORDER_ID.test(providerOrderId) ||
       (expectedPaymentId != null && (typeof expectedPaymentId !== 'string' || !PAYMENT_ID.test(expectedPaymentId)))) {
     throw new Error('wallet_auto_topup_invalid_provider_identity');
@@ -102,7 +116,7 @@ async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
     throw new Error('wallet_auto_topup_incomplete_payment_evidence');
   }
   if (payments.some(payment => payment.status === 'refunded' || payment.amount_refunded > 0)) {
-    return closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt, db, gateway });
+    return closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt, db, gateway, recoverRefundEvidence });
   }
   const captures = payments.filter(payment => payment.status === 'captured');
   if (captures.length > 1) throw new Error('wallet_auto_topup_duplicate_capture');
