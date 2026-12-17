@@ -55,7 +55,7 @@ function fixture() {
   const state = {
     reservation: { ...reservation }, consent: { ...consent }, order: { ...order }, payments: [{ ...capture }],
     payment: { ...payment }, tokens: [{ id: consent.provider_token_id, method: 'upi' }], refund: { ...refund }, dispute: { ...dispute }, calls: [], posts: [],
-    adjustments: [], manualCalls: 0
+    adjustments: [], uncreditedClosures: [], manualCalls: 0
   };
   const db = {
     from(table) {
@@ -84,6 +84,15 @@ function fixture() {
         }, { brand: reservation.brand_id, id: reservation.id, order: orderId, payment: paymentId, currency: 'INR', total: 59000 });
         state.adjustments.push(input);
         return { data: 'recorded' };
+      }
+      if (name === 'close_verified_uncredited_wallet_auto_topup_refund') {
+        assert.deepEqual(input, expectedPost);
+        const status = state.refundClosureResult || 'closed';
+        if (status === 'closed') {
+          state.uncreditedClosures.push(input);
+          state.reservation.uncredited_refund_payment_id = input.p_payment;
+        }
+        return { data: status };
       }
       assert.equal(name, 'post_verified_wallet_auto_topup_capture');
       assert.deepEqual(input, expectedPost);
@@ -167,6 +176,44 @@ async function verifyService() {
   waiting.gateway.payment = async () => { throw new Error('provider_offline'); };
   await assert.rejects(reconcile(waiting), /provider_offline/);
   assert.deepEqual(waiting.state.posts, []);
+}
+
+async function verifyUncreditedRefunds() {
+  const fullRefund = () => {
+    const f = fixture();
+    Object.assign(f.state.payments[0], { status: 'refunded', amount_refunded: 59000 });
+    Object.assign(f.state.payment, { status: 'refunded', refund_status: 'full', amount_refunded: 59000 });
+    return f;
+  };
+
+  const recovered = fullRefund();
+  assert.equal(await autoTopup.reconcile(orderId, paymentId, recovered), 'closed_refunded');
+  assert.deepEqual(recovered.state.uncreditedClosures, [expectedPost]);
+  assert.deepEqual(recovered.state.posts, []);
+  recovered.gateway.order = async () => { throw new Error('terminal replay should use database evidence'); };
+  assert.equal(await autoTopup.reconcile(orderId, paymentId, recovered), 'closed_refunded');
+  await assert.rejects(autoTopup.reconcile(orderId, 'pay_Foreign', recovered), /capture_evidence_mismatch/);
+
+  const blockedCases = [
+    (state) => { state.refundClosureResult = 'incomplete_processed_refunds'; },
+    (state) => { state.refundClosureResult = 'credit_posted'; },
+    (state) => { state.payment.amount_refunded = 1200; },
+    (state) => { state.payment.created_at--; },
+    (state) => { state.order.attempts++; },
+    (state) => { state.order.amount_due = 100; },
+    (state) => { state.reservation.completed_at = reservation.dispatch_claimed_at; }
+  ];
+  for (const block of blockedCases) {
+    const scenario = fullRefund();
+    block(scenario.state);
+    await assert.rejects(autoTopup.reconcile(orderId, paymentId, scenario), /refund_requires_review/);
+    assert.deepEqual(scenario.state.uncreditedClosures, []);
+    assert.deepEqual(scenario.state.posts, []);
+  }
+  const wrongToken = fullRefund();
+  wrongToken.state.payment.token_id = 'token_Other';
+  await assert.rejects(autoTopup.reconcile(orderId, paymentId, wrongToken), /capture_evidence_mismatch/);
+  assert.deepEqual(wrongToken.state.uncreditedClosures, []);
 }
 
 async function verifyWebhook() {
@@ -422,6 +469,7 @@ async function verifyLateMandateRecovery() {
 
 (async () => {
   await verifyService();
+  await verifyUncreditedRefunds();
   await verifyRecoveryWorker();
   await verifyLateMandateRecovery();
   await verifyWebhook();

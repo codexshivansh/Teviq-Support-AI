@@ -41,11 +41,12 @@ async function reconcile(event, deps = configuredDependencies()) {
   if (payment?.id !== claim.payment_id) throw new Error('wallet_auto_topup_adjustment_payment_mismatch');
   if (!/^order_[A-Za-z0-9]+$/.test(payment.order_id || '')) return false;
   const row = await result(db.from('ai_wallet_auto_topup_reservations')
-    .select('id,brand_id,dispatch_claimed_at,provider_payment_id,total_paise,currency')
+    .select('id,brand_id,dispatch_claimed_at,provider_payment_id,uncredited_refund_payment_id,total_paise,currency')
     .eq('provider_order_id', payment.order_id).maybeSingle());
   if (!row) return false;
   // A separate payment on the order cannot rewrite which payment funded it.
-  if (row.provider_payment_id && row.provider_payment_id !== payment.id) return true;
+  const recordedPaymentId = row.provider_payment_id || row.uncredited_refund_payment_id;
+  if (recordedPaymentId && recordedPaymentId !== payment.id) return true;
 
   const order = await readPaidOrder(row, payment, gateway);
   const args = {
@@ -102,7 +103,7 @@ async function reverseFullRefund({ reservationId, operatorUserId }, { db, gatewa
 
 async function readReviewEvidence(db, reservationId) {
   const reservation = await result(db.from('ai_wallet_auto_topup_reservations')
-    .select('id,brand_id,provider_order_id,provider_payment_id,currency,total_paise,financial_review_at,financial_review_reason,financial_resolved_at')
+    .select('id,brand_id,provider_order_id,provider_payment_id,uncredited_refund_payment_id,currency,total_paise,financial_review_at,financial_review_reason,financial_resolved_at')
     .eq('id', reservationId).not('financial_review_at', 'is', null).maybeSingle());
   if (!reservation) return null;
 

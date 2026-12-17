@@ -59,7 +59,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   not(...filter) { assert.deepEqual(filter, ['financial_review_at', 'is', null]); return this; },
   or(filter) {
     if (table==='ai_wallet_auto_topup_reservations') {
-      assert.equal(filter,'and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,recovery_review_at.not.is.null)');
+      assert.equal(filter,'and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,released_at.is.null,recovery_review_at.not.is.null)');
       return this;
     }
     if (table==='billing_paid_upgrade_intents') {

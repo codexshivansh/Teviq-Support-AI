@@ -64,6 +64,11 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
         let outcome;
         try {
           const state = await reconcile(job.order_id, null, { db, gateway });
+          if (state === 'closed_refunded') {
+            // The closure transaction also clears the read-back lease.
+            summary.recovered++;
+            continue;
+          }
           outcome = state === 'posted' || state === 'already_posted' ? 'settled'
             : state === 'pending' ? 'pending' : 'evidence_conflict';
         } catch (error) {
@@ -101,7 +106,7 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
 async function listRecoveryReviews(db) {
   const rows = await result(db.from('ai_wallet_auto_topup_reservations')
     .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at,financial_review_at,financial_review_reason')
-    .or('and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,recovery_review_at.not.is.null)')
+    .or('and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,released_at.is.null,recovery_review_at.not.is.null)')
     .order('financial_review_at', { ascending: true, nullsFirst: false })
     .order('recovery_review_at', { ascending: true }).order('id', { ascending: true })
     .limit(REVIEW_PAGE_SIZE + 1));

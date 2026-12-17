@@ -35,7 +35,7 @@ Object.assign(process.env,testEnv);
 function fixture() {
   const state = {
     consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [], invoiceReads: 0, orderReads: 0, cancelCalls: 0, closed: [],
-    pendingDebit: null, lastRecharge: null, revokeCalls: 0,
+    pendingDebit: null, lastRecharge: null, lastUncreditedRefund: null, revokeCalls: 0,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
@@ -51,18 +51,23 @@ function fixture() {
   const db = {
     from(table) {
       const filters = {};
+      let distinctFromNull;
       return {
         select() { return this; },
         eq(key, value) { filters[key] = value; return this; },
         order() { return this; },
         is() { return this; },
-        not() { return this; },
+        not(column) {
+          distinctFromNull ||= column;
+          return this;
+        },
         limit() { return this; },
         async maybeSingle() {
           const row = {
             ai_wallet_auto_topup_consents: state.consent,
             ai_wallet_auto_topup_registrations: state.registration,
-            ai_wallet_auto_topup_reservations: state.pendingDebit || state.lastRecharge,
+            ai_wallet_auto_topup_reservations: distinctFromNull === 'uncredited_refund_payment_id'
+              ? state.lastUncreditedRefund : distinctFromNull === 'completed_at' ? state.lastRecharge : state.pendingDebit,
             billing_subscriptions: state.currentlyOwned ? {
               id: 'paid-subscription', brand_id: owner.brandId, owner_user_id: owner.userId, currency:'INR', paid_until:iso(now+3600)
             } : null
@@ -165,6 +170,17 @@ async function verifyRegistration() {
       netPaise:50000,taxPaise:9000,totalPaise:59000,cycleCapPaise:118000,checkoutExpiresAt:iso(now+3600),
       verifiedExpiresAt:null},pendingDebit:null,lastRecharge:null
   });
+  deps.state.lastUncreditedRefund = {
+    brand_id: owner.brandId, total_paise: '59000', released_at: iso(now),
+    uncredited_refund_payment_id: 'pay_private_fixture'
+  };
+  const refunded = await registration.current(owner,deps);
+  assert.deepEqual(refunded.lastUncreditedRefund,{totalPaise:59000,confirmedAt:iso(now)});
+  assert.equal(refunded.pendingDebit,null);
+  assert.equal(refunded.lastRecharge,null);
+  deps.state.lastRecharge = { brand_id: owner.brandId, total_paise: 59000, net_paise: 50000, completed_at: iso(now+1) };
+  assert.equal((await registration.current(owner,deps)).lastUncreditedRefund,undefined);
+
   assert.deepEqual(deps.state.createCalls[0],{
     customer:{name:request.name,email:request.email,contact:request.contact},
     type:'link',amount:100,currency:'INR',description:'Teviq prepaid wallet Auto Top-up',receipt,expire_by:now+3600,

@@ -16,6 +16,47 @@ async function result(query) {
   return data;
 }
 
+async function verifyMandatePayment(payment, consent, gateway) {
+  if (!consent?.verified_at || !consent.provider_customer_id || !consent.provider_token_id ||
+      payment.method !== 'upi' || payment.token_id !== consent.provider_token_id ||
+      (payment.customer_id != null && payment.customer_id !== consent.provider_customer_id)) {
+    throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+  }
+  if (payment.customer_id == null) {
+    const tokens = await gateway.customerTokens(consent.provider_customer_id);
+    const matches = tokens.filter(token => token?.id === consent.provider_token_id);
+    if (matches.length !== 1 || matches[0].method !== 'upi') {
+      throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+    }
+  }
+}
+
+async function closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt, db, gateway }) {
+  const [attempt] = payments;
+  const total = Number(reservation.total_paise);
+  if (reservation.completed_at || order.status !== 'paid' || order.amount_paid !== total || order.amount_due !== 0 ||
+      order.attempts !== 1 || payments.length !== 1 || attempt.status !== 'refunded' ||
+      attempt.amount !== total || attempt.currency !== reservation.currency || attempt.amount_refunded !== total ||
+      (expectedPaymentId && expectedPaymentId !== attempt.id)) {
+    throw new Error('wallet_auto_topup_refund_requires_review');
+  }
+
+  const payment = await gateway.payment(attempt.id);
+  if (payment?.id !== attempt.id || payment.order_id !== order.id || payment.status !== 'refunded' ||
+      payment.refund_status !== 'full' || payment.amount !== total || payment.amount_refunded !== total ||
+      payment.currency !== reservation.currency || !Number.isSafeInteger(payment.created_at) ||
+      payment.created_at < dispatchedAt) {
+    throw new Error('wallet_auto_topup_refund_requires_review');
+  }
+  await verifyMandatePayment(payment, consent, gateway);
+  const state = await result(db.rpc('close_verified_uncredited_wallet_auto_topup_refund', {
+    p_id: reservation.id, p_brand: reservation.brand_id, p_order: order.id,
+    p_payment: payment.id, p_total: total, p_currency: reservation.currency
+  }));
+  if (!['closed', 'already_closed'].includes(state)) throw new Error('wallet_auto_topup_refund_requires_review');
+  return 'closed_refunded';
+}
+
 // Re-read all payment attempts before settling. An order remains 'paid' at
 // Razorpay after a refund, so order status alone cannot verify the credit.
 async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
@@ -25,9 +66,15 @@ async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
   }
 
   const reservation = await result(db.from('ai_wallet_auto_topup_reservations')
-    .select('id,brand_id,consent_id,currency,total_paise,dispatch_claimed_at,provider_payment_id')
+    .select('id,brand_id,consent_id,currency,total_paise,dispatch_claimed_at,provider_payment_id,completed_at,uncredited_refund_payment_id')
     .eq('provider_order_id', providerOrderId).maybeSingle());
   if (!reservation) return 'unmatched';
+  if (reservation.uncredited_refund_payment_id) {
+    if (expectedPaymentId && expectedPaymentId !== reservation.uncredited_refund_payment_id) {
+      throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+    }
+    return 'closed_refunded';
+  }
 
   const dispatchedAt = Math.floor(Date.parse(reservation.dispatch_claimed_at) / 1000);
   if (!Number.isSafeInteger(dispatchedAt) || dispatchedAt <= 0) {
@@ -55,7 +102,7 @@ async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
     throw new Error('wallet_auto_topup_incomplete_payment_evidence');
   }
   if (payments.some(payment => payment.status === 'refunded' || payment.amount_refunded > 0)) {
-    throw new Error('wallet_auto_topup_refund_requires_review');
+    return closeUncreditedRefund({ reservation, order, payments, consent, expectedPaymentId, dispatchedAt, db, gateway });
   }
   const captures = payments.filter(payment => payment.status === 'captured');
   if (captures.length > 1) throw new Error('wallet_auto_topup_duplicate_capture');
@@ -78,20 +125,10 @@ async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
   if (payment?.id !== capture.id || payment.order_id !== providerOrderId || payment.status !== 'captured' ||
       payment.captured !== true || payment.amount !== total || payment.currency !== reservation.currency ||
       payment.amount_refunded !== 0 || payment.refund_status !== null ||
-      !Number.isSafeInteger(payment.created_at) || payment.created_at < dispatchedAt ||
-      !consent?.verified_at || !consent.provider_customer_id || !consent.provider_token_id ||
-      payment.method !== 'upi' || payment.token_id !== consent.provider_token_id ||
-      (payment.customer_id != null && payment.customer_id !== consent.provider_customer_id)) {
+      !Number.isSafeInteger(payment.created_at) || payment.created_at < dispatchedAt) {
     throw new Error('wallet_auto_topup_capture_evidence_mismatch');
   }
-
-  if (payment.customer_id == null) {
-    const tokens = await gateway.customerTokens(consent.provider_customer_id);
-    const matches = tokens.filter(token => token?.id === consent.provider_token_id);
-    if (matches.length !== 1 || matches[0].method !== 'upi') {
-      throw new Error('wallet_auto_topup_capture_evidence_mismatch');
-    }
-  }
+  await verifyMandatePayment(payment, consent, gateway);
 
   const state = await result(db.rpc('post_verified_wallet_auto_topup_capture', {
     p_id: reservation.id, p_brand: reservation.brand_id, p_order: order.id,

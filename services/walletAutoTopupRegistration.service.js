@@ -83,7 +83,7 @@ async function readRegistration(db, { brandId, userId, consentId }) {
 async function current(input, { db } = dependencies(input.brandId)) {
   const subscription = await ownerSubscription(db, input);
   const { brandId, userId } = input;
-  const [consent, pending, last] = await Promise.all([
+  const [consent, pending, last, refund] = await Promise.all([
     result(db.from('ai_wallet_auto_topup_consents')
       .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at')
       .eq('brand_id', brandId).eq('owner_user_id', userId).eq('subscription_id', subscription.id)
@@ -92,7 +92,10 @@ async function current(input, { db } = dependencies(input.brandId)) {
     result(db.from('ai_wallet_auto_topup_reservations').select('total_paise,dispatch_claimed_at,financial_review_at,recovery_review_at')
       .eq('brand_id', brandId).is('released_at', null).is('completed_at', null).limit(1).maybeSingle()),
     result(db.from('ai_wallet_auto_topup_reservations').select('net_paise,total_paise,completed_at')
-      .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle())
+      .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle()),
+    result(db.from('ai_wallet_auto_topup_reservations').select('total_paise,released_at')
+      .eq('brand_id', brandId).not('uncredited_refund_payment_id', 'is', null).not('financial_resolved_at', 'is', null)
+      .order('released_at', { ascending: false }).limit(1).maybeSingle())
   ]);
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
     .select('checkout_expires_at,provider_order_id,checkout_kind,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
@@ -122,7 +125,10 @@ async function current(input, { db } = dependencies(input.brandId)) {
       totalPaise: Number(pending.total_paise),
       status: pending.financial_review_at || pending.recovery_review_at ? 'review' : pending.dispatch_claimed_at ? 'submitted' : 'reserved'
     } : null,
-    lastRecharge: last ? { totalPaise: Number(last.total_paise), netPaise: Number(last.net_paise), completedAt: last.completed_at } : null
+    lastRecharge: last ? { totalPaise: Number(last.total_paise), netPaise: Number(last.net_paise), completedAt: last.completed_at } : null,
+    ...(refund && (!last || Date.parse(refund.released_at) > Date.parse(last.completed_at)) ? {
+      lastUncreditedRefund: { totalPaise: Number(refund.total_paise), confirmedAt: refund.released_at }
+    } : {})
   };
 }
 
