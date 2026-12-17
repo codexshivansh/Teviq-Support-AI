@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { randomUUID, createHmac } = require('node:crypto');
 const express = require('express');
+const clerkMetadata = require('../services/clerkMetadata.service');
 const billing = require('../services/subscriptionBilling.service');
 const webhooks = require('../services/paidUpgradeWebhook.service');
 const { stagingEnabled, createRecoveryWorker } = require('../services/paidUpgradeRecoveryWorker.service');
@@ -18,6 +19,8 @@ const quote = {
   id: quoteId, subscription_id: subscriptionId, owner_user_id: owner.userId,
   target_plan_version: 'standard-test-v1', target_amount_paise: 249900, total_paise:5900, currency: 'INR',
   provider_subscription_id: 'sub_Previous', period_end: new Date(startAt*1000).toISOString(),
+  subtotal_paise:5000,tax_paise:900,tax_policy_version:'sandbox-v1',tax_basis_points:1800,
+  included_token_increment:66666,
   expires_at: new Date(expireBy*1000+123).toISOString()
 };
 const oldStart = startAt - 30*86400;
@@ -48,6 +51,8 @@ function fixture() {
       const filters = {};
       return {
         select() { return this; },
+        order() { return this; },
+        limit() { return this; },
         eq(col,value) { filters[col]=value; return this; },
         async single() { return this.read(false); },
         async maybeSingle() { return this.read(true); },
@@ -60,7 +65,10 @@ function fixture() {
             billing_subscription_payments:{invoice_id:priorInvoice.id,subscription_id:subscriptionId,payment_id:'pay_Previous'},
             billing_paid_upgrade_quotes: quote,
             billing_paid_upgrade_intents: state.intent,
-            billing_paid_upgrade_webhook_receipts: state.receipts.get(filters.body_sha256)
+            billing_paid_upgrade_webhook_receipts: state.receipts.get(filters.body_sha256),
+            ai_usage_cycles: {brand_id:owner.brandId,subscription_id:subscriptionId,cycle_kind:'paid',
+              source_payment_id:quote.source_payment_id,period_start:quote.period_start,period_end:quote.period_end,
+              included_allowance:'1000000',included_used:'120000',included_reserved:'10000'}
           }[table];
           return row && Object.entries(filters).every(([key,value])=>row[key]===value)
             ? {data:{...row}} : optional ? {data:null} : {error:new Error('fixture_not_found')};
@@ -69,6 +77,12 @@ function fixture() {
     },
     async rpc(name,args) {
       state.dbWrites.push({name,args});
+      if (name==='record_paid_upgrade_quote') {
+        assert.match(args.p_id,/^[a-f0-9-]{36}$/);
+        assert.equal(args.p_target_amount,quote.target_amount_paise);
+        assert.equal(args.p_tax_basis_points,quote.tax_basis_points);
+        return {data:quote};
+      }
       assert.equal(args.p_quote, quoteId);
       if (name==='record_verified_paid_upgrade_refund' || name==='record_verified_paid_upgrade_dispute' ||
           name==='record_paid_upgrade_refund_observation') {
@@ -101,6 +115,13 @@ function fixture() {
       }
       assert.equal(args.p_brand, owner.brandId);
       assert.equal(args.p_owner, owner.userId);
+      if (name==='confirm_paid_upgrade_quote') {
+        assert.equal(args.p_total_paise,quote.total_paise);
+        assert.equal(args.p_consent_version,'paid-upgrade-v1');
+        assert.equal(args.p_tax_policy_version,quote.tax_policy_version);
+        state.intent ||= {...initial};
+        return {data:state.intent};
+      }
       if (name==='request_paid_upgrade_abort') {
         if (state.intent.proration_outcome==='captured') return {error:new Error('paid_upgrade_proration_already_captured')};
         state.intent.abort_requested_at ||= new Date().toISOString();
@@ -259,7 +280,7 @@ function fixture() {
         assert.equal(body.amount,quote.total_paise);
         assert.equal(body.accept_partial,false);
         assert.deepEqual(body.notify,{sms:false,email:false});
-        state.paymentLink={...body,id:linkId,status:'created',amount_paid:0,
+        state.paymentLink={...body,id:linkId,status:'created',amount_paid:0,short_url:'https://rzp.io/rzp/TestCheckout',
           created_at:Math.floor(Date.parse(state.intent.proration_claimed_at)/1000),payments:null};
         if (state.linkTimeout) throw new Error('fixture_link_timeout');
         return {ok:true,json:async()=>({id:linkId})};
@@ -628,6 +649,12 @@ function fixture() {
   const app=express();
   app.use(express.json({verify:(req,_res,body)=>{req.rawBody=body;}}));
   app.use('/billing-webhook',require('../routes/billingWebhook.routes'));
+  clerkMetadata.getUserPublicMetadata=async()=>({brandId:owner.brandId});
+  app.use('/subscriptions',(req,_res,next)=>{
+    const userId=req.get('x-fixture-user');
+    if(userId)req.auth={userId,sessionType:userId==='demo'?'demo':'dashboard'};
+    next();
+  },require('../routes/subscriptions.routes'));
   const server=app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   let current;
@@ -643,6 +670,70 @@ function fixture() {
     return fetch(`http://127.0.0.1:${server.address().port}/billing-webhook`,{method:'POST',headers,body});
   };
   try {
+    Object.assign(process.env,{
+      BILLING_TEST_PAID_UPGRADE_CHECKOUT_BRAND_ID:owner.brandId,
+      BILLING_TEST_PAID_UPGRADE_TAX_POLICY_VERSION:quote.tax_policy_version,
+      AI_FUNDED_USAGE_ENABLED:'true',
+      SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      SUPABASE_SERVICE_ROLE_KEY:'fixture',RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'
+    });
+    const customer=(path='',body,user=owner.userId)=>fetch(
+      `http://127.0.0.1:${server.address().port}/subscriptions/${owner.brandId}/paid-upgrade${path}`,{
+        headers:{'content-type':'application/json',...(user?{'x-fixture-user':user}:{})},
+        ...(body?{method:'POST',body:JSON.stringify(body)}:{})
+      });
+    current=fixture();
+    current.state.intent=null;
+    const terms={totalPaise:quote.total_paise,currency:'INR'};
+    const mandateConsent={...terms,consentVersion:'paid-upgrade-v1'};
+    const payConsent={...terms,consentVersion:'paid-upgrade-payment-v1'};
+    const path='/'+quoteId;
+    assert.equal((await customer('',undefined,null)).status,403);
+    assert.equal((await customer('',undefined,'demo')).status,403);
+    assert.equal((await customer(path+'/confirm',mandateConsent,'other')).status,404);
+    assert.equal((await customer('/quote',{targetPlanId:quote.target_plan_version})).status,503,'tax policy required');
+    process.env.BILLING_TEST_PAID_UPGRADE_TAX_BPS=String(quote.tax_basis_points);
+    const quoted=await customer('/quote',{targetPlanId:quote.target_plan_version});
+    assert.equal(quoted.headers.get('cache-control'),'no-store');
+    const contract=await quoted.json();
+    assert.equal(contract.quote.totalPaise,5900);
+    assert.equal(contract.quote.nextMonthlyPaise,249900);
+    assert.equal(contract.usage.projectedAvailable,'936666');
+    assert.equal((await customer(path+'/confirm',{...mandateConsent,totalPaise:1})).status,400);
+    assert.deepEqual(current.state.requests,[],'quote and consent failures must not change the provider');
+    const authorizedCheckout=await (await customer(path+'/confirm',mandateConsent)).json();
+    assert.equal(authorizedCheckout.upgrade.stage,'authorize');
+    assert.equal(authorizedCheckout.authorization.providerSubscriptionId,'sub_New');
+    assert.equal((await customer(path+'/payment',payConsent)).status,200);
+    assert.equal(current.state.paymentLink,undefined,'authorization must be verified before requesting payment');
+    current.state.remote={...validRemote,status:'authenticated',charge_at:startAt};
+    assert.equal((await (await customer(path+'/refresh',{})).json()).upgrade.stage,'payment');
+    assert.equal((await customer(path+'/payment',mandateConsent)).status,400);
+    for (const flag of ['review_required','renewal_charge_review_required','subscription_refund_review_required']) {
+      current.state.localStatus[flag]=true;
+      assert.equal((await (await customer()).json()).upgrade.stage,'review');
+      const held=await (await customer(path+'/payment',payConsent)).json();
+      assert.equal(held.checkoutUrl,null);
+      assert.equal(current.state.paymentLink,undefined);
+      current.state.localStatus[flag]=false;
+    }
+    const payment=await (await customer(path+'/payment',payConsent)).json();
+    assert.equal(payment.checkoutUrl,'https://rzp.io/rzp/TestCheckout');
+    assert.equal(payment.upgrade.stage,'checkout');
+    current.state.paymentLink.short_url='https://rzp.io:8080/rzp/TestCheckout';
+    assert.equal((await customer(path+'/payment',payConsent)).status,503);
+    assert.equal(current.state.requests.filter(req=>req.method==='POST'&&req.path==='/v1/payment_links').length,1);
+    assert.equal((await (await customer(path+'/cancel',{})).json()).upgrade.stage,'closed');
+    assert.equal(current.state.predecessor.status,'active');
+    assert.equal(current.state.intent.applied_at,undefined);
+    assert.equal((await (await customer()).json()).upgrade.stage,'closed');
+    const configured=process.env.SUPABASE_URL;
+    process.env.SUPABASE_URL='https://wrong.supabase.co';
+    assert.deepEqual(await (await customer()).json(),{available:false,upgrade:null});
+    assert.equal((await customer('/quote',{targetPlanId:quote.target_plan_version})).status,404);
+    process.env.SUPABASE_URL=configured;
+    console.log('PASS owner-only staged exact quote, separate consent, verified checkout URL, replay, and cancellation recovery');
+
     current=await pausedUpgrade();
     current.state.linkTimeout=true;
     await assert.rejects(prepareProration(owner,paymentTerms,current.deps),/fixture_link_timeout/);

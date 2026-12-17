@@ -13,6 +13,8 @@ Goal 1 checkpoint `af3c7c0` adds pre-payment upgrade abort and predecessor recov
 
 Proration checkout evidence uses exact quote consent, a single bounded provider link, and capture-versus-abort exclusion. Standalone Razorpay Test Mode checkout confirmed capture and a processed partial refund. The first paid upgrade has a tested atomic tier, token and renewal handoff, leased recovery, a durable refund/dispute review hold, and signed reconciliation for retired mandates using their original prices. The authenticated staging account still shows its verified ₹999 Starter payment after the migration rollback check. Checkout and worker remain disabled for customers pending hosted acceptance. Hosted historical events and disputes, operator resolution and successive upgrades remain open. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+The staged owner checkout now connects the exact quote, separate AutoPay and payment consents, verified provider checkout recovery, and application summary. Dashboard revision `f000e8e` passed the guarded preview build. Billing tests cover the three subscription review flags arriving before payment. The local browser fixture exercised the two consents, loading, reload and verified application. Hosted checkout, first renewal, consecutive upgrades and end-of-cycle amounts remain open.
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

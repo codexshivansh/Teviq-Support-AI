@@ -24,6 +24,7 @@ router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({m
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireBrandAccess);
+router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId',async(req,res)=>{try{const {db}=service.dependencies();const s=await service.result(db.from('billing_subscriptions').select('*').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());res.json({subscription:s?service.publicState(s):null});}catch{res.status(503).json({message:'Could not load billing. Retry shortly.'});}});
 router.get('/:brandId/renewal',async(req,res)=>{try{
  const {db}=service.dependencies();
