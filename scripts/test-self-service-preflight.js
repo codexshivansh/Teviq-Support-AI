@@ -67,7 +67,7 @@ const valid = {
     .some(item => item.includes('unsigned event')));
   const upgradeEnv = { ...valid, BILLING_TEST_PAID_UPGRADE_ENABLED: 'true' };
   const upgradeEvents = Object.fromEntries([
-    'payment_link.paid', 'payment_link.partially_paid', 'payment_link.cancelled', 'payment_link.expired',
+    'subscription.authenticated', 'payment_link.paid', 'payment_link.partially_paid', 'payment_link.cancelled', 'payment_link.expired',
     'refund.processed', 'payment.dispute.created', 'payment.dispute.under_review', 'payment.dispute.action_required',
     'payment.dispute.won', 'payment.dispute.lost', 'payment.dispute.closed'
   ].map(event => [event, true]));

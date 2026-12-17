@@ -110,7 +110,7 @@ async function checkUpgradeWebhookEvents(env, gateway) {
   }
 
   const endpoint = new URL('/api/billing-webhook', backend).href;
-  const events = [...LINK_EVENTS, 'refund.processed', ...DISPUTE_EVENTS];
+  const events = ['subscription.authenticated', ...LINK_EVENTS, 'refund.processed', ...DISPUTE_EVENTS];
   try {
     const { count, items } = await gateway.listWebhooks();
     if (!Array.isArray(items) || count !== items.length || items.length >= 100) {

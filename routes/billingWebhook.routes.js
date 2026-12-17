@@ -8,13 +8,22 @@ const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWe
 const paidUpgradeWebhook = require('../services/paidUpgradeWebhook.service');
 const upgradeFinancialReview = require('../services/paidUpgradeFinancialReview.service');
 const upgradeMandateHistory = require('../services/paidUpgradeMandateHistory.service');
+const paidUpgradeMandate = require('../services/paidUpgradeMandate.service');
 
-async function reconcileUpgradeMandateHistory(id, { db, gateway }, result) {
+async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, result) {
   const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
   if (mandates.length === 0) return false;
   const mandate = mandates[0];
-  if (mandates.length !== 1 || mandate.kind === upgradeMandateHistory.PENDING_CANDIDATE) {
-    throw new Error('paid_upgrade_history_not_ready');
+  if (mandates.length !== 1) throw new Error('paid_upgrade_history_not_ready');
+  if (mandate.kind === upgradeMandateHistory.PENDING_CANDIDATE) {
+    if (eventType !== 'subscription.authenticated') throw new Error('paid_upgrade_history_not_ready');
+    const owner = await result(db.from('billing_subscriptions').select('brand_id,owner_user_id')
+      .eq('id', mandate.subscription_id).single());
+    const { authorization } = await paidUpgradeMandate.verifyAuthorization({
+      brandId: owner.brand_id, userId: owner.owner_user_id, quoteId: mandate.quote_id
+    }, { db, gateway });
+    if (authorization?.provider_subscription_id !== id) throw new Error('paid_upgrade_authorization_pending');
+    return true;
   }
   const [current, remote, ledger] = await Promise.all([
     result(db.from('billing_subscriptions').select('id,provider_subscription_id,currency')
@@ -70,7 +79,7 @@ router.post('/', async (req, res) => {
       }
       const subscription = await service.result(deps.db.from('billing_subscriptions').select('*').eq('provider_subscription_id', id).maybeSingle());
       if (!subscription) {
-        if (await reconcileUpgradeMandateHistory(id, deps, service.result)) return await acknowledge();
+        if (await reconcileUpgradeMandateHistory(id, req.body.event, deps, service.result)) return await acknowledge();
         const renewal = require('../services/renewalMandate.service');
         const replacement = await service.result(deps.db.from('billing_mandate_replacements').select('subscription_id')
           .eq('provider_subscription_id',id).is('activated_at',null).is('closed_at',null).maybeSingle());

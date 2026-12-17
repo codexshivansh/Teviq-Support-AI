@@ -25,6 +25,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216203439_reconcile_paid_upgrade_financial_reviews.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216204714_resolve_paid_upgrade_mandate_history.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217050100_apply_subscription_payment_with_usage_cycle.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217072703_recover_paid_upgrade_authorization.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -156,6 +157,16 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.ok((await recordPause(null)).predecessor_pause_verified_at);
  await db.query("update billing_subscriptions set provider_status='paused' where id=$1",[upgradeSubscription]);
  assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','widget') as allowed")).rows[0].allowed,true);
+ await db.exec('begin');
+ const authLease = randomUUID();
+ const claimAuth = () => db.query('select * from claim_paid_upgrade_recovery($1)',[authLease]);
+ await db.query('update billing_subscriptions set renewal_charge_review_required=true where id=$1',[upgradeSubscription]);
+ assert.equal((await claimAuth()).rows.length,0,'financial review fences authorization polling');
+ await db.query('update billing_subscriptions set renewal_charge_review_required=false where id=$1',[upgradeSubscription]);
+ await db.exec('set local role service_role');
+ assert.equal((await claimAuth()).rows[0].quote_id,secondQuote.id);
+ assert.equal((await claimAuth()).rows.length,0,'the worker cannot lease the same quote twice');
+ await db.exec('rollback');
  const authorizedUpgrade = await authorizeUpgrade();
  assert.ok(authorizedUpgrade.mandate_authorization_verified_at);
  assert.deepEqual(await authorizeUpgrade(),authorizedUpgrade);

@@ -45,7 +45,7 @@ const validRemote = {
 };
 
 function fixture() {
-  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], predecessor: {...prior}, predecessorInvoices:[priorInvoice], requests: [], dbWrites: [], localStatus:{}, receipts:new Map() };
+  const state = { intent: { ...initial }, remote: {...validRemote}, list: [], invoices: [], predecessor: {...prior}, predecessorInvoices:[priorInvoice], requests: [], dbWrites: [], localStatus:{}, receipts:new Map(), subscriptionReceipts:new Map() };
   const db = {
     from(table) {
       const filters = {};
@@ -54,6 +54,11 @@ function fixture() {
         order() { return this; },
         limit() { return this; },
         eq(col,value) { filters[col]=value; return this; },
+        async upsert(receipt) {
+          assert.equal(table,'billing_subscription_webhook_receipts');
+          state.subscriptionReceipts.set(receipt.body_sha256,receipt);
+          return {error:null};
+        },
         async single() { return this.read(false); },
         async maybeSingle() { return this.read(true); },
         read(optional) {
@@ -77,6 +82,11 @@ function fixture() {
     },
     async rpc(name,args) {
       state.dbWrites.push({name,args});
+      if (name==='list_paid_upgrade_mandates') {
+        return {data: args.p_provider===state.intent?.provider_subscription_id ? [{
+          subscription_id:subscriptionId,quote_id:quoteId,provider_id:args.p_provider,kind:'paid_upgrade_pending_candidate'
+        }] : []};
+      }
       if (name==='record_paid_upgrade_quote') {
         assert.match(args.p_id,/^[a-f0-9-]{36}$/);
         assert.equal(args.p_target_amount,quote.target_amount_paise);
@@ -511,6 +521,17 @@ function fixture() {
     return upgrade;
   }
 
+  const lostAuthorizationCallback=fixture();
+  await lostAuthorizationCallback.run();
+  await preparePredecessorHold(owner,lostAuthorizationCallback.deps);
+  assert.equal(await recover(owner,lostAuthorizationCallback.deps),'waiting');
+  assert.equal(lostAuthorizationCallback.state.intent.mandate_authorization_verified_at,undefined);
+  lostAuthorizationCallback.state.remote={...authenticated};
+  assert.equal(await recover(owner,lostAuthorizationCallback.deps),'waiting');
+  assert.ok(lostAuthorizationCallback.state.intent.mandate_authorization_verified_at);
+  assert.equal(lostAuthorizationCallback.state.paymentLink,undefined,'a recovered mandate cannot create a payment');
+  assert.equal(lostAuthorizationCallback.state.intent.applied_at,undefined);
+
   const authRace = fixture();
   await authRace.run();
   await preparePredecessorHold(owner, authRace.deps);
@@ -756,6 +777,22 @@ function fixture() {
     assert.equal((await customer('/quote',{targetPlanId:quote.target_plan_version})).status,404);
     process.env.SUPABASE_URL=configured;
     console.log('PASS owner-only staged exact quote, separate consent, verified checkout URL, replay, and cancellation recovery');
+
+    current=fixture();
+    await current.run();
+    await preparePredecessorHold(owner,current.deps);
+    const authEvent={payload:{subscription:{entity:{id:validRemote.id,status:'authenticated',paid_count:1}}}};
+    assert.equal((await post('subscription.authenticated',{...authEvent,signed:false})).status,401);
+    assert.equal((await post('subscription.authenticated',authEvent)).status,503,'read-back must confirm authorization');
+    assert.equal(current.state.subscriptionReceipts.size,0);
+    current.state.remote={...authenticated};
+    assert.equal((await post('subscription.authenticated',authEvent)).status,200);
+    assert.equal((await post('subscription.authenticated',authEvent)).status,200);
+    assert.ok(current.state.intent.mandate_authorization_verified_at);
+    assert.equal(current.state.subscriptionReceipts.size,1);
+    assert.equal((await (await customer()).json()).upgrade.stage,'payment');
+    assert.equal(current.state.paymentLink,undefined);
+    console.log('PASS signed and recovered upgrade mandate authorization requires Razorpay read-back and separate payment consent');
 
     current=await pausedUpgrade();
     current.state.linkTimeout=true;

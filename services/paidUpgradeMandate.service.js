@@ -707,6 +707,11 @@ async function recover(owner, deps) {
     dueToAbort ||= CLOSED_STATES.has(intent.proration_outcome);
   } else {
     dueToAbort ||= Date.now() >= Date.parse(quote.expires_at);
+    if (!dueToAbort && intent.provider_bound_at && intent.predecessor_pause_verified_at &&
+        !intent.mandate_authorization_verified_at && !subscription.review_required &&
+        !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required) {
+      await readAndRecordAuthorization(owner, context);
+    }
   }
   if (!dueToAbort) return 'waiting';
   await abort(owner, context);
