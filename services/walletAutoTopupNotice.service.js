@@ -1,6 +1,7 @@
 const { createClient } = require('@supabase/supabase-js');
 const { createBillingGateway } = require('./billingGateway.service');
 const { enabled: reconciliationEnabled } = require('./walletAutoTopupCapture.service');
+const { readVerifiedAuthorization } = require('./walletStandardCheckout.service');
 
 const RESERVATION_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const ORDER_ID = /^order_[A-Za-z0-9]+$/;
@@ -75,7 +76,7 @@ async function ensureNotice({ brandId, reservationId }, { env = process.env, db,
     return 'closed';
   }
   const consent = await result(db.from('ai_wallet_auto_topup_consents')
-    .select('provider_customer_id,provider_token_id,provider_max_debit_paise,provider_expires_at,verified_at,disabled_at')
+    .select('id,currency,total_paise,provider_registration_payment_id,provider_authorized_at,provider_customer_id,provider_token_id,provider_max_debit_paise,provider_expires_at,verified_at,disabled_at')
     .eq('brand_id', brandId).eq('id', reservation.consent_id).single());
   const total = Number(reservation.total_paise);
   if (reservation.currency !== 'INR' || !Number.isSafeInteger(total) || total <= 0) {
@@ -87,6 +88,12 @@ async function ensureNotice({ brandId, reservationId }, { env = process.env, db,
   let orderId = reservation.provider_order_id;
   if (!paymentAfter) {
     if (!await hasEligibleMandate(gateway, consent, total)) return 'authorization_required';
+    const registration = await result(db.from('ai_wallet_auto_topup_registrations')
+      .select('checkout_kind,provider_order_id,provider_customer_id,created_at,checkout_expires_at,mandate_expires_at,checkout_opened_at,late_payment_id')
+      .eq('consent_id', reservation.consent_id).maybeSingle());
+    if (registration?.checkout_kind === 'standard_checkout' && !await readVerifiedAuthorization(gateway, consent, registration)) {
+      return 'authorization_required';
+    }
 
     const claim = await result(db.rpc('claim_wallet_auto_topup_notice', {
       p_id: reservationId, p_brand: brandId, p_customer: consent.provider_customer_id, p_token: consent.provider_token_id

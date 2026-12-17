@@ -4,6 +4,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { createBillingGateway } = require('./billingGateway.service');
 const notice = require('./walletAutoTopupNotice.service');
 const capture = require('./walletAutoTopupCapture.service');
+const standard = require('./walletStandardCheckout.service');
 
 const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
@@ -31,8 +32,11 @@ function registrationContact(invoice, registration, consent) {
       invoice.amount !== 100 || invoice.amount_paid !== 100 || invoice.amount_due !== 0) {
     return null;
   }
-  const email = customer.email;
-  const contact = String(customer.contact ?? '').replace(/^\+91/, '');
+  return validateContact(customer);
+}
+
+function validateContact({ email, contact: phone }) {
+  const contact = String(phone ?? '').replace(/^\+91/, '');
   if (typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
       !/^[6-9][0-9]{9}$/.test(contact)) return null;
   return { email, contact };
@@ -40,10 +44,10 @@ function registrationContact(invoice, registration, consent) {
 
 async function dispatchDue({ db, gateway, brandId, reservation, paymentAfter }) {
   const consent = await result(db.from('ai_wallet_auto_topup_consents')
-    .select('id,currency,provider_customer_id,provider_token_id,provider_registration_payment_id,provider_max_debit_paise,provider_expires_at,verified_at,disabled_at')
+    .select('id,currency,total_paise,provider_customer_id,provider_token_id,provider_registration_payment_id,provider_max_debit_paise,provider_authorized_at,provider_expires_at,verified_at,disabled_at')
     .eq('brand_id', brandId).eq('id', reservation.consent_id).single());
   const registration = await result(db.from('ai_wallet_auto_topup_registrations')
-    .select('provider_customer_id,provider_invoice_id,provider_order_id')
+    .select('provider_customer_id,provider_invoice_id,provider_order_id,checkout_kind,created_at,checkout_expires_at,mandate_expires_at,checkout_opened_at,late_payment_id')
     .eq('consent_id', consent.id).single());
   const total = Number(reservation.total_paise);
   const orderId = reservation.provider_order_id;
@@ -51,15 +55,17 @@ async function dispatchDue({ db, gateway, brandId, reservation, paymentAfter }) 
       reservation.currency !== 'INR' || consent.currency !== 'INR' || !Number.isSafeInteger(total) || total <= 0) {
     throw new Error('wallet_auto_topup_invalid_dispatch');
   }
-  if (!registration.provider_invoice_id || registration.provider_customer_id !== consent.provider_customer_id) {
+  const direct = registration.checkout_kind === 'standard_checkout';
+  if ((!direct && !registration.provider_invoice_id) || registration.provider_customer_id !== consent.provider_customer_id) {
     return 'authorization_required';
   }
 
-  const [invoice, eligible] = await Promise.all([
-    gateway.invoice(registration.provider_invoice_id), notice.hasEligibleMandate(gateway, consent, total)
+  const [paymentProof, eligible] = await Promise.all([
+    direct ? standard.readVerifiedAuthorization(gateway, consent, registration) : gateway.invoice(registration.provider_invoice_id),
+    notice.hasEligibleMandate(gateway, consent, total)
   ]);
-  if (!eligible) return 'authorization_required';
-  const contact = registrationContact(invoice, registration, consent);
+  if (!eligible || (direct && !paymentProof)) return 'authorization_required';
+  const contact = direct ? validateContact(paymentProof) : registrationContact(paymentProof, registration, consent);
   if (!contact) return 'contact_unavailable';
 
   // The provider order and notification are the last external reads before

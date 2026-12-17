@@ -11,6 +11,7 @@ const upgradeMandateHistory = require('../services/paidUpgradeMandateHistory.ser
 const paidUpgradeMandate = require('../services/paidUpgradeMandate.service');
 const walletAutoTopup = require('../services/walletAutoTopupCapture.service');
 const walletAutoTopupFinancialReview = require('../services/walletAutoTopupFinancialReview.service');
+const walletMandate = require('../services/walletAutoTopupRegistration.service');
 
 async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, result) {
   const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
@@ -189,6 +190,16 @@ router.post('/', async (req, res) => {
     if (error) return res.sendStatus(503);
     if (!order) {
       if (await paidUpgradeWebhook.matchesVerifiedOrder(db, req.body, providerId)) return res.sendStatus(200);
+      if (walletMandate.standardEnabled(process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND)) {
+        const eventPayment = req.body.payload?.payment?.entity;
+        const eventOrderId = req.body.payload?.order?.entity?.id;
+        if (!/^order_[A-Za-z0-9]+$/.test(providerId) || (eventOrderId && eventOrderId !== providerId) ||
+          (eventPayment && !/^pay_[A-Za-z0-9]+$/.test(eventPayment.id || '')) ||
+          (req.body.event === 'payment.captured' && !eventPayment)) return res.sendStatus(400);
+        const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
+        const state = await walletMandate.reconcileStandardCapture(providerId, eventPayment?.id, { db, gateway });
+        if (state !== 'unmatched') return res.sendStatus(['authorized', 'closed', 'review_required', 'registration_refunded'].includes(state) ? 200 : 503);
+      }
       if (walletAutoTopup.enabled()) {
         const payment = req.body.payload?.payment?.entity;
         const eventOrderId = req.body.payload?.order?.entity?.id;

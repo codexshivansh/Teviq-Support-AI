@@ -68,6 +68,17 @@ router.post('/:brandId/registrations/:consentId/refresh', async (req, res) => {
   }
 });
 
+router.post('/:brandId/registrations/:consentId/checkout', async (req, res) => {
+  if (!UUID.test(req.params.consentId)) return res.sendStatus(400);
+  try {
+    return res.json(await service.openStandardCheckout({
+      consentId: req.params.consentId, brandId: req.params.brandId, userId: req.auth.userId
+    }));
+  } catch (error) {
+    return respondError(res, error);
+  }
+});
+
 router.post('/:brandId/registrations/:consentId/disable', async (req, res) => {
   if (!UUID.test(req.params.consentId)) return res.sendStatus(400);
   try {

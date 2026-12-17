@@ -35,7 +35,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217082232_bind_wallet_auto_topup_registration_links.sql',
    '20261217084200_verify_wallet_auto_topup_predebit_notices.sql',
    '20261217085110_dispatch_wallet_auto_topup_recurring_payments.sql',
-   '20261217090310_reconcile_cancelled_wallet_mandate_checkouts.sql']) {
+   '20261217090310_reconcile_cancelled_wallet_mandate_checkouts.sql',
+   '20261217100100_revoke_disabled_wallet_mandates.sql',
+   '20261217110500_bind_wallet_standard_checkout.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -395,6 +397,47 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await cancelRegistration(),'already_closed');
  assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'claimed','exact provider closure unlocks a replacement before expiry');
  await db.exec('rollback to savepoint automatic_registration; release savepoint automatic_registration');
+ await db.exec('savepoint wallet_direct_registration');
+ const directId = randomUUID();
+ const directClaim = (id = directId) => db.query(`select claim_wallet_standard_checkout(
+   $1,'upgrade-qa','upgrade-owner',10000,50000,'qa-tax-v1',1800,59000,118000,'wallet-auto-topup-v1') state`,[id]).then(r=>r.rows[0].state);
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await directClaim();
+ },/permission denied/);
+ assert.equal(await directClaim(),'claimed');
+ assert.equal(await directClaim(),'already_claimed');
+ const direct = (await db.query('select * from ai_wallet_auto_topup_registrations where consent_id=$1',[directId])).rows[0];
+ assert.equal(direct.checkout_kind,'standard_checkout');
+ const directBind = (order = 'order_DirectQA') => db.query(`select bind_wallet_standard_checkout(
+   $1,'upgrade-qa','upgrade-owner',$2,'cust_DirectQA',59000,$3) state`,[directId,order,direct.mandate_expires_at]).then(r=>r.rows[0].state);
+ assert.equal(await directBind(),'bound');
+ assert.equal(await directBind(),'already_bound');
+ await expectUpgradeRejection(()=>directBind('order_ForeignQA'),/binding_conflict/);
+ const verifyDirect = (order = 'order_DirectQA') => db.query(`select verify_wallet_standard_checkout(
+   $1,'upgrade-qa','upgrade-owner',$2,'cust_DirectQA','token_DirectQA','pay_DirectQA',clock_timestamp(),$3) state`,
+   [directId,order,direct.mandate_expires_at]).then(r=>r.rows[0].state);
+ await expectUpgradeRejection(()=>verifyDirect(),/payment_invalid/);
+ assert.equal((await db.query(`select open_wallet_standard_checkout(
+   $1,'upgrade-qa','upgrade-owner','order_DirectQA') state`,[directId])).rows[0].state,'open');
+ await expectUpgradeRejection(()=>verifyDirect('order_ForeignQA'),/payment_invalid/);
+ await db.exec('savepoint direct_late_payment');
+ await db.query("select disable_wallet_auto_topup($1,'upgrade-qa','upgrade-owner')",[directId]);
+ assert.equal(await verifyDirect(),'review_required');
+ assert.deepEqual((await db.query(`select r.late_payment_id,c.verified_at from ai_wallet_auto_topup_registrations r
+   join ai_wallet_auto_topup_consents c on c.id=r.consent_id where c.id=$1`,[directId])).rows[0],
+   {late_payment_id:'pay_DirectQA',verified_at:null});
+ assert.equal(await directClaim(randomUUID()),'earlier_standard_checkout_unresolved');
+ await db.exec('rollback to savepoint direct_late_payment; release savepoint direct_late_payment');
+ const directPaymentTime=(await db.query('select clock_timestamp() observed')).rows[0].observed;
+ const directConfirm=()=>db.query(`select verify_wallet_standard_checkout(
+   $1,'upgrade-qa','upgrade-owner','order_DirectQA','cust_DirectQA','token_DirectQA','pay_DirectQA',$2,$3) state`,
+   [directId,directPaymentTime,direct.mandate_expires_at]).then(r=>r.rows[0].state);
+ assert.equal(await directConfirm(),'verified');
+ assert.equal(await directConfirm(),'already_verified');
+ assert.equal((await expectedCycle()).included_used,after.included_used);
+ await db.exec('rollback to savepoint wallet_direct_registration; release savepoint wallet_direct_registration');
+ console.log('PASS direct wallet checkout: owner isolation, exact binding, opening, late-payment hold and verified replay');
  await db.exec('savepoint automatic_recharge');
  const topupConsent=randomUUID(), updatedConsent=randomUUID();
  const configureTopup=(consent, cap=118000)=>db.query(`select record_wallet_auto_topup_consent(

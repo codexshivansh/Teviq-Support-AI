@@ -58,6 +58,11 @@ async function main() {
       const query = {
         select: () => query,
         eq(key, value) { filters[key] = value; return this; },
+        async maybeSingle() {
+          assert.equal(table, 'ai_wallet_auto_topup_registrations');
+          assert.equal(filters.consent_id, 'consent');
+          return { data: null };
+        },
         async single() {
           assert.equal(filters.brand_id, brandId);
           if (table === 'ai_wallet_auto_topup_reservations') {

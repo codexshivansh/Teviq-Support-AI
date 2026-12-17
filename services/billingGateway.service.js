@@ -51,6 +51,16 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       });
     },
     createRegistrationLink: payload => request('subscription_registration/auth_links', payload),
+    createWalletMandateCustomer: ({ name, email, contact, reference }) => request('customers', {
+      name, email, contact, fail_existing: '0', notes: { teviq_wallet_customer: reference }
+    }),
+    walletMandateCustomer(customerId) {
+      if (!/^cust_[A-Za-z0-9]+$/.test(customerId || '')) throw new Error('invalid_wallet_mandate_identity');
+      return request(`customers/${customerId}`);
+    },
+    createWalletMandateOrder: ({ customerId, receipt, mandateTerms, notes }) => request('orders', {
+      amount: 100, currency: 'INR', customer_id: customerId, method: 'upi', receipt, token: mandateTerms, notes
+    }),
     invoice: (invoiceId) => {
       if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
       return request(`invoices/${invoiceId}`);
@@ -82,7 +92,7 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return request(`payments/${paymentId}`);
     },
     findOrdersByReceipt: async (receipt) => {
-      if (!/^(?:[0-9a-f-]{36}|wa_[0-9a-f]{32})$/i.test(receipt || '')) throw new Error('invalid_receipt');
+      if (!/^(?:[0-9a-f-]{36}|w[ar]_[0-9a-f]{32})$/i.test(receipt || '')) throw new Error('invalid_receipt');
       const matches = [];
       for (let skip = 0; skip <= 1000; skip += 100) {
         const page = await request(`orders?receipt=${encodeURIComponent(receipt)}&count=100&skip=${skip}`);

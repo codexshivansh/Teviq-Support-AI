@@ -2,6 +2,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { createBillingGateway } = require('./billingGateway.service');
 const { quote: rechargeQuote } = require('./walletRecharge.service');
 const { enabled: reconciliationEnabled } = require('./walletAutoTopupCapture.service');
+const standard = require('./walletStandardCheckout.service');
 
 const CONSENT_VERSION = 'wallet-auto-topup-v1';
 const REGISTRATION_AMOUNT_PAISE = 100;
@@ -16,6 +17,10 @@ const TOKEN_ID = /^token_[A-Za-z0-9$]+$/;
 function enabled(brandId, env = process.env) {
   return reconciliationEnabled(env) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED === 'true' &&
     Boolean(brandId) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND === brandId;
+}
+
+function standardEnabled(brandId, env = process.env) {
+  return enabled(brandId, env) && env.WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED === 'true';
 }
 
 function dependencies(brandId) {
@@ -90,16 +95,17 @@ async function current(input, { db } = dependencies(input.brandId)) {
       .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle())
   ]);
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
-    .select('checkout_expires_at,provider_invoice_id').eq('consent_id', consent.id).maybeSingle());
+    .select('checkout_expires_at,provider_order_id,checkout_kind,late_payment_id').eq('consent_id', consent.id).maybeSingle());
   const now = Date.now();
   const canRegister = subscription.currency === 'INR' && Date.parse(subscription.paid_until) > now &&
     !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
   let status = 'off';
   if (consent) {
-    if (consent.disabled_at) status = 'disabled';
+    if (registration?.late_payment_id) status = 'review_required';
+    else if (consent.disabled_at) status = 'disabled';
     else if (consent.verified_at) status = Date.parse(consent.provider_expires_at) > now ? 'authorized' : 'expired';
     else if (registration && Date.parse(registration.checkout_expires_at) <= now) status = 'expired';
-    else status = registration?.provider_invoice_id ? 'awaiting_authorization' : 'creation_unconfirmed';
+    else status = registration?.provider_order_id ? 'awaiting_authorization' : 'creation_unconfirmed';
   }
   return {
     canRegister,
@@ -107,6 +113,7 @@ async function current(input, { db } = dependencies(input.brandId)) {
       consentId: consent.id, status, thresholdPaise: Number(consent.threshold_paise), netPaise: Number(consent.net_paise),
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
       checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
+      ...(registration?.checkout_kind === 'standard_checkout' ? { checkoutKind: registration.checkout_kind } : {}),
       ...(consent.disabled_at && consent.verified_at ? { mandateCancellation: mandateCancellation(consent) } : {})
     } : null,
     pendingDebit: pending ? {
@@ -226,6 +233,12 @@ async function disabledStatus(input, deps, consent, registration) {
     try { revocation = await revokeVerifiedMandate(input, deps, consent, registration); } catch {}
     return { ...base, status: 'disabled', mandateCancellation: revocation };
   }
+  if (registration.checkout_kind === 'standard_checkout') {
+    if (registration.late_payment_id) return { ...base, status: 'review_required' };
+    let state;
+    try { state = await standard.inspect(input, consent, registration, deps); } catch {}
+    return { ...base, status: 'disabled', registrationCheckout: registration.checkout_opened_at ? 'unconfirmed' : 'closed', ...state };
+  }
   // Local consent is already disabled even when closure cannot be read back.
   let registrationCheckout = 'unconfirmed';
   try { registrationCheckout = await closeDisabledCheckout(input, deps, consent, registration); } catch {}
@@ -248,9 +261,17 @@ async function disable(input, deps = dependencies(input.brandId)) {
 
 async function refresh(input, deps = dependencies(input.brandId)) {
   const { db, gateway } = deps;
-  const { consent, registration } = await readRegistration(db, input);
+  let { consent, registration } = await readRegistration(db, input);
   if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
   const base = freshRegistrationStatus(consent, registration);
+  if (registration.checkout_kind === 'standard_checkout') {
+    if (!standardEnabled(input.brandId)) throw problem('wallet_mandate_unavailable', 503);
+    if (!registration.provider_order_id && await standard.recover(input, consent, registration, deps)) {
+      ({ consent, registration } = await readRegistration(db, input));
+      if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
+    }
+    return { ...base, checkoutKind: registration.checkout_kind, ...await standard.inspect(input, consent, registration, deps) };
+  }
   if (!registration.provider_invoice_id) return { ...base, status: 'creation_unconfirmed' };
 
   const [invoice, order] = await Promise.all([
@@ -258,6 +279,30 @@ async function refresh(input, deps = dependencies(input.brandId)) {
   ]);
   verifyProviderDetails(consent, registration, invoice, order);
   return verifiedRegistrationState(input, deps, consent, registration, invoice, order);
+}
+
+async function openStandardCheckout(input, deps = dependencies(input.brandId)) {
+  if (!standardEnabled(input.brandId)) throw problem('wallet_mandate_unavailable', 503);
+  const { consent, registration } = await readRegistration(deps.db, input);
+  if (registration.checkout_kind !== 'standard_checkout') throw problem('wallet_mandate_checkout_kind_mismatch');
+  if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
+  return { ...freshRegistrationStatus(consent, registration), checkoutKind: registration.checkout_kind,
+    ...await standard.inspect(input, consent, registration, deps, true) };
+}
+
+async function reconcileStandardCapture(orderId, paymentId, { db, gateway }, env = process.env) {
+  const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+  if (!standardEnabled(brandId, env)) return 'unmatched';
+  const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('consent_id')
+    .eq('checkout_kind', 'standard_checkout').eq('provider_order_id', orderId).maybeSingle());
+  if (!registration) return 'unmatched';
+  const consent = await result(db.from('ai_wallet_auto_topup_consents').select('owner_user_id,disabled_at,verified_at')
+    .eq('id', registration.consent_id).eq('brand_id', brandId).maybeSingle());
+  if (!consent) throw problem('wallet_mandate_not_found', 404);
+  const input = { brandId, userId: consent.owner_user_id, consentId: registration.consent_id, expectedPaymentId: paymentId };
+  if (consent.disabled_at && consent.verified_at) return 'closed';
+  const scoped = await readRegistration(db, input);
+  return (await standard.inspect(input, scoped.consent, scoped.registration, { db, gateway })).status;
 }
 
 async function verifiedRegistrationState(input, { db, gateway }, consent, registration, invoice, order) {
@@ -333,18 +378,25 @@ async function create(input, deps = dependencies(input.brandId)) {
     input.registrationAmountPaise !== REGISTRATION_AMOUNT_PAISE) throw problem('wallet_mandate_quote_changed');
   if (cycleCapPaise < price.totalPaise) throw problem('wallet_mandate_cap_below_recharge', 400);
 
-  const claim = await result(db.rpc('claim_wallet_auto_topup_registration', {
+  const useStandardCheckout = standardEnabled(brandId);
+  const claim = await result(db.rpc(useStandardCheckout ? 'claim_wallet_standard_checkout' : 'claim_wallet_auto_topup_registration', {
     p_id: consentId, p_brand: brandId, p_owner: userId, p_threshold: thresholdPaise, p_net: price.netPaise,
     p_tax_policy: price.taxPolicyVersion, p_tax_bps: price.taxBps, p_total: price.totalPaise, p_cycle_cap: cycleCapPaise,
     p_consent: CONSENT_VERSION
   }));
   if (claim === 'paid_cycle_required') throw problem('wallet_mandate_paid_cycle_required');
   if (claim === 'earlier_registration_unresolved') throw problem('wallet_mandate_earlier_registration_unresolved');
+  if (claim === 'earlier_standard_checkout_unresolved') throw problem('wallet_mandate_earlier_standard_checkout_unresolved');
   if (claim === 'already_claimed' || claim === 'closed') return refresh(input, deps);
   if (claim !== 'claimed') throw problem('wallet_mandate_claim_unconfirmed', 503);
 
   const { consent, registration } = await readRegistration(db, input);
   if (consent.disabled_at) return { consentId, status: 'disabled' };
+  if (useStandardCheckout) {
+    if (registration.checkout_kind !== 'standard_checkout') throw problem('wallet_mandate_checkout_kind_mismatch');
+    await standard.bind(input, consent, registration, deps);
+    return refresh(input, deps);
+  }
   const response = await gateway.createRegistrationLink({
     customer: { name: name.trim(), email, contact }, type: 'link', amount: REGISTRATION_AMOUNT_PAISE, currency: consent.currency,
     description: 'Teviq prepaid wallet Auto Top-up', receipt: receipt(consentId), expire_by: unix(registration.checkout_expires_at),
@@ -373,4 +425,5 @@ async function create(input, deps = dependencies(input.brandId)) {
   return verifiedRegistrationState(input, deps, latest.consent, latest.registration, invoice, order);
 }
 
-module.exports = { enabled, dependencies, ownerSubscription, quote, current, create, refresh, disable };
+module.exports = { enabled, standardEnabled, dependencies, ownerSubscription, quote, current, create, refresh, disable,
+  openStandardCheckout, reconcileStandardCapture };
