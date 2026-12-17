@@ -53,6 +53,8 @@ Render staging served `aad195f` and the hosted scheduler succeeded with no pendi
 
 Isolated Supabase applied `20261217230909` for Standard Checkout capture recovery after a missed webhook or owner callback. The exact QA order still returns pending with no token and no capture. Full billing regression and both worker contention orders passed. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render staging served `f41173b` and the isolated scheduler run succeeded. The automatic queues stayed disabled. The deployed status and quote endpoints returned HTTP 503. A rolled-back claim returned the exact earlier checkout without a payment ID and rejected an immediate duplicate. Its independent Test Mode order and payment reads left closure unconfirmed. [Hosted reconciliation run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50180991276)
+
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
 Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
