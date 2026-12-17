@@ -309,6 +309,25 @@ async function verifyGateway() {
   assert.throws(()=>createBillingGateway({keyId:'rzp_live_fixture',keySecret:'fixture'}),/billing_test_credentials_required/);
 }
 
+async function verifyUnopenedCheckoutStatus() {
+  const deps = fixture();
+  await registration.create(request, deps);
+  deps.state.consent.disabled_at = iso(now + 1);
+  assert.equal((await registration.current(owner, deps)).consent.registrationCheckout, undefined);
+
+  deps.state.registration.checkout_kind = 'standard_checkout';
+  assert.equal((await registration.current(owner, deps)).consent.registrationCheckout, 'closed');
+
+  deps.state.registration.checkout_opened_at = iso(now);
+  assert.equal((await registration.current(owner, deps)).consent.registrationCheckout, undefined);
+
+  deps.state.registration.checkout_opened_at = null;
+  deps.state.registration.late_payment_id = paymentId;
+  const late = (await registration.current(owner, deps)).consent;
+  assert.equal(late.status, 'late_revocation_pending');
+  assert.equal(late.registrationCheckout, undefined);
+}
+
 async function verifyRoutes() {
   const ownerRoutes = require('../middleware/brandAccess.middleware');
   ownerRoutes.requireBrandAccess = (req,res,next) => req.auth.userId === owner.userId ? next() : res.sendStatus(403);
@@ -354,6 +373,7 @@ async function verifyRoutes() {
 (async()=>{
   await verifyRegistration();
   await verifyDisable();
+  await verifyUnopenedCheckoutStatus();
   await verifyGateway();
   await verifyRoutes();
   console.log('PASS Auto Top-up registration link, exact order terms, owner and scoped token verification, safe creation retry');

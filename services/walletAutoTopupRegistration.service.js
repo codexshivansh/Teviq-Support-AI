@@ -98,7 +98,7 @@ async function current(input, { db } = dependencies(input.brandId)) {
       .order('released_at', { ascending: false }).limit(1).maybeSingle())
   ]);
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
-    .select('checkout_expires_at,provider_order_id,checkout_kind,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
+    .select('checkout_expires_at,provider_order_id,checkout_kind,checkout_opened_at,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
   const now = Date.now();
   const canRegister = subscription.currency === 'INR' && Date.parse(subscription.paid_until) > now &&
     !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
@@ -118,6 +118,8 @@ async function current(input, { db } = dependencies(input.brandId)) {
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
       checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
       ...(registration?.checkout_kind === 'standard_checkout' ? { checkoutKind: registration.checkout_kind } : {}),
+      ...(consent.disabled_at && !consent.verified_at && registration?.checkout_kind === 'standard_checkout' &&
+        !registration.checkout_opened_at && !registration.late_payment_id ? { registrationCheckout: 'closed' } : {}),
       ...(registration?.late_token_closed_at ? { registrationCheckout: 'closed', lateMandateClosed: true } : {}),
       ...(consent.disabled_at && consent.verified_at ? { mandateCancellation: mandateCancellation(consent) } : {})
     } : null,
