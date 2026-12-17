@@ -18,7 +18,18 @@ Source of truth: the two v1 architecture documents on the user's Desktop, subseq
 - Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
 - Existing daily metering regression test passed before wallet activation.
 - Funded SQL reservation now shares one transaction with the existing daily safety check. Groq uses this path only when AI_FUNDED_USAGE_ENABLED, AI_WALLET_FOUNDATION_ENABLED, and AI_TRIAL_METERING_ENABLED are true and a fixed-point rate is configured. Unknown outcomes retain reservations; operator reconciliation requires an evidence reference and is audited. A disposable real PostgreSQL test proved 20 concurrent reservations cannot overspend one tenant across three channels, and caught an included-token release priority bug. A mocked provider-flow test verifies reserve-before-call, actual settlement, unknown outcome hold and no provider call after a rejected reservation. A staging-only worker now scans stale persisted reservations and a protected internal endpoint lists them. It never releases funds automatically. Lifecycle gates, hosted Groq calls and an authoritative provider-evidence workflow remain pending.
-- A request settled before another concurrent request releases its included reservation can still spend prepaid credit while included tokens later become available. This is consistent with reservation-time funding; retrospective reallocation/refund policy needs explicit design before customer activation.
+- Included-first concurrency remains a release gate. A rollback test on isolated Supabase reproduced the case with 100 included tokens held by a Widget request. A later WhatsApp request settled 40 tokens for 7,960 subpaise before Widget settled 10 tokens and released 90 included tokens. The customer-paid debit remained even though the combined requests used 50 of 100 included tokens. Existing controls prevented overspend and duplicate settlement. Define and verify order-independent included-first settlement under the same cap, grace, reconciliation and ledger guarantees before activation.
+
+## Hosted prepaid Groq acceptance
+
+On 18 December IST, isolated Render `17ec11f` processed two real Website widget requests for the disposable wallet fixture `teviq-prepaid-usage-qa-b5220afc4222555f48`. The paid cycle and ₹100 deposit were synthetic. No gateway payment record or provider mandate was created for either fixture.
+
+| Request | Groq input | Groq output | Included tokens | Prepaid tokens | Wallet debit in subpaise |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed funding | 568 | 52 | 32 | 588 | 117,012 |
+| Prepaid only | 568 | 60 | 0 | 628 | 124,972 |
+
+The two HTTP 200 provider receipts matched the durable request and completion identifiers, daily safety totals and wallet funding split. The exact debit was 241,984 subpaise at ₹199 per million tokens. Receipt replay returned `already_settled` without another ledger entry or balance change. Hosted daily-cap, cycle-cap and unfunded-tenant attempts produced their respective funding alerts and created no new reservations or provider receipts. A rolled-back test on the same isolated Supabase checked WhatsApp and Instagram attribution, prepaid debits, zero-credit tenant denial and plan-based channel denial with synthetic usage. It exercised no Meta delivery. Both fixtures were disabled. An append-only correction offset the residual synthetic balance, leaving zero available and held credit while preserving both provider receipts and usage debits. Hosted provider-originated WhatsApp and Instagram delivery and historical unknown-outcome reconciliation remain separate acceptance items. [Groq chat completion API](https://console.groq.com/docs/api-reference#chat-create)
 
 ## Unknown AI usage review
 

@@ -41,6 +41,8 @@ Render `809c18b` verified scheduled manual recharge recovery through GitHub Acti
 
 Fully refunded manual checkouts can close before any wallet credit posts. A real Razorpay Test Mode capture and refund reached the hosted owner API, restored checkout availability and preserved the QA wallet's ₹100 balance with no ledger entries for that recharge. A separate non-terminal provider attempt remained outside the wallet. The paid-capture race retains the operator reversal gate, and conflicting payment records keep the checkout in review. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Hosted Website wallet funding passed on isolated Render `17ec11f`. Two real Groq receipts totaled 1,248 tokens, with 32 included and 1,216 prepaid. Exact debit, replay, daily and cycle caps, and unfunded-tenant denial passed. WhatsApp and Instagram accounting passed in rolled-back Supabase cases with synthetic usage. The disposable fixtures are inactive and their synthetic wallet balance is zero. A separate Supabase rollback reproduced a prepaid deduction when a concurrent request freed unused included tokens after the deduction posted. Order-independent included-first settlement remains a release gate. [Hosted prepaid acceptance](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-prepaid-groq-acceptance)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
