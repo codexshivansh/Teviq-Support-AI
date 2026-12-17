@@ -3,6 +3,8 @@ const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { plans } = require('../services/billingCatalog.service');
 const { createClient } = require('@supabase/supabase-js');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
+const { LINK_EVENTS } = require('../services/paidUpgradeWebhook.service');
+const { DISPUTE_EVENTS } = require('../services/paidUpgradeFinancialReview.service');
 
 const REQUIRED_SCHEMA = [
   ['client_workspace_owners', 'owner_user_id,brand_id'],
@@ -100,6 +102,31 @@ async function checkTestPlans(env, gateway) {
   return failures;
 }
 
+async function checkUpgradeWebhookEvents(env, gateway) {
+  if (env.BILLING_TEST_PAID_UPGRADE_ENABLED !== 'true') return [];
+  const backend = origin(env.ISOLATED_TEST_BACKEND_URL);
+  if (!backend || PRODUCTION_ORIGINS.has(backend) || !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '')) {
+    return ['Upgrade webhook event check requires a test key and an isolated backend'];
+  }
+
+  const endpoint = new URL('/api/billing-webhook', backend).href;
+  const events = [...LINK_EVENTS, 'refund.processed', ...DISPUTE_EVENTS];
+  try {
+    const { count, items } = await gateway.listWebhooks();
+    if (!Array.isArray(items) || count !== items.length || items.length >= 100) {
+      return ['Razorpay Test Mode webhook list is incomplete'];
+    }
+    const hooks = items.filter(hook => hook.url === endpoint && hook.active === true);
+    if (hooks.length !== 1 || hooks[0].secret_exists !== true) {
+      return ['Expected one active, signed Razorpay Test Mode webhook for the isolated billing endpoint'];
+    }
+    return events.filter(event => hooks[0].events?.[event] !== true)
+      .map(event => `Razorpay Test Mode billing webhook is missing ${event}`);
+  } catch {
+    return ['Razorpay Test Mode webhook subscriptions could not be verified'];
+  }
+}
+
 async function checkHostedBackend(env, request = fetch) {
   const backend = origin(env.ISOLATED_TEST_BACKEND_URL);
   const dashboard = origin(env.ISOLATED_TEST_DASHBOARD_URL);
@@ -183,14 +210,16 @@ if (require.main === module) {
       const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY, {
         global: { fetch: (input, options = {}) => fetch(input, { ...options, signal: AbortSignal.timeout(8000) }) }
       });
+      const gateway = createSubscriptionGateway({
+        keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET
+      });
       const checks = await Promise.all([
         checkHostedBackend(process.env),
         checkHostedWidget(process.env),
         checkHostedWebhook(process.env),
         checkTestSchema(db),
-        checkTestPlans(process.env, createSubscriptionGateway({
-          keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET
-        }))
+        checkTestPlans(process.env, gateway),
+        checkUpgradeWebhookEvents(process.env, gateway)
       ]);
       failures.push(...checks.flat());
     }
@@ -200,8 +229,14 @@ if (require.main === module) {
       process.exitCode = 1;
     } else {
       console.log('Self-service test configuration, hosted backend health, hosted widget asset, webhook signature check, required database columns and provider plan definitions passed. Mandate behavior, RPC permissions and full browser journey still require separate verification.');
+      if (process.env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true') {
+        console.log('Razorpay Test Mode upgrade webhook subscriptions passed. Provider delivery is verified separately.');
+      }
     }
   })().catch(() => { console.error('Self-service test preflight could not verify the isolated test setup.'); process.exitCode = 1; });
 }
 
-module.exports = { checkTestRelease, checkTestSchema, checkTestPlans, checkHostedBackend, checkHostedWidget, checkHostedWebhook };
+module.exports = {
+  checkTestRelease, checkTestSchema, checkTestPlans, checkHostedBackend,
+  checkHostedWidget, checkHostedWebhook, checkUpgradeWebhookEvents
+};

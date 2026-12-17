@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
-const { checkTestRelease, checkTestSchema, checkTestPlans, checkHostedBackend, checkHostedWidget, checkHostedWebhook } = require('./preflight-self-service-test');
+const { checkTestRelease, checkTestSchema, checkTestPlans, checkHostedBackend, checkHostedWidget, checkHostedWebhook,
+  checkUpgradeWebhookEvents } = require('./preflight-self-service-test');
 
 const valid = {
   NODE_ENV: 'test', BILLING_TEST_ENABLED: 'true', AI_TRIAL_METERING_ENABLED: 'true', ENABLE_DEMO_LOGIN: 'false',
@@ -64,6 +65,27 @@ const valid = {
   }), []);
   assert.ok((await checkHostedWebhook(valid, async () => new Response(null, { status: 200 })))
     .some(item => item.includes('unsigned event')));
+  const upgradeEnv = { ...valid, BILLING_TEST_PAID_UPGRADE_ENABLED: 'true' };
+  const upgradeEvents = Object.fromEntries([
+    'payment_link.paid', 'payment_link.partially_paid', 'payment_link.cancelled', 'payment_link.expired',
+    'refund.processed', 'payment.dispute.created', 'payment.dispute.under_review', 'payment.dispute.action_required',
+    'payment.dispute.won', 'payment.dispute.lost', 'payment.dispute.closed'
+  ].map(event => [event, true]));
+  const hook = { url: valid.ISOLATED_TEST_BACKEND_URL + '/api/billing-webhook', active: true, secret_exists: true, events: upgradeEvents };
+  const gateway = (...items) => ({ listWebhooks: async () => ({ count: items.length, items }) });
+  assert.deepEqual(await checkUpgradeWebhookEvents(valid), []);
+  assert.deepEqual(await checkUpgradeWebhookEvents(upgradeEnv, gateway(hook)), []);
+  for (const hooks of [[{ ...hook, active: false }], [{ ...hook, secret_exists: false }], [{ ...hook, url: 'https://other.example' }], [hook, hook]]) {
+    assert.match((await checkUpgradeWebhookEvents(upgradeEnv, gateway(...hooks)))[0], /one active, signed/);
+  }
+  assert.match((await checkUpgradeWebhookEvents(upgradeEnv, { listWebhooks: async () => ({ count: 2, items: [hook] }) }))[0],
+    /list is incomplete/);
+  const missingEvent = { ...hook, events: { ...upgradeEvents, 'payment_link.paid': false } };
+  assert.deepEqual(await checkUpgradeWebhookEvents(upgradeEnv, gateway(missingEvent)),
+    ['Razorpay Test Mode billing webhook is missing payment_link.paid']);
+  assert.match((await checkUpgradeWebhookEvents({ ...upgradeEnv, RAZORPAY_KEY_ID: 'rzp_live_fixture' }))[0], /test key/);
+  assert.deepEqual(await checkUpgradeWebhookEvents(upgradeEnv, { listWebhooks: async () => { throw new Error('private'); } }),
+    ['Razorpay Test Mode webhook subscriptions could not be verified']);
   const seen = [];
   const db = { from(table) { seen.push(table); return { select() { return this; }, limit() { return Promise.resolve({ error: table === 'billing_issue_actions' ? new Error('missing') : null }); } }; } };
   assert.deepEqual(await checkTestSchema(db), ['Isolated database is missing billing_issue_actions or required columns']);
