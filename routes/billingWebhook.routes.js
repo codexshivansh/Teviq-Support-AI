@@ -119,7 +119,7 @@ router.post('/', async (req, res) => {
             if (!renewal.matchesReactivation(old,closed) ||
                 (closed.scheduled_start_at === null ? old.start_at !== null : old.start_at * 1000 !== Date.parse(start)))
               return res.sendStatus(503);
-          } else if (closed?.downgrade_plan ? !renewal.matchesScheduledDowngrade(old,closed) :
+          } else if (closed?.downgrade_plan ? !renewal.matchesScheduledReplacement(old,closed) :
             old.start_at * 1000 !== Date.parse(start)) return res.sendStatus(503);
           const ledger = await service.result(deps.db.from('billing_subscription_payments')
             .select('invoice_id,payment_id,provider_subscription_id,amount_paise,period_start,period_end')

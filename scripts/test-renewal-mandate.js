@@ -10,6 +10,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
 let downgradeAmountPaid=99900,closeActiveHandoff=false;
+let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
 let downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
 const db={
@@ -102,6 +103,18 @@ const db={
    s.paid_until=args.p_end;
    intent.activated_at=new Date().toISOString();
   }
+  if(name==='apply_verified_first_same_plan_renewal'){
+   assert.equal(args.p_owner,s.owner_user_id);
+   assert.equal(args.p_replacement,intent.id);
+   assert.equal(args.p_provider,intent.provider_subscription_id);
+   assert.equal(args.p_start,s.paid_until);
+   recoveredRenewalPayment=args;
+   s.provider_subscription_id=args.p_provider;
+   s.paid_until=args.p_end;
+   intent.provider_status='active';
+   intent.activated_at=new Date().toISOString();
+   return {data:'paid',error:null};
+  }
   return {data:null,error:null};
  }
 };
@@ -114,12 +127,13 @@ const gateway={
    expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
   } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000,
+   paid_count:firstRenewal?.paidCount,
    expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,short_url:downgradeShortUrl,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
- invoices:async()=>({complete:true,items:reactivationInvoices}),
+ invoices:async()=>firstRenewal?.history??{complete:true,items:reactivationInvoices},
  plan:async id=>({period:'monthly',interval:1,item:{amount:id==='plan_starter'?99900:249900,currency:'INR'}}),
- payment:async id=>id==='pay_downgrade'
+ payment:async id=>id==='pay_firstRenewal' ? firstRenewal.payment : id==='pay_downgrade'
   ? {id,invoice_id:'inv_downgrade',order_id:'order_downgrade',amount:downgradeAmountPaid,currency:'INR',status:'captured',amount_refunded:0}
   : ({id:'pay_reactivation',order_id:'order_reactivation',amount:249900,currency:'INR',status:'captured',amount_refunded:0}),
  createRenewal:async()=>{createCount++;if(intent.downgrade_plan)return gateway.get('sub_downgrade');throw new Error('ambiguous_timeout');},
@@ -330,5 +344,64 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.equal(renewal.publicState(await renewal.start(activeRequest,deps)).predecessorClosed,true);
  assert.equal(createCount,priorCreates+1,'retry after claim never sends another create');
  assert.equal(s.plan_version,'standard-test-v1');
- console.log('PASS renewal timeout recovery, single mandate create and verified switch');
+ const boundary=Math.floor(now/1000)-60;
+ const iso=seconds=>new Date(seconds*1000).toISOString();
+ const replacement={
+  id:'first-renewal',subscription_id:s.id,old_provider_subscription_id:'sub_old',
+  provider_subscription_id:'sub_firstRenewal',provider_plan_id:'plan_fixture',plan_version:'starter-test-v1',
+  scheduled_start_at:iso(boundary),provider_status:'created',consent_version:renewal.CONSENT,
+  activated_at:null,closed_at:null,cancel_requested_at:null,previous_cancel_requested_at:null,previous_cancelled_at:null
+ };
+ const invoice={
+  id:'inv_firstRenewal',subscription_id:replacement.provider_subscription_id,payment_id:'pay_firstRenewal',
+  order_id:'order_firstRenewal',status:'paid',amount:99900,amount_paid:99900,currency:'INR',
+  billing_start:boundary,billing_end:boundary+30*86400,paid_at:boundary+2
+ };
+ const payment={
+  id:invoice.payment_id,invoice_id:invoice.id,order_id:invoice.order_id,amount:invoice.amount,
+  currency:'INR',status:'captured',amount_refunded:0
+ };
+ const resetFirstRenewal=()=>{
+  Object.assign(s,{provider_subscription_id:'sub_old',provider_status:'completed',
+   plan_version:replacement.plan_version,provider_plan_id:replacement.provider_plan_id,amount_paise:99900,currency:'INR',
+   paid_until:iso(boundary),cancel_requested_at:null,cancelled_at:null,review_required:false});
+  intent={...replacement};
+  remoteStatus='active';
+  firstRenewal={paidCount:1,history:{complete:true,items:[{...invoice}]},payment:{...payment}};
+ };
+ const owner={brandId:'client',userId:'owner'};
+ resetFirstRenewal();
+ firstRenewal.history.items=[];
+ await assert.rejects(renewal.refresh(owner,deps),/renewal_payment_evidence_pending/);
+ assert.equal(s.review_required,false,'a delayed invoice remains retryable');
+ for(const corrupt of [
+  fixture=>fixture.paidCount=2,
+  fixture=>fixture.history.items.push({...invoice,id:'inv_extra'}),
+  fixture=>fixture.history.items[0].billing_start--,
+  fixture=>fixture.history.items[0].paid_at=boundary-1,
+  fixture=>fixture.history.items[0].amount_paid--,
+  fixture=>fixture.payment.amount_refunded=1,
+  fixture=>fixture.payment.invoice_id='inv_other',
+  fixture=>fixture.payment.order_id='order_other'
+ ]){
+  resetFirstRenewal();
+  corrupt(firstRenewal);
+  await assert.rejects(renewal.refresh(owner,deps),/renewal_payment_requires_review/);
+  assert.equal(s.review_required,true);
+  assert.equal(s.provider_subscription_id,'sub_old');
+  assert.equal(recoveredRenewalPayment,null);
+ }
+ resetFirstRenewal();
+ firstRenewal.history.complete=false;
+ await assert.rejects(renewal.refresh(owner,deps),/invoice_list_requires_review/);
+ assert.equal(recoveredRenewalPayment,null);
+ resetFirstRenewal();
+ process.env.AI_WALLET_FOUNDATION_ENABLED='true';
+ assert.ok((await renewal.refresh(owner,deps)).activated_at);
+ assert.equal(s.paid_until,iso(invoice.billing_end));
+ assert.equal(s.trial_ends_at,new Date(now-60*86400000).toISOString());
+ assert.equal(recoveredRenewalPayment.p_provider_paid_at,iso(invoice.paid_at));
+ assert.equal(recoveredRenewalPayment.p_record_usage,true);
+ assert.equal(await renewal.refresh(owner,deps),null);
+ console.log('PASS renewal timeout recovery, verified first charge after missed authorization, and safe mandate switch');
 })().catch(error=>{console.error(error);process.exitCode=1}).finally(()=>{billing.reconcile=originalReconcile;});

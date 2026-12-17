@@ -52,6 +52,74 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    const {rows:[{allowance}]}=await db.query('select subscription_token_allowance($1,false) as allowance',[plan.id]);
    assert.equal(Number(allowance),plan.included_tokens_per_paid_cycle);
  }
+ await db.exec(fs.readFileSync('supabase/migrations/20261217222233_recover_first_same_plan_renewal.sql','utf8'));
+ {
+  const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
+  const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);
+  const renewalTrialEnd=new Date(renewalAnchor.getTime()-30*86400000);
+  const renewalEnd=new Date(renewalAnchor.getTime()+31*86400000);
+  const renewalPaidAt=new Date(renewalAnchor.getTime()+2000);
+  await db.exec("insert into brands values('same-plan-renewal')");
+  await db.query(`insert into billing_subscriptions(
+   id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,provider_status,amount_paise,
+   currency,features,max_calls_per_day,max_tokens_per_day,trial_started_at,trial_ends_at,access_started_at,consent_version
+  ) values($1,'same-plan-renewal','same-plan-owner','starter-test-v1','plan_Starter','sub_FirstOld','completed',99900,
+   'INR','["widget"]',30,30000,$2::timestamptz-interval '78 hours',$2,$2::timestamptz-interval '72 hours','test')`,
+  [firstRenewalId,renewalTrialEnd.toISOString()]);
+  await db.query(`select apply_subscription_payment_with_usage_cycle(
+   $1,'sub_FirstOld','pay_FirstOld','inv_FirstOld',99900,'INR',$2,$3,$2
+  )`,[firstRenewalId,renewalTrialEnd.toISOString(),renewalAnchor.toISOString()]);
+  await db.query(`insert into billing_mandate_replacements(
+   id,subscription_id,old_provider_subscription_id,provider_subscription_id,provider_plan_id,plan_version,
+   scheduled_start_at,provider_status,consent_version
+  ) values($1,$2,'sub_FirstOld','sub_FirstNew','plan_Starter','starter-test-v1',$3,'created','renewal-autopay-2026-11-21-v1')`,
+  [firstReplacementId,firstRenewalId,renewalAnchor.toISOString()]);
+  const firstPaymentArgs=[firstReplacementId,'same-plan-owner','sub_FirstNew','pay_FirstNew','inv_FirstNew',99900,'INR',
+   renewalAnchor.toISOString(),renewalEnd.toISOString(),renewalPaidAt.toISOString(),true];
+  const postFirstPayment=(args=firstPaymentArgs)=>db.query(`select apply_verified_first_same_plan_renewal(
+   $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11
+  ) as outcome`,args);
+  for(const [index,value] of [[1,'foreign-owner'],[2,'sub_Foreign'],[5,1],[7,renewalTrialEnd.toISOString()],
+   [9,renewalTrialEnd.toISOString()]]){
+   const conflicting=[...firstPaymentArgs];
+   conflicting[index]=value;
+   await assert.rejects(postFirstPayment(conflicting),/renewal_payment_requires_review/);
+  }
+  await db.exec('set role anon');
+  await assert.rejects(postFirstPayment(),/permission denied/);
+  await db.exec('reset role; set role authenticated');
+  await assert.rejects(postFirstPayment(),/permission denied/);
+  await db.exec('reset role');
+  await db.query('update billing_subscriptions set subscription_refund_review_required=true where id=$1',[firstRenewalId]);
+  await assert.rejects(postFirstPayment(),/renewal_payment_requires_review/);
+  await db.query('update billing_subscriptions set subscription_refund_review_required=false where id=$1',[firstRenewalId]);
+  await db.query('update billing_mandate_replacements set cancel_requested_at=now() where id=$1',[firstReplacementId]);
+  await assert.rejects(postFirstPayment(),/renewal_payment_requires_review/);
+  await db.query('update billing_mandate_replacements set cancel_requested_at=null where id=$1',[firstReplacementId]);
+  const wrongLedgerPayment=[...firstPaymentArgs];
+  wrongLedgerPayment[3]='pay_FirstOld';
+  await assert.rejects(postFirstPayment(wrongLedgerPayment),/Payment reused/);
+  const beforeRenewal=await db.query('select provider_subscription_id,paid_until from billing_subscriptions where id=$1',[firstRenewalId]);
+  assert.equal(beforeRenewal.rows[0].provider_subscription_id,'sub_FirstOld');
+  assert.equal(beforeRenewal.rows[0].paid_until.toISOString(),renewalAnchor.toISOString());
+  await db.exec('set role service_role');
+  assert.equal((await postFirstPayment()).rows[0].outcome,'paid');
+  assert.equal((await postFirstPayment()).rows[0].outcome,'already_applied');
+  await db.exec('reset role');
+  const usageAfterRenewal=await db.query(`select cycle.included_allowance,payment.provider_subscription_id,
+   subscription.provider_status,subscription.paid_until,subscription.trial_ends_at
+   from public.ai_usage_cycles cycle
+   join public.billing_subscription_payments payment on payment.payment_id=cycle.source_payment_id
+   join public.billing_subscriptions subscription on subscription.id=payment.subscription_id
+   where cycle.source_payment_id='pay_FirstNew'`);
+  assert.equal(usageAfterRenewal.rows.length,1);
+  assert.equal(Number(usageAfterRenewal.rows[0].included_allowance),1000000);
+  assert.equal(usageAfterRenewal.rows[0].provider_subscription_id,'sub_FirstNew');
+  assert.equal(usageAfterRenewal.rows[0].provider_status,'active');
+  assert.equal(usageAfterRenewal.rows[0].paid_until.toISOString(),renewalEnd.toISOString());
+  assert.equal(usageAfterRenewal.rows[0].trial_ends_at.toISOString(),renewalTrialEnd.toISOString());
+  console.log('PASS same-plan first renewal recovery, payment and token cycle replay, refund and cancellation fences, role isolation');
+ }
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (

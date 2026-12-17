@@ -1,5 +1,5 @@
 const { plans } = require('./billingCatalog.service');
-const { matchesReactivation, matchesScheduledDowngrade } = require('./renewalMandate.service');
+const { matchesReactivation, matchesScheduledReplacement } = require('./renewalMandate.service');
 const { isRecurringPaidInvoice, isPartialSubscriptionRefund, renewalInvoiceUnresolved } = require('./subscriptionBilling.service');
 const upgradeHistory = require('./paidUpgradeMandateHistory.service');
 
@@ -156,7 +156,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
      providerStartMs<Date.parse(mandate.immediateCheckout?.reactivation_checkout_expires_at));
   if(remote?.id!==mandate.id||remote.plan_id!==mandate.planId||remote.quantity!==1||!scheduledStartMatches||
    (mandate.immediateCheckout&&!matchesReactivation(remote,mandate.immediateCheckout))||
-   (mandate.scheduledDowngrade&&!matchesScheduledDowngrade(remote,mandate.scheduledDowngrade))||
+   (mandate.scheduledDowngrade&&!matchesScheduledReplacement(remote,mandate.scheduledDowngrade))||
    !/^[a-z_]{1,30}$/.test(remote.status||''))
    throw evidenceError('Provider mandate did not match the recorded history.');
   const upgrade=upgradeMandates.get(mandate.id);
