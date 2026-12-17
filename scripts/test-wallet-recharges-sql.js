@@ -5,13 +5,13 @@ const {PGlite}=require('@electric-sql/pglite');
 (async()=>{
  const db=new PGlite();
  try{
-  await db.exec(`create role anon; create role authenticated; create role service_role;
+  await db.exec(`create role anon; create role authenticated; create role service_role bypassrls;
    create table brands(id text primary key); insert into brands values('a'),('b');
-   create table billing_subscriptions(id uuid primary key);
+   create table billing_subscriptions(id uuid primary key,brand_id text not null unique references brands(id),owner_user_id text not null);
    create function billing_channel_allowed(text,text) returns boolean language sql as $$select true$$;`);
   for(const name of ['0064_wallet_usage_foundation.sql','0076_verified_wallet_recharges.sql',
    '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql',
-   '20261208013724_record_verified_wallet_refunds.sql'])
+   '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -66,5 +66,61 @@ const {PGlite}=require('@electric-sql/pglite');
    'pay_two',11800,'INR')`,[other]));
   await db.exec('reset role');
   console.log('PASS wallet recharge: tenant isolation, exact captured amount, single credit, replay and duplicate payment rollback');
+  await db.query("insert into billing_subscriptions values($1,'a','owner-a'),($2,'b','owner-b')",[randomUUID(),randomUUID()]);
+  const consentId=randomUUID(), replacementId=randomUUID();
+  const request=async ({id=consentId,brand='a',owner='owner-a',currency='INR',net=50000,total=59000,cap=200000,version='wallet-auto-topup-v1'}={})=>
+   (await db.query('select record_wallet_auto_topup_consent($1,$2,$3,$4,10000,$5,$6,1800,$7,$8,$9) as state',
+    [id,brand,owner,currency,net,'qa-tax-v1',total,cap,version])).rows[0].state;
+  const acceptedAt=new Date(), expiresAt=new Date(acceptedAt.getTime()+86400000);
+  const bind=async ({id=consentId,brand='a',owner='owner-a',currency='INR',token='token_TestWallet',payment='pay_Registration',
+    max=59000,authorized=acceptedAt,expires=expiresAt}={})=>
+   (await db.query("select bind_verified_wallet_auto_topup_authorization($1,$2,$3,$4,'cust_TestWallet',$5,$6,$7,$8,$9) as state",
+    [id,brand,owner,currency,token,payment,max,authorized,expires])).rows[0].state;
+  const disable=async (id=consentId,owner='owner-a')=>(await db.query(
+   "select disable_wallet_auto_topup($1,'a',$2) as state",[id,owner])).rows[0].state;
+  const consentRows=async ()=>(await db.query('select * from ai_wallet_auto_topup_consents order by consented_at')).rows;
+  assert.deepEqual(await consentRows(),[],'Auto Top-up starts off');
+  await db.exec('set role authenticated');
+  await assert.rejects(consentRows,/permission denied/);
+  await assert.rejects(request(),/permission denied/);
+  await assert.rejects(bind(),/permission denied/);
+  await db.exec('set role service_role');
+  await assert.rejects(request({owner:'owner-b'}),/query returned no rows/);
+  await assert.rejects(request({cap:null}),/wallet_auto_topup_invalid_consent/);
+  await assert.rejects(request({cap:0}),/wallet_auto_topup_invalid_consent/);
+  await assert.rejects(request({net:9999}),/wallet_auto_topup_invalid_consent/);
+  await assert.rejects(request({currency:'USD'}),/wallet_auto_topup_invalid_consent/);
+  await assert.rejects(request({version:null}),/wallet_auto_topup_invalid_consent/);
+  await assert.rejects(request({total:50000}),/wallet_auto_topup_consent_mismatch/);
+  assert.equal(await request(),'recorded');
+  await assert.rejects(db.query('update ai_wallet_auto_topup_consents set verified_at=now()'),/permission denied/);
+  assert.equal((await consentRows())[0].verified_at,null,'consent alone never authorizes');
+  assert.equal(await request(),'already_recorded');
+  await assert.rejects(request({cap:199999}),/wallet_auto_topup_consent_conflict/);
+  await assert.rejects(request({id:replacementId}),/wallet_auto_topup_consent_already_open/);
+  await assert.rejects(bind({brand:'b',owner:'owner-b'}),/query returned no rows/);
+  for(const evidence of [{currency:'USD'},{token:'sub_TestSubscription'},{max:58999},{expires:'infinity'},
+   {expires:acceptedAt},{authorized:new Date(acceptedAt.getTime()-86400000)}]) {
+   await assert.rejects(bind(evidence),/wallet_auto_topup_authorization_evidence_mismatch/);
+  }
+  assert.equal(await bind(),'verified');
+  assert.equal(await bind(),'already_verified');
+  await assert.rejects(bind({payment:'pay_OtherRegistration'}),/wallet_auto_topup_authorization_conflict/);
+  await assert.rejects(disable(consentId,'owner-b'),/query returned no rows/);
+  assert.equal(await disable(),'disabled');
+  assert.equal(await disable(),'already_disabled');
+  await assert.rejects(bind(),/wallet_auto_topup_disabled/);
+  assert.equal(await request({id:replacementId}),'recorded');
+  await assert.rejects(bind({id:replacementId,authorized:new Date()}),/duplicate key/);
+  assert.equal(await disable(replacementId),'disabled');
+  await assert.rejects(bind({id:replacementId,token:'token_Replacement',payment:'pay_Replacement'}),/wallet_auto_topup_disabled/);
+  const snapshots=await consentRows();
+  assert.equal(snapshots.length,2);
+  assert.ok(snapshots[0].verified_at && snapshots[0].disabled_at);
+  assert.equal(snapshots[1].verified_at,null);
+  await db.exec('reset role');
+  assert.equal((await db.query('select count(*)::integer as n from ai_credit_ledger')).rows[0].n,1,
+   'consent and mandate evidence never create wallet credit');
+  console.log('PASS wallet Auto Top-up: explicit consent, independent mandate, owner isolation, replay and disable');
  }finally{await db.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});
