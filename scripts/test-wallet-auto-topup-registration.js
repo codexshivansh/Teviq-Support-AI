@@ -35,7 +35,7 @@ Object.assign(process.env,testEnv);
 function fixture() {
   const state = {
     consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [], invoiceReads: 0, orderReads: 0, cancelCalls: 0, closed: [],
-    pendingDebit: null, lastRecharge: null,
+    pendingDebit: null, lastRecharge: null, revokeCalls: 0,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
@@ -104,8 +104,22 @@ function fixture() {
         state.closed.push(args);
         return { data: 'closed' };
       }
+      if (name === 'reconcile_wallet_mandate_revocation') {
+        assert.equal(args.p_token, tokenId);
+        assert.equal(args.p_customer, customerId);
+        assert.ok(state.consent.disabled_at && state.consent.verified_at);
+        if (args.p_provider_cancelled) {
+          state.consent.provider_revoked_at = iso(now + 2);
+          return { data: 'confirmed' };
+        }
+        if (state.consent.provider_revocation_requested_at) return { data: 'pending' };
+        state.consent.provider_revocation_requested_at = iso(now + 1);
+        return { data: 'claimed' };
+      }
       assert.equal(name,'bind_verified_wallet_auto_topup_authorization');
       state.verified.push(args);
+      Object.assign(state.consent, { verified_at: iso(now + 1), provider_customer_id: args.p_customer,
+        provider_token_id: args.p_token, provider_expires_at: args.p_expires_at });
       return { data: 'verified' };
     }
   };
@@ -122,7 +136,15 @@ function fixture() {
       Object.assign(state.invoice,{status:'cancelled',cancelled_at:now+1});
     },
     async payment(id) { assert.equal(id,paymentId); return state.payment; },
-    async customerTokens(id) { assert.equal(id,customerId); return state.tokens; }
+    async customerTokens(id) { assert.equal(id,customerId); return state.tokens; },
+    async cancelWalletMandate(customer, token) {
+      assert.equal(customer, customerId);
+      assert.equal(token, tokenId);
+      assert.ok(state.consent.disabled_at);
+      state.revokeCalls++;
+      state.tokens[0].recurring_details.status = 'cancellation_initiated';
+      return { status: 'cancelled' }; // The response alone isn't confirmation.
+    }
   };
   return { state, db, gateway };
 }
@@ -185,8 +207,17 @@ async function verifyRegistration() {
     p_customer:customerId,p_token:tokenId,p_registration_payment:paymentId,p_max_debit:59000,
     p_authorized_at:iso(now+1),p_expires_at:iso(expiry)
   }]);
-  deps.state.consent.disabled_at = iso(now+1);
-  assert.equal((await registration.refresh(owner,deps)).status,'disabled');
+  assert.equal((await registration.disable(owner,deps)).mandateCancellation, 'pending');
+  const refreshing = await Promise.all(Array.from({length: 4}, () => registration.refresh(owner,deps)));
+  assert.ok(refreshing.every(row => row.status === 'disabled' && row.mandateCancellation === 'pending'));
+  assert.equal(deps.state.revokeCalls, 1);
+  assert.equal(deps.state.consent.provider_revoked_at, undefined);
+  deps.state.tokens[0].recurring_details.status = 'cancelled';
+  assert.equal((await registration.refresh(owner,deps)).mandateCancellation, 'confirmed');
+  assert.equal((await registration.current(owner,deps)).consent.mandateCancellation, 'confirmed');
+  deps.gateway.customerTokens = async () => { throw new Error('unexpected_provider_read'); };
+  assert.equal((await registration.refresh(owner,deps)).mandateCancellation, 'confirmed');
+  assert.equal(deps.state.revokeCalls, 1);
 
   const timedOut = fixture();
   timedOut.gateway.createRegistrationLink = async body => {
@@ -254,8 +285,11 @@ async function verifyGateway() {
   await gateway.invoice(invoiceId);
   await gateway.cancelWalletRegistrationInvoice(invoiceId);
   assert.deepEqual(await gateway.customerTokens(customerId),[{id:tokenId}]);
+  await gateway.cancelWalletMandate(customerId, tokenId);
   assert.deepEqual(calls,[['/v1/subscription_registration/auth_links','POST'],['/v1/invoices/'+invoiceId,'GET'],
-    ['/v1/invoices/'+invoiceId+'/cancel','POST'],['/v1/customers/'+customerId+'/tokens','GET']]);
+    ['/v1/invoices/'+invoiceId+'/cancel','POST'],['/v1/customers/'+customerId+'/tokens','GET'],
+    ['/v1/customers/'+customerId+'/tokens/'+encodeURIComponent(tokenId)+'/cancel','PUT']]);
+  assert.throws(() => gateway.cancelWalletMandate(customerId, 'token_x/cancel'), /invalid_wallet_mandate_identity/);
   assert.throws(()=>createBillingGateway({keyId:'rzp_live_fixture',keySecret:'fixture'}),/billing_test_credentials_required/);
 }
 

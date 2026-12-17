@@ -63,7 +63,7 @@ async function ownerSubscription(db, { brandId, userId }) {
 
 async function readRegistration(db, { brandId, userId, consentId }) {
   const consent = await result(db.from('ai_wallet_auto_topup_consents')
-    .select('id,brand_id,owner_user_id,threshold_paise,total_paise,cycle_cap_paise,currency,disabled_at,verified_at,provider_expires_at')
+    .select('id,brand_id,owner_user_id,threshold_paise,total_paise,cycle_cap_paise,currency,disabled_at,verified_at,provider_expires_at,provider_customer_id,provider_token_id,provider_revocation_requested_at,provider_revoked_at')
     .eq('id', consentId).eq('brand_id', brandId).eq('owner_user_id', userId).maybeSingle());
   if (!consent) throw problem('wallet_mandate_not_found', 404);
 
@@ -80,7 +80,7 @@ async function current(input, { db } = dependencies(input.brandId)) {
   const { brandId, userId } = input;
   const [consent, pending, last] = await Promise.all([
     result(db.from('ai_wallet_auto_topup_consents')
-      .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at')
+      .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at')
       .eq('brand_id', brandId).eq('owner_user_id', userId).eq('subscription_id', subscription.id)
       .order('disabled_at', { ascending: false, nullsFirst: true }).order('consented_at', { ascending: false })
       .limit(1).maybeSingle()),
@@ -106,7 +106,8 @@ async function current(input, { db } = dependencies(input.brandId)) {
     consent: consent ? {
       consentId: consent.id, status, thresholdPaise: Number(consent.threshold_paise), netPaise: Number(consent.net_paise),
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
-      checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at
+      checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
+      ...(consent.disabled_at && consent.verified_at ? { mandateCancellation: mandateCancellation(consent) } : {})
     } : null,
     pendingDebit: pending ? {
       totalPaise: Number(pending.total_paise),
@@ -182,9 +183,49 @@ async function closeDisabledCheckout(input, deps, consent, registration) {
   return outcome === 'closed' || outcome === 'already_closed' ? 'closed' : 'unconfirmed';
 }
 
+function mandateCancellation(consent) {
+  if (consent.provider_revoked_at) return 'confirmed';
+  return consent.provider_revocation_requested_at ? 'pending' : 'unconfirmed';
+}
+
+async function revokeVerifiedMandate(input, { db, gateway }, consent, registration) {
+  if (consent.provider_revoked_at) return 'confirmed';
+  const customerId = consent.provider_customer_id;
+  const tokenId = consent.provider_token_id;
+  if (!CUSTOMER_ID.test(customerId || '') || !TOKEN_ID.test(tokenId || '') || registration.provider_customer_id !== customerId) {
+    return 'unconfirmed';
+  }
+
+  async function readState() {
+    const matches = (await gateway.customerTokens(customerId)).filter(token => token?.id === tokenId);
+    if (matches.length !== 1 || matches[0].method !== 'upi') return null;
+    return matches[0].recurring_details?.status;
+  }
+
+  const record = providerCancelled => result(db.rpc('reconcile_wallet_mandate_revocation', {
+    p_id: consent.id, p_brand: input.brandId, p_owner: input.userId,
+    p_customer: customerId, p_token: tokenId, p_provider_cancelled: providerCancelled
+  }));
+  const state = await readState();
+  if (state === 'cancelled') return record(true);
+  if (!['initiated', 'confirmed', 'paused', 'cancellation_initiated'].includes(state)) return 'unconfirmed';
+  const claim = await record(false);
+  if (claim !== 'claimed') return claim;
+  try {
+    await gateway.cancelWalletMandate(customerId, tokenId);
+  } catch {
+    // Read back independently even after a lost response.
+  }
+  return await readState() === 'cancelled' ? record(true) : 'pending';
+}
+
 async function disabledStatus(input, deps, consent, registration) {
   const base = freshRegistrationStatus(consent, registration);
-  if (consent.verified_at) return { ...base, status: 'disabled' };
+  if (consent.verified_at) {
+    let revocation = mandateCancellation(consent);
+    try { revocation = await revokeVerifiedMandate(input, deps, consent, registration); } catch {}
+    return { ...base, status: 'disabled', mandateCancellation: revocation };
+  }
   // Local consent is already disabled even when closure cannot be read back.
   let registrationCheckout = 'unconfirmed';
   try { registrationCheckout = await closeDisabledCheckout(input, deps, consent, registration); } catch {}

@@ -3,9 +3,9 @@ const { verifyCapturedPayment } = require('./billingVerification.service');
 function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
   // This release intentionally supports test credentials only.
   if (!/^rzp_test_/.test(keyId || '') || !keySecret) throw new Error('billing_test_credentials_required');
-  async function request(path, body) {
+  async function request(path, body, method = body ? 'POST' : 'GET') {
     const response = await fetchImpl(`https://api.razorpay.com/v1/${path}`, {
-      method: body ? 'POST' : 'GET',
+      method,
       headers: { Authorization: `Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`, 'Content-Type': 'application/json' },
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(12000)
@@ -58,6 +58,12 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
     cancelWalletRegistrationInvoice(invoiceId) {
       if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
       return request(`invoices/${invoiceId}/cancel`, {});
+    },
+    cancelWalletMandate(customerId, tokenId) {
+      if (!/^cust_[A-Za-z0-9]+$/.test(customerId || '') || !/^token_[A-Za-z0-9$]+$/.test(tokenId || '')) {
+        throw new Error('invalid_wallet_mandate_identity');
+      }
+      return request(`customers/${customerId}/tokens/${encodeURIComponent(tokenId)}/cancel`, undefined, 'PUT');
     },
     customerTokens: async (customerId) => {
       if (!/^cust_[a-zA-Z0-9]+$/.test(customerId || '')) throw new Error('invalid_customer_id');
