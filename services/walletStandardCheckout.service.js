@@ -117,9 +117,10 @@ const latePending = { status: 'late_revocation_pending' };
 const lateClosed = { status: 'disabled', registrationCheckout: 'closed', lateMandateClosed: true };
 const terminalTokenStates = ['cancelled', 'rejected'];
 
-async function closeLateMandate({ db, gateway, deferLateRevocation }, registration, evidence, payment) {
+async function closeLateMandate({ db, gateway, deferLateRevocation, cancelledTokenId }, registration, evidence, payment) {
   if (deferLateRevocation) return { status: 'late_recovery_scheduled' };
   if (!TOKEN.test(payment.token_id || '')) return latePending;
+  if (cancelledTokenId && payment.token_id !== cancelledTokenId) throw mismatch();
   async function scopedTokenStatus() {
     const matches = (await gateway.customerTokens(evidence.p_customer)).filter(token => token?.id === payment.token_id);
     if (matches.length === 0) return undefined;
@@ -134,10 +135,11 @@ async function closeLateMandate({ db, gateway, deferLateRevocation }, registrati
     p_token: payment.token_id, p_provider_status: status
   });
   const state = await scopedTokenStatus();
+  if (cancelledTokenId && state !== 'cancelled') return latePending;
   if (!['initiated', 'confirmed', 'paused', ...terminalTokenStates].includes(state)) return latePending;
   const claim = await sync(state);
   if (claim === 'closed') return lateClosed;
-  if (claim !== 'claimed') return latePending;
+  if (cancelledTokenId || claim !== 'claimed') return latePending;
   try { await gateway.cancelWalletMandate(evidence.p_customer, payment.token_id); } catch {
     // A lost response is resolved by the independent read below.
   }
@@ -145,7 +147,7 @@ async function closeLateMandate({ db, gateway, deferLateRevocation }, registrati
   return terminalTokenStates.includes(latest) && await sync(latest) === 'closed' ? lateClosed : latePending;
 }
 
-async function inspect(input, consent, registration, { db, gateway, deferLateRevocation }, open = false) {
+async function inspect(input, consent, registration, { db, gateway, deferLateRevocation, cancelledTokenId }, open = false) {
   if (registration.late_token_closed_at) {
     if (input.expectedPaymentId && input.expectedPaymentId !== registration.late_payment_id) throw mismatch();
     return lateClosed;
@@ -175,6 +177,12 @@ async function inspect(input, consent, registration, { db, gateway, deferLateRev
     p_id: consent.id, p_brand: input.brandId, p_owner: input.userId, p_order: order.id, p_customer: customerId,
     p_payment: payment.id, p_payment_at: iso(payment.created_at)
   };
+  if (cancelledTokenId) {
+    if (consent.verified_at || payment.id !== registration.late_payment_id || cancelledTokenId !== registration.late_token_id) {
+      throw mismatch();
+    }
+    return closeLateMandate({ db, gateway, cancelledTokenId }, registration, bindEvidence, payment);
+  }
   if (!consent.verified_at && (consent.disabled_at || Date.now() / 1000 >= deadline || registration.late_payment_id)) {
     const outcome = await rpc(db, 'verify_wallet_standard_checkout', { ...bindEvidence, p_token: null, p_expiry: null });
     if (outcome !== 'review_required') throw new Error('wallet_standard_checkout_review_unconfirmed');

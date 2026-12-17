@@ -271,6 +271,24 @@ async function revokeVerifiedMandate(input, { db, gateway }, consent, registrati
   return await readState() === 'cancelled' ? confirmMandateRevocation(db, input, consent) : 'pending';
 }
 
+async function reconcileCancelledLateToken(tokenId, brandId, { db, gateway }) {
+  const match = await result(db.from('ai_wallet_auto_topup_registrations')
+    .select('consent_id,ai_wallet_auto_topup_consents!inner(owner_user_id)')
+    .eq('late_token_id', tokenId).eq('ai_wallet_auto_topup_consents.brand_id', brandId).maybeSingle());
+  if (!match) return 'unmatched';
+  const input = { brandId, userId: match.ai_wallet_auto_topup_consents.owner_user_id, consentId: match.consent_id };
+  const { consent, registration } = await readRegistration(db, input);
+  if (consent.verified_at || registration.checkout_kind !== 'standard_checkout' ||
+    !PAYMENT_ID.test(registration.late_payment_id || '') || registration.late_token_id !== tokenId) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  if (registration.late_token_closed_at) return 'confirmed';
+  const status = await standard.inspect({
+    ...input, expectedPaymentId: registration.late_payment_id
+  }, consent, registration, { db, gateway, cancelledTokenId: tokenId });
+  return status.lateMandateClosed ? 'confirmed' : 'pending';
+}
+
 async function reconcileCancelledToken(tokenId, env = process.env, scopedDependencies = dependencies) {
   if (!TOKEN_ID.test(tokenId || '')) throw problem('wallet_mandate_provider_evidence_mismatch', 400);
   const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
@@ -278,7 +296,7 @@ async function reconcileCancelledToken(tokenId, env = process.env, scopedDepende
   const { db, gateway } = scopedDependencies(brandId);
   const match = await result(db.from('ai_wallet_auto_topup_consents')
     .select('id,owner_user_id').eq('brand_id', brandId).eq('provider_token_id', tokenId).maybeSingle());
-  if (!match) return 'unmatched';
+  if (!match) return reconcileCancelledLateToken(tokenId, brandId, { db, gateway });
   const input = { brandId, userId: match.owner_user_id, consentId: match.id };
   const { consent, registration } = await readRegistration(db, input);
   if (!consent.verified_at || consent.provider_token_id !== tokenId) throw problem('wallet_mandate_provider_evidence_mismatch');
@@ -479,7 +497,8 @@ async function create(input, deps = dependencies(input.brandId)) {
   if (claim === 'earlier_registration_unresolved') throw problem('wallet_mandate_earlier_registration_unresolved');
   if (claim === 'earlier_standard_checkout_unresolved') throw problem('wallet_mandate_earlier_standard_checkout_unresolved');
   if (claim === 'earlier_mandate_revocation_unconfirmed') throw problem('wallet_mandate_earlier_mandate_revocation_unconfirmed');
-  if (claim === 'already_claimed' || claim === 'closed') return refresh(input, deps);
+  const scope = { brandId, userId, consentId };
+  if (claim === 'already_claimed' || claim === 'closed') return refresh(scope, deps);
   if (claim !== 'claimed') throw problem('wallet_mandate_claim_unconfirmed', 503);
 
   const { consent, registration } = await readRegistration(db, input);
@@ -487,7 +506,7 @@ async function create(input, deps = dependencies(input.brandId)) {
   if (useStandardCheckout) {
     if (registration.checkout_kind !== 'standard_checkout') throw problem('wallet_mandate_checkout_kind_mismatch');
     await standard.bind(input, consent, registration, deps);
-    return refresh(input, deps);
+    return refresh(scope, deps);
   }
   const response = await gateway.createRegistrationLink({
     customer: { name: name.trim(), email, contact }, type: 'link', amount: REGISTRATION_AMOUNT_PAISE, currency: consent.currency,
@@ -512,7 +531,7 @@ async function create(input, deps = dependencies(input.brandId)) {
   }));
   if (bound !== 'bound' && bound !== 'already_bound') throw problem('wallet_mandate_write_unconfirmed', 503);
   const latest = await readRegistration(db, input);
-  if (latest.consent.disabled_at) return disabledStatus(input, deps, latest.consent, latest.registration);
+  if (latest.consent.disabled_at) return disabledStatus(scope, deps, latest.consent, latest.registration);
   verifyProviderDetails(latest.consent, latest.registration, invoice, order);
   return verifiedRegistrationState(input, deps, latest.consent, latest.registration, invoice, order);
 }

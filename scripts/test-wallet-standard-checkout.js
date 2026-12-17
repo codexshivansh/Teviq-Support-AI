@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
-const { createHash } = require('node:crypto');
+const { createHash, createHmac } = require('node:crypto');
+const express = require('express');
 const standard = require('../services/walletStandardCheckout.service');
-const { reconcileStandardCapture } = require('../services/walletAutoTopupRegistration.service');
+const walletMandate = require('../services/walletAutoTopupRegistration.service');
+const { reconcileStandardCapture } = walletMandate;
 
 const now = Math.floor(Date.now() / 1000);
 const iso = seconds => new Date(seconds * 1000).toISOString();
@@ -76,7 +78,12 @@ function capturedCheckoutFixture() {
       eq(key, value) { matches.push([key, value]); return this; },
       async maybeSingle() {
         const row = reads[name];
-        return { data: row && matches.every(([key, value]) => row[key] === value) ? row : null };
+        const valueFor = key => key === 'ai_wallet_auto_topup_consents.brand_id' ? ownerConsent.brand_id : row[key];
+        const match = row && matches.every(([key, value]) => valueFor(key) === value);
+        if (match && matches.some(([key]) => key === 'late_token_id')) {
+          return { data: { consent_id: row.consent_id, ai_wallet_auto_topup_consents: { owner_user_id: ownerConsent.owner_user_id } } };
+        }
+        return { data: match ? row : null };
       }
     };
   };
@@ -137,7 +144,84 @@ async function verifyMissedCapture() {
   assert.equal(f.cancellations.length, 1);
 }
 
+async function verifySignedLateCancellation() {
+  const { f, ownerConsent, env } = capturedCheckoutFixture();
+  ownerConsent.disabled_at = iso(now - 1);
+  Object.assign(f.record, { late_payment_id: f.payment.id, late_token_id: f.token.id });
+  Object.assign(f.order, { status: 'paid', attempts: 1, amount_paid: 100, amount_due: 0 });
+  const previousReconcile = walletMandate.reconcileCancelledToken;
+  walletMandate.reconcileCancelledToken = id => previousReconcile(id, env, () => f.deps);
+  const order = f.deps.gateway.order;
+  let orderReads = 0;
+  f.deps.gateway.order = async id => { orderReads++; return order(id); };
+  const rpc = f.deps.db.rpc;
+  f.deps.db.rpc = async (name, args) => {
+    assert.equal(name, 'reconcile_late_wallet_mandate');
+    assert.deepEqual(args, {
+      p_id: consent.id, p_brand: input.brandId, p_owner: input.userId,
+      p_order: f.order.id, p_customer: f.record.provider_customer_id,
+      p_payment: f.payment.id, p_token: f.token.id, p_provider_status: 'cancelled'
+    });
+    const outcome = await rpc(name, args);
+    f.record.late_token_closed_at = iso(now);
+    return outcome;
+  };
+
+  const previousEnv = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  previousEnv.RAZORPAY_WEBHOOK_SECRET = process.env.RAZORPAY_WEBHOOK_SECRET;
+  const secret = 'fixture-late-token-webhook-secret';
+  Object.assign(process.env, env, { RAZORPAY_WEBHOOK_SECRET: secret });
+  const app = express();
+  app.use(express.json({ verify: (req, res, raw) => { req.rawBody = raw; } }), require('../routes/billingWebhook.routes'));
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  async function deliver(signed = true) {
+    const body = JSON.stringify({ event: 'token.cancelled', payload: { token: {
+      entity: { id: f.token.id, method: 'upi', recurring_details: { status: 'cancelled' } }
+    } } });
+    const response = await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', body, headers: {
+        'content-type': 'application/json',
+        'x-razorpay-signature': signed ? createHmac('sha256', secret).update(body).digest('hex') : 'invalid'
+      }
+    });
+    return response.status;
+  }
+  try {
+    assert.equal(await deliver(false), 401);
+    ownerConsent.brand_id = 'foreign-workspace';
+    assert.equal(await deliver(), 200);
+    assert.equal(orderReads, 0);
+    ownerConsent.brand_id = input.brandId;
+
+    assert.equal(await deliver(), 503);
+    assert.deepEqual(f.claims, []);
+    assert.deepEqual(f.cancellations, []);
+    f.token.recurring_details.status = 'cancelled';
+    f.payment.token_id = 'token_Different';
+    assert.equal(await deliver(), 503);
+    assert.deepEqual(f.claims, []);
+    f.payment.token_id = f.token.id;
+    assert.equal(await deliver(), 200);
+    assert.equal(f.claims.length, 1);
+    const readsAfterClosure = orderReads;
+    assert.equal(await deliver(), 200);
+    assert.equal(orderReads, readsAfterClosure);
+    assert.equal(f.claims.length, 1);
+    assert.deepEqual(f.cancellations, []);
+  } finally {
+    for (const [key, value] of Object.entries(previousEnv)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    walletMandate.reconcileCancelledToken = previousReconcile;
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
 async function run() {
+  await verifySignedLateCancellation();
   await verifyCaptureDuringEnrollmentPause();
   await verifyMissedCapture();
   const f = fixture();
@@ -210,7 +294,7 @@ async function run() {
   assert.equal(lost.calls.length, 0);
   gateway.findOrdersByReceipt = async () => [lost.order, lost.order];
   await assert.rejects(standard.recover(input, consent, lost.record, lost.deps), /provider_evidence_mismatch/);
-  console.log('PASS Standard Checkout: server terms, exact owner payment and token, test keys, late capture review and no duplicate order');
+  console.log('PASS Standard Checkout: server terms, exact owner payment and token, test keys, late capture, signed cancellation and no duplicate order');
 }
 
 run().catch(error => { console.error(error); process.exitCode = 1; });
