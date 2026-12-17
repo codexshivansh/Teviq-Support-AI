@@ -49,6 +49,8 @@ For the requested G1-08 retry, the isolated QA workspace is the scope for reconc
 
 Isolated Supabase applied `20261217225656` for scheduled verification of existing wallet mandates under the staging registration gate. It handles missed cancellation notifications and resumes interrupted provider checks without needing an owner visit. Full billing regression, rollback checks and eight competing PostgreSQL claims passed. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render staging served `aad195f` and the hosted scheduler succeeded with no pending manual wallet or AI usage recovery. Its verified mandate queue stayed disabled. The authenticated status and quote checks returned HTTP 503, and the staging database had zero verified unrevoked mandates in the QA workspace. The staging webhook still lacked the `token.cancelled` event. G1-08 remains open for provider authorization and end-to-end revocation. [Hosted reconciliation run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50179845512)
+
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
 Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
