@@ -9,6 +9,7 @@ const paidUpgradeWebhook = require('../services/paidUpgradeWebhook.service');
 const upgradeFinancialReview = require('../services/paidUpgradeFinancialReview.service');
 const upgradeMandateHistory = require('../services/paidUpgradeMandateHistory.service');
 const paidUpgradeMandate = require('../services/paidUpgradeMandate.service');
+const walletAutoTopup = require('../services/walletAutoTopupCapture.service');
 
 async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, result) {
   const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
@@ -183,6 +184,16 @@ router.post('/', async (req, res) => {
     if (error) return res.sendStatus(503);
     if (!order) {
       if (await paidUpgradeWebhook.matchesVerifiedOrder(db, req.body, providerId)) return res.sendStatus(200);
+      if (walletAutoTopup.enabled()) {
+        const payment = req.body.payload?.payment?.entity;
+        const eventOrderId = req.body.payload?.order?.entity?.id;
+        if ((eventOrderId && eventOrderId !== providerId) ||
+            (req.body.event === 'payment.captured' && typeof payment?.id !== 'string')) return res.sendStatus(400);
+        const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID,
+          keySecret: process.env.RAZORPAY_KEY_SECRET });
+        const state = await walletAutoTopup.reconcile(providerId, payment?.id, { db, gateway });
+        if (state !== 'unmatched') return res.sendStatus(state === 'pending' ? 503 : 200);
+      }
       // Wallet orders use the same signed Razorpay webhook, but their credit
       // is posted only after fetching authoritative order/payment evidence.
       const wallet = require('../services/walletRecharge.service');

@@ -27,7 +27,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261217050100_apply_subscription_payment_with_usage_cycle.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217072703_recover_paid_upgrade_authorization.sql','utf8'));
  for (const name of ['0076_verified_wallet_recharges.sql','20261217073300_wallet_auto_topup_consent.sql',
-   '20261217073845_reserve_wallet_auto_topup_budget.sql','20261217074359_reconcile_wallet_auto_topup_debit.sql']) {
+   '20261217073845_reserve_wallet_auto_topup_budget.sql','20261217074359_reconcile_wallet_auto_topup_debit.sql',
+   '20261217075245_accept_razorpay_recurring_token_format.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -353,7 +354,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
     "select release_unsubmitted_wallet_auto_topup_budget($1,'upgrade-qa') as status",[id])).rows[0].status;
  const authorizeTopup=(consent, suffix)=>db.query(`select bind_verified_wallet_auto_topup_authorization(
     $1,'upgrade-qa','upgrade-owner','INR','cust_Topup',$2,$3,59000,clock_timestamp(),clock_timestamp()+interval '30 days')`,
-    [consent,'token_Topup'+suffix,'pay_TopupAuth'+suffix]);
+    [consent,'token_Topup$'+suffix,'pay_TopupAuth'+suffix]);
  const disableTopup=consent=>db.query("select disable_wallet_auto_topup($1,'upgrade-qa','upgrade-owner')",[consent]);
  const manualId=randomUUID();
  const manualTopup=()=>db.query(`insert into ai_wallet_recharges
@@ -396,7 +397,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    id=secondDebitId, brand='upgrade-qa', orderId=topupOrder, receipt='wa_'+id.replaceAll('-',''), total=59000
  }={})=>(await db.query('select bind_wallet_auto_topup_order($1,$2,$3,$4,$5,$6) as status',
     [id,brand,orderId,receipt,total,'INR'])).rows[0].status;
- const claimTopup=async (id=secondDebitId, orderId=topupOrder, token='token_TopupFirst')=>(await db.query(
+ const claimTopup=async (id=secondDebitId, orderId=topupOrder, token='token_Topup$First')=>(await db.query(
    "select claim_wallet_auto_topup_dispatch($1,'upgrade-qa',$2,'cust_Topup',$3) as status",
    [id,orderId,token])).rows[0].status;
  const postTopup=async (paymentId=topupPayment, total=59000)=>(await db.query(
@@ -456,7 +457,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await bindTopup({id:finalDebit,orderId:'order_TopupThird'}),'bound');
  await disableTopup(finalConsent);
  assert.ok((await db.query('select released_at from ai_wallet_auto_topup_reservations where id=$1',[finalDebit])).rows[0].released_at);
- assert.equal(await claimTopup(finalDebit,'order_TopupThird','token_TopupThird'),'closed');
+ assert.equal(await claimTopup(finalDebit,'order_TopupThird','token_Topup$Third'),'closed');
  await manualTopup();
  await db.exec('rollback to savepoint automatic_recharge; release savepoint automatic_recharge');
  console.log('PASS Auto Top-up budget, dispatch rechecks, exact capture, single net credit and safe revocation');

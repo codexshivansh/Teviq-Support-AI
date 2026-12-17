@@ -1,0 +1,216 @@
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const express = require('express');
+const autoTopup = require('../services/walletAutoTopupCapture.service');
+const manual = require('../services/walletRecharge.service');
+const upgrades = require('../services/paidUpgradeWebhook.service');
+
+const orderId = 'order_AutoTopup';
+const paymentId = 'pay_AutoTopup';
+const dispatch = 1797490000;
+const reservation = {
+  id: '3fbcddf2-3fbd-4733-88d3-da97008383ee', brand_id: 'qa-auto-topup', consent_id: 'consent-fixture',
+  currency: 'INR', total_paise: '59000', provider_order_id: orderId, provider_payment_id: null,
+  dispatch_claimed_at: new Date(dispatch * 1000 + 913).toISOString()
+};
+const consent = {
+  id: reservation.consent_id, brand_id: reservation.brand_id, currency: 'INR',
+  provider_customer_id: 'cust_Bound', provider_token_id: 'token_Bound$Value',
+  verified_at: reservation.dispatch_claimed_at, disabled_at: new Date(dispatch * 1000 + 1000).toISOString()
+};
+const order = {
+  id: orderId, amount: 59000, currency: 'INR', status: 'paid', amount_paid: 59000, amount_due: 0, attempts: 1,
+  receipt: 'wa_' + reservation.id.replaceAll('-', '')
+};
+const capture = { id: paymentId, order_id: orderId, amount: 59000, currency: 'INR', status: 'captured', amount_refunded: 0 };
+const payment = {
+  ...capture, captured: true, refund_status: null, created_at: dispatch,
+  customer_id: consent.provider_customer_id, token_id: consent.provider_token_id
+};
+const expectedPost = {
+  p_id: reservation.id, p_brand: reservation.brand_id, p_order: orderId, p_payment: paymentId,
+  p_total: 59000, p_currency: 'INR'
+};
+const testEnv = {
+  NODE_ENV: 'staging', RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fake-secret',
+  RAZORPAY_WEBHOOK_SECRET: 'fixture-webhook-secret', BILLING_TEST_ENABLED: 'true',
+  WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true'
+};
+assert.equal(autoTopup.enabled(testEnv), true);
+assert.equal(autoTopup.enabled({ ...testEnv, NODE_ENV: 'production' }), false);
+assert.equal(autoTopup.enabled({ ...testEnv, RAZORPAY_KEY_ID: 'rzp_live_fixture' }), false);
+assert.equal(autoTopup.enabled({ ...testEnv, WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: undefined }), false);
+
+function fixture() {
+  const state = {
+    reservation: { ...reservation }, consent: { ...consent }, order: { ...order }, payments: [{ ...capture }],
+    payment: { ...payment }, calls: [], posts: [], manualCalls: 0
+  };
+  const db = {
+    from(table) {
+      const filters = {};
+      return {
+        select() { return this; },
+        eq(key, value) { filters[key] = value; return this; },
+        maybeSingle() { return this.single(); },
+        async single() {
+          const records = {
+            billing_orders: null, ai_wallet_auto_topup_reservations: state.reservation,
+            ai_wallet_auto_topup_consents: state.consent,
+            ai_wallet_recharges: { id: 'manual', brand_id: 'manual-brand', owner_user_id: 'owner', provider_order_id: 'order_Manual' }
+          };
+          assert.ok(Object.hasOwn(records, table), table);
+          const row = records[table];
+          return { data: row && Object.entries(filters).every(([key, value]) => row[key] === value) ? row : null };
+        }
+      };
+    },
+    async rpc(name, input) {
+      assert.equal(name, 'post_verified_wallet_auto_topup_capture');
+      assert.deepEqual(input, expectedPost);
+      state.posts.push(input);
+      if (state.reservation.provider_payment_id) return { data: 'already_posted' };
+      state.reservation.provider_payment_id = input.p_payment;
+      return { data: 'posted' };
+    }
+  };
+  const gateway = {
+    async order(id) { assert.equal(id, orderId); state.calls.push('order'); return state.order; },
+    async paymentsForOrder(id) { assert.equal(id, orderId); state.calls.push('attempts'); return state.payments; },
+    async payment(id) { assert.equal(id, paymentId); state.calls.push('payment'); return state.payment; }
+  };
+  return { state, db, gateway };
+}
+
+async function verifyService() {
+  const reconcile = (deps, hint = paymentId, id = orderId) => autoTopup.reconcile(id, hint, deps);
+  const valid = fixture();
+  assert.equal(await reconcile(valid), 'posted');
+  assert.equal(await reconcile(valid), 'already_posted');
+  assert.deepEqual(valid.state.calls, ['order', 'attempts', 'payment', 'order', 'attempts', 'payment']);
+
+  const unknown = fixture();
+  assert.equal(await reconcile(unknown, null, 'order_Unknown'), 'unmatched');
+  assert.deepEqual(unknown.state.calls, []);
+  await assert.rejects(reconcile(unknown, paymentId, 'order_bad/other'), /invalid_provider_identity/);
+
+  const needsReview = [
+    [state => { state.reservation.dispatch_claimed_at = null; }, /dispatch_unverified/],
+    [state => { state.consent.brand_id = 'other'; }, /capture_evidence_mismatch/],
+    [state => { state.order.receipt = 'wrong'; }, /order_evidence_mismatch/],
+    [state => { state.order.amount_paid = 50000; }, /capture_evidence_mismatch/],
+    [state => { state.payment.token_id = 'token_Other'; }, /capture_evidence_mismatch/],
+    [state => { state.payment.customer_id = 'cust_Other'; }, /capture_evidence_mismatch/],
+    [state => { state.payment.amount = 50000; }, /capture_evidence_mismatch/],
+    [state => { state.payment.currency = 'USD'; }, /capture_evidence_mismatch/],
+    [state => { state.payment.order_id = 'order_Other'; }, /capture_evidence_mismatch/],
+    [state => { state.payment.captured = false; }, /capture_evidence_mismatch/],
+    [state => { state.payment.created_at = dispatch - 1; }, /capture_evidence_mismatch/],
+    [state => { state.payment.refund_status = 'partial'; }, /capture_evidence_mismatch/],
+    [state => { state.payment.amount_refunded = 59000; }, /capture_evidence_mismatch/],
+    [state => { state.payments[0].status = 'refunded'; }, /refund_requires_review/],
+    [state => { state.payments.push({ ...capture, id: 'pay_Duplicate' }); }, /duplicate_capture/],
+    [state => { state.payments.push({ ...capture }); }, /incomplete_payment_evidence/],
+    [state => { state.payments[0].order_id = 'order_Foreign'; }, /incomplete_payment_evidence/]
+  ];
+  for (const [change, error] of needsReview) {
+    const attempt = fixture();
+    change(attempt.state);
+    await assert.rejects(reconcile(attempt), error);
+    assert.deepEqual(attempt.state.posts, []);
+  }
+
+  const waiting = fixture();
+  waiting.state.payments[0].status = 'authorized';
+  assert.equal(await reconcile(waiting), 'pending');
+  waiting.state.payments[0].status = 'failed';
+  assert.equal(await reconcile(waiting), 'pending');
+  waiting.state.payments[0].status = 'captured';
+  waiting.state.order.attempts = 2;
+  assert.equal(await reconcile(waiting), 'pending');
+  waiting.state.order.attempts = 1;
+  assert.deepEqual(waiting.state.posts, []);
+  await assert.rejects(reconcile(waiting, 'pay_Unrelated'), /capture_evidence_mismatch/);
+  waiting.gateway.payment = async () => { throw new Error('provider_offline'); };
+  await assert.rejects(reconcile(waiting), /provider_offline/);
+  assert.deepEqual(waiting.state.posts, []);
+}
+
+async function verifyWebhook() {
+  const fixtureDb = fixture();
+  const originalFetch = global.fetch;
+  const providerCalls = [];
+  const { state, db } = fixtureDb;
+  const clientPath = require.resolve('@supabase/supabase-js');
+  require(clientPath);
+  require.cache[clientPath].exports = { createClient: () => db };
+  upgrades.matchesVerifiedOrder = async () => false;
+  manual.enabled = () => true;
+  manual.refresh = async input => {
+    assert.deepEqual(input, { brandId: 'manual-brand', userId: 'owner', rechargeId: 'manual' });
+    state.manualCalls++;
+  };
+  global.fetch = async (url, options) => {
+    const parsed = new URL(url);
+    if (parsed.hostname !== 'api.razorpay.com') return originalFetch(url, options);
+    assert.equal(options.method, 'GET');
+    providerCalls.push(parsed.pathname);
+    const response = {
+      ['/v1/orders/' + orderId]: state.order,
+      ['/v1/orders/' + orderId + '/payments']: { count: state.payments.length, items: state.payments },
+      ['/v1/payments/' + paymentId]: state.payment
+    }[parsed.pathname];
+    assert.ok(response);
+    return Response.json(response);
+  };
+  Object.assign(process.env, testEnv);
+  const app = express();
+  app.use(express.json({ verify: (req, res, body) => { req.rawBody = body; } }));
+  app.use(require('../routes/billingWebhook.routes'));
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
+  });
+  const send = async (event, id = orderId, hint = paymentId, signed = true) => {
+    const body = JSON.stringify({ event, payload: {
+      order: { entity: { id } },
+      ...(hint && { payment: { entity: { order_id: id, id: hint, amount: 1 } } })
+    } });
+    const signature = createHmac('sha256', testEnv.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+    return (await fetch('http://127.0.0.1:' + server.address().port, {
+      method: 'POST', body, headers: { 'content-type': 'application/json', 'x-razorpay-signature': signed ? signature : '0' }
+    })).status;
+  };
+  try {
+    assert.equal(await send('payment.captured', orderId, paymentId, false), 401);
+    assert.equal(await send('payment.captured', orderId, null), 400);
+    delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
+    assert.equal(await send('payment.captured'), 503);
+    assert.deepEqual(providerCalls, []);
+    process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED = 'true';
+    assert.equal(await send('payment.captured', 'order_Manual', 'pay_Manual'), 200);
+    assert.equal(state.manualCalls, 1);
+    state.payments[0].status = 'authorized';
+    assert.equal(await send('payment.captured'), 503);
+    assert.deepEqual(state.posts, []);
+    state.payments[0].status = 'captured';
+    assert.equal(await send('payment.captured', orderId, 'pay_Foreign'), 503);
+    assert.deepEqual(state.posts, []);
+    assert.equal(await send('order.paid', orderId, null), 200);
+    assert.equal(await send('payment.captured'), 200);
+    assert.equal(state.posts.length, 2);
+    assert.equal(state.reservation.provider_payment_id, paymentId);
+    assert.ok(providerCalls.includes('/v1/payments/' + paymentId));
+    process.env.NODE_ENV = 'production';
+    assert.equal(await send('payment.captured'), 503);
+    assert.equal(state.posts.length, 2);
+  } finally {
+    global.fetch = originalFetch;
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+
+(async () => {
+  await verifyService();
+  await verifyWebhook();
+  console.log('PASS Auto Top-up signed webhook, independent order and mandate evidence, retries and capture fencing');
+})().catch(error => { console.error(error); process.exitCode = 1; });

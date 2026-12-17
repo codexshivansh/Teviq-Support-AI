@@ -32,6 +32,10 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
       return request(`orders/${orderId}`);
     },
+    payment: (paymentId) => {
+      if (!/^pay_[a-zA-Z0-9]+$/.test(paymentId || '')) throw new Error('invalid_payment_id');
+      return request(`payments/${paymentId}`);
+    },
     findOrdersByReceipt: async (receipt) => {
       if (!/^[0-9a-f-]{36}$/i.test(receipt || '')) throw new Error('invalid_receipt');
       const matches = [];
