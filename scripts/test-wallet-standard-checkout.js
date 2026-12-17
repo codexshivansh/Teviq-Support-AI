@@ -90,6 +90,16 @@ async function run() {
     provider_registration_payment_id: f.payment.id, provider_authorized_at: iso(f.payment.created_at) };
   assert.equal((await standard.readVerifiedAuthorization(f.deps.gateway, history, f.record)).id, f.payment.id);
   const disabled = { ...consent, disabled_at: iso(now - 1) };
+  const deferred = { ...f.deps, deferLateRevocation: true };
+  assert.deepEqual(await standard.inspect({ ...input, expectedPaymentId: f.payment.id }, disabled, f.record, deferred),
+    { status: 'late_recovery_scheduled' });
+  assert.equal(f.claims.at(-1)[0], 'verify_wallet_standard_checkout');
+  assert.equal(f.claims.at(-1)[1].p_payment, f.payment.id);
+  assert.equal(f.claims.at(-1)[1].p_token, null);
+  assert.equal(f.cancellations.length, 0);
+  f.order.status = 'attempted';
+  assert.deepEqual(await standard.inspect(input, disabled, f.record, deferred), { status: 'late_revocation_pending' });
+  f.order.status = 'paid';
   assert.deepEqual(await verify({}, disabled), { status: 'late_revocation_pending' });
   assert.deepEqual(f.cancellations, [['cust_QA', 'token_QA$1']]);
   assert.equal(f.claims.at(-2)[1].p_token, null);

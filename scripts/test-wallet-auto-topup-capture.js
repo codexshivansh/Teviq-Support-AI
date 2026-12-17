@@ -4,6 +4,7 @@ const express = require('express');
 const autoTopup = require('../services/walletAutoTopupCapture.service');
 const manual = require('../services/walletRecharge.service');
 const upgrades = require('../services/paidUpgradeWebhook.service');
+const walletMandate = require('../services/walletAutoTopupRegistration.service');
 const { createRecoveryWorker, startWalletAutoTopupRecoveryWorker } = require('../services/walletAutoTopupRecovery.service');
 
 const orderId = 'order_AutoTopup';
@@ -245,6 +246,33 @@ async function verifyWebhook() {
     assert.equal(state.posts.length, 2);
     assert.equal(state.reservation.provider_payment_id, paymentId);
     assert.ok(providerCalls.includes('/v1/payments/' + paymentId));
+
+    const lateOrder = 'order_LateMandate';
+    const latePayment = 'pay_LateMandate';
+    let lateState = 'late_revocation_pending';
+    let lateCalls = 0;
+    const providerReads = providerCalls.length;
+    walletMandate.reconcileStandardCapture = async (order, payment, dependencies) => {
+      assert.equal(order, lateOrder);
+      assert.equal(payment, latePayment);
+      assert.equal(dependencies.deferLateRevocation, true);
+      lateCalls++;
+      return lateState;
+    };
+    Object.assign(process.env, {
+      WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true',
+      WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: 'qa-wallet-mandate',
+      WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED: 'true'
+    });
+    assert.equal(await send('payment.captured', lateOrder, latePayment, false), 401);
+    assert.equal(await send('payment.captured', lateOrder, latePayment), 503);
+    lateState = 'late_recovery_scheduled';
+    assert.equal(await send('payment.captured', lateOrder, latePayment), 200);
+    assert.equal(lateCalls, 2);
+    assert.equal(state.posts.length, 2);
+    assert.equal(providerCalls.length, providerReads);
+    delete process.env.WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED;
+
     const sendRefund = (value = refund, signed = true) => sendEvent('refund.processed', { refund: { entity: value } }, signed);
     const sendDispute = () => sendEvent('payment.dispute.created', { dispute: { entity: dispute } });
     assert.equal(await sendRefund(refund, false), 401);
@@ -326,9 +354,68 @@ async function verifyRecoveryWorker() {
   startWalletAutoTopupRecoveryWorker({ ...testEnv, NODE_ENV: 'production' })();
 }
 
+async function verifyLateMandateRecovery() {
+  const env = {
+    ...testEnv,
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true',
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: 'qa-wallet-mandate',
+    WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED: 'false'
+  };
+  const jobs = [
+    { order_id: 'order_FirstLate', payment_id: 'pay_FirstLate' },
+    { order_id: 'order_SecondLate', payment_id: 'pay_SecondLate' }
+  ];
+  const recovered = [];
+  const reports = [];
+  let claims = 0;
+  const db = {
+    async rpc(name, input) {
+      if (name === 'claim_wallet_auto_topup_recovery') {
+        return { error: new Error('private debit recovery error') };
+      }
+      assert.equal(name, 'claim_late_wallet_mandate_recovery');
+      assert.deepEqual(input, { p_brand: env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND });
+      claims++;
+      return { data: claims === 1 ? jobs : [] };
+    }
+  };
+  const gateway = {};
+  const reconcileLateMandate = async (order, payment, deps, recoveryEnv) => {
+    recovered.push({ order_id: order, payment_id: payment });
+    assert.equal(deps.db, db);
+    assert.equal(deps.gateway, gateway);
+    assert.equal(recoveryEnv, env);
+    if (order === jobs[0].order_id) throw new Error('private late provider error');
+  };
+  const report = message => reports.push(message);
+  const worker = createRecoveryWorker({ db, gateway, env, reconcileLateMandate, report });
+  await Promise.all([worker.drain(), worker.drain()]);
+  assert.equal(claims, 1);
+  assert.deepEqual(recovered, jobs);
+  assert.deepEqual(reports, [
+    '[wallet-auto-topup-recovery] Worker unavailable; outstanding leases can be reclaimed',
+    '[wallet-auto-topup-recovery] Late mandate could not be reconciled'
+  ]);
+
+  for (const overrides of [
+    { NODE_ENV: 'production' },
+    { SUPABASE_URL: 'https://another.supabase.co' },
+    { RAZORPAY_KEY_ID: 'rzp_live_fixture' },
+    { WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'false' },
+    { WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: '' }
+  ]) {
+    await createRecoveryWorker({ db, gateway, env: { ...env, ...overrides }, reconcileLateMandate, report }).drain();
+  }
+  assert.equal(claims, 1);
+  worker.stop();
+  await worker.drain();
+  assert.equal(claims, 1);
+}
+
 (async () => {
   await verifyService();
   await verifyRecoveryWorker();
+  await verifyLateMandateRecovery();
   await verifyWebhook();
   console.log('PASS Auto Top-up signed capture, refund and dispute webhooks, independent evidence and recovery');
 })().catch(error => { console.error(error); process.exitCode = 1; });

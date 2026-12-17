@@ -197,8 +197,13 @@ router.post('/', async (req, res) => {
           (eventPayment && !/^pay_[A-Za-z0-9]+$/.test(eventPayment.id || '')) ||
           (req.body.event === 'payment.captured' && !eventPayment)) return res.sendStatus(400);
         const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
-        const state = await walletMandate.reconcileStandardCapture(providerId, eventPayment?.id, { db, gateway });
-        if (state !== 'unmatched') return res.sendStatus(['authorized', 'closed', 'disabled', 'registration_refunded'].includes(state) ? 200 : 503);
+        const state = await walletMandate.reconcileStandardCapture(providerId, eventPayment?.id, {
+          db, gateway, deferLateRevocation: true
+        });
+        if (state !== 'unmatched') {
+          const acknowledged = ['authorized', 'closed', 'disabled', 'registration_refunded', 'late_recovery_scheduled'];
+          return res.sendStatus(acknowledged.includes(state) ? 200 : 503);
+        }
       }
       if (walletAutoTopup.enabled()) {
         const payment = req.body.payload?.payment?.entity;

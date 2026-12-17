@@ -2,6 +2,7 @@ const { randomUUID } = require('node:crypto');
 const { createClient } = require('@supabase/supabase-js');
 const { createBillingGateway } = require('./billingGateway.service');
 const capture = require('./walletAutoTopupCapture.service');
+const walletMandate = require('./walletAutoTopupRegistration.service');
 
 const WORK_PER_TICK = 3;
 const REVIEW_PAGE_SIZE = 50;
@@ -21,13 +22,31 @@ async function result(query) {
   return data;
 }
 
-function createRecoveryWorker({ db, gateway, reconcile = capture.reconcile, report = console.error }) {
+function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.reconcile,
+  reconcileLateMandate = walletMandate.reconcileStandardCapture, report = console.error }) {
   let running = false;
   let stopped = false;
 
-  async function drain() {
-    if (running || stopped) return;
-    running = true;
+  async function recoverLateMandates() {
+    const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+    if (!walletMandate.enabled(brandId, env)) return;
+
+    try {
+      const jobs = await result(db.rpc('claim_late_wallet_mandate_recovery', { p_brand: brandId }));
+      for (const job of jobs) {
+        if (stopped) break;
+        try {
+          await reconcileLateMandate(job.order_id, job.payment_id, { db, gateway }, env);
+        } catch {
+          report('[wallet-auto-topup-recovery] Late mandate could not be reconciled');
+        }
+      }
+    } catch {
+      report('[wallet-auto-topup-recovery] Late mandate queue unavailable');
+    }
+  }
+
+  async function recoverDebits() {
     try {
       for (let index = 0; index < WORK_PER_TICK && !stopped; index++) {
         const lease = randomUUID();
@@ -50,6 +69,14 @@ function createRecoveryWorker({ db, gateway, reconcile = capture.reconcile, repo
       }
     } catch {
       report('[wallet-auto-topup-recovery] Worker unavailable; outstanding leases can be reclaimed');
+    }
+  }
+
+  async function drain() {
+    if (running || stopped) return;
+    running = true;
+    try {
+      await Promise.all([recoverDebits(), recoverLateMandates()]);
     } finally {
       running = false;
     }
@@ -74,7 +101,7 @@ function startWalletAutoTopupRecoveryWorker(env = process.env) {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
   });
   const gateway = createBillingGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });
-  const worker = createRecoveryWorker({ db, gateway });
+  const worker = createRecoveryWorker({ db, gateway, env });
   void worker.drain();
   const timer = setInterval(() => void worker.drain(), 30000);
   timer.unref();

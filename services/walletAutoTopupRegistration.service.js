@@ -292,9 +292,9 @@ async function openStandardCheckout(input, deps = dependencies(input.brandId)) {
     ...await standard.inspect(input, consent, registration, deps, true) };
 }
 
-async function reconcileStandardCapture(orderId, paymentId, { db, gateway }, env = process.env) {
+async function reconcileStandardCapture(orderId, paymentId, { db, gateway, deferLateRevocation }, env = process.env) {
   const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
-  if (!standardEnabled(brandId, env)) return 'unmatched';
+  if (!enabled(brandId, env)) return 'unmatched';
   const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('consent_id')
     .eq('checkout_kind', 'standard_checkout').eq('provider_order_id', orderId).maybeSingle());
   if (!registration) return 'unmatched';
@@ -304,7 +304,7 @@ async function reconcileStandardCapture(orderId, paymentId, { db, gateway }, env
   const input = { brandId, userId: consent.owner_user_id, consentId: registration.consent_id, expectedPaymentId: paymentId };
   if (consent.disabled_at && consent.verified_at) return 'closed';
   const scoped = await readRegistration(db, input);
-  return (await standard.inspect(input, scoped.consent, scoped.registration, { db, gateway })).status;
+  return (await standard.inspect(input, scoped.consent, scoped.registration, { db, gateway, deferLateRevocation })).status;
 }
 
 async function verifiedRegistrationState(input, { db, gateway }, consent, registration, invoice, order) {

@@ -117,7 +117,8 @@ const latePending = { status: 'late_revocation_pending' };
 const lateClosed = { status: 'disabled', registrationCheckout: 'closed', lateMandateClosed: true };
 const terminalTokenStates = ['cancelled', 'rejected'];
 
-async function closeLateMandate({ db, gateway }, registration, evidence, payment) {
+async function closeLateMandate({ db, gateway, deferLateRevocation }, registration, evidence, payment) {
+  if (deferLateRevocation) return { status: 'late_recovery_scheduled' };
   if (!TOKEN.test(payment.token_id || '')) return latePending;
   async function scopedTokenStatus() {
     const matches = (await gateway.customerTokens(evidence.p_customer)).filter(token => token?.id === payment.token_id);
@@ -133,7 +134,7 @@ async function closeLateMandate({ db, gateway }, registration, evidence, payment
     p_token: payment.token_id, p_provider_status: status
   });
   const state = await scopedTokenStatus();
-  if (!['initiated', 'confirmed', 'paused', 'cancellation_initiated', ...terminalTokenStates].includes(state)) return latePending;
+  if (!['initiated', 'confirmed', 'paused', ...terminalTokenStates].includes(state)) return latePending;
   const claim = await sync(state);
   if (claim === 'closed') return lateClosed;
   if (claim !== 'claimed') return latePending;
@@ -144,7 +145,7 @@ async function closeLateMandate({ db, gateway }, registration, evidence, payment
   return terminalTokenStates.includes(latest) && await sync(latest) === 'closed' ? lateClosed : latePending;
 }
 
-async function inspect(input, consent, registration, { db, gateway }, open = false) {
+async function inspect(input, consent, registration, { db, gateway, deferLateRevocation }, open = false) {
   if (registration.late_token_closed_at) {
     if (input.expectedPaymentId && input.expectedPaymentId !== registration.late_payment_id) throw mismatch();
     return lateClosed;
@@ -177,7 +178,7 @@ async function inspect(input, consent, registration, { db, gateway }, open = fal
   if (!consent.verified_at && (consent.disabled_at || Date.now() / 1000 >= deadline || registration.late_payment_id)) {
     const outcome = await rpc(db, 'verify_wallet_standard_checkout', { ...bindEvidence, p_token: null, p_expiry: null });
     if (outcome !== 'review_required') throw new Error('wallet_standard_checkout_review_unconfirmed');
-    return closeLateMandate({ db, gateway }, registration, bindEvidence, payment);
+    return closeLateMandate({ db, gateway, deferLateRevocation }, registration, bindEvidence, payment);
   }
   if (refunded) return { status: 'registration_refunded' };
 
@@ -198,7 +199,7 @@ async function inspect(input, consent, registration, { db, gateway }, open = fal
   const outcome = await rpc(db, 'verify_wallet_standard_checkout', {
     ...bindEvidence, p_token: token.id, p_expiry: iso(expires)
   });
-  if (outcome === 'review_required') return closeLateMandate({ db, gateway }, registration, bindEvidence, payment);
+  if (outcome === 'review_required') return closeLateMandate({ db, gateway, deferLateRevocation }, registration, bindEvidence, payment);
   if (!['verified', 'already_verified'].includes(outcome)) throw new Error('wallet_mandate_write_unconfirmed');
   return { status: 'authorized', verifiedExpiresAt: iso(expires) };
 }
