@@ -35,6 +35,7 @@ Object.assign(process.env,testEnv);
 function fixture() {
   const state = {
     consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [],
+    pendingDebit: null, lastRecharge: null,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
@@ -53,11 +54,18 @@ function fixture() {
       return {
         select() { return this; },
         eq(key, value) { filters[key] = value; return this; },
+        order() { return this; },
+        is() { return this; },
+        not() { return this; },
+        limit() { return this; },
         async maybeSingle() {
           const row = {
             ai_wallet_auto_topup_consents: state.consent,
             ai_wallet_auto_topup_registrations: state.registration,
-            billing_subscriptions: state.currentlyOwned ? { id: 'paid-subscription', brand_id: owner.brandId, owner_user_id: owner.userId } : null
+            ai_wallet_auto_topup_reservations: state.pendingDebit || state.lastRecharge,
+            billing_subscriptions: state.currentlyOwned ? {
+              id: 'paid-subscription', brand_id: owner.brandId, owner_user_id: owner.userId, currency:'INR', paid_until:iso(now+3600)
+            } : null
           }[table];
           return { data: row && Object.entries(filters).every(([key,value]) => row[key] === value) ? row : null };
         }
@@ -72,7 +80,8 @@ function fixture() {
         assert.equal(args.p_cycle_cap,118000);
         if (state.registration) return { data: 'already_claimed' };
         state.consent = { id: owner.consentId, brand_id: owner.brandId, owner_user_id: owner.userId,
-          total_paise: 59000, currency: 'INR', disabled_at: null, provider_expires_at: null };
+          subscription_id:'paid-subscription', total_paise: 59000, net_paise:50000, tax_paise:9000,
+          threshold_paise:10000, cycle_cap_paise:118000, currency: 'INR', disabled_at: null, provider_expires_at: null };
         state.registration = { consent_id: owner.consentId, created_at: iso(now), checkout_expires_at: iso(now+3600),
           mandate_expires_at: iso(expiry), provider_invoice_id: null, provider_order_id: null, provider_customer_id: null };
         return { data: 'claimed' };
@@ -109,6 +118,11 @@ async function verifyRegistration() {
   const link = await registration.create(request,deps);
   assert.equal(link.status,'awaiting_authorization');
   assert.equal(link.checkoutUrl,'https://rzp.io/rzp/TeviqQA');
+  assert.deepEqual(await registration.current(owner,deps),{
+    canRegister:true,consent:{consentId:owner.consentId,status:'awaiting_authorization',thresholdPaise:10000,
+      netPaise:50000,taxPaise:9000,totalPaise:59000,cycleCapPaise:118000,checkoutExpiresAt:iso(now+3600),
+      verifiedExpiresAt:null},pendingDebit:null,lastRecharge:null
+  });
   assert.deepEqual(deps.state.createCalls[0],{
     customer:{name:request.name,email:request.email,contact:request.contact},
     type:'link',amount:100,currency:'INR',description:'Teviq prepaid wallet Auto Top-up',receipt,expire_by:now+3600,
@@ -118,6 +132,7 @@ async function verifyRegistration() {
   assert.deepEqual(await registration.create(request,deps),link);
   assert.equal(deps.state.createCalls.length,1);
   await assert.rejects(registration.refresh({...owner,userId:'other'},deps),/not_found/);
+  await assert.rejects(registration.current({...owner,userId:'other'},deps),/not_found/);
   deps.state.currentlyOwned = false;
   await assert.rejects(registration.refresh(owner,deps),/not_found/);
   deps.state.currentlyOwned = true;

@@ -53,6 +53,14 @@ function receipt(consentId) {
   return 'wr_' + consentId.toLowerCase().replaceAll('-', '');
 }
 
+async function ownerSubscription(db, { brandId, userId }) {
+  const subscription = await result(db.from('billing_subscriptions')
+    .select('id,currency,paid_until,review_required,renewal_charge_review_required,subscription_refund_review_required')
+    .eq('brand_id', brandId).eq('owner_user_id', userId).maybeSingle());
+  if (!subscription) throw problem('wallet_mandate_not_found', 404);
+  return subscription;
+}
+
 async function readRegistration(db, { brandId, userId, consentId }) {
   const consent = await result(db.from('ai_wallet_auto_topup_consents')
     .select('id,brand_id,owner_user_id,threshold_paise,total_paise,cycle_cap_paise,currency,disabled_at,verified_at,provider_expires_at')
@@ -60,13 +68,52 @@ async function readRegistration(db, { brandId, userId, consentId }) {
   if (!consent) throw problem('wallet_mandate_not_found', 404);
 
   // Revalidate current ownership as well as the immutable consent owner.
-  const subscription = await result(db.from('billing_subscriptions').select('id').eq('brand_id', brandId)
-    .eq('owner_user_id', userId).maybeSingle());
-  if (!subscription) throw problem('wallet_mandate_not_found', 404);
+  await ownerSubscription(db, { brandId, userId });
   const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('*')
     .eq('consent_id', consentId).maybeSingle());
   if (!registration) throw problem('wallet_mandate_not_found', 404);
   return { consent, registration };
+}
+
+async function current(input, { db } = dependencies(input.brandId)) {
+  const subscription = await ownerSubscription(db, input);
+  const { brandId, userId } = input;
+  const [consent, pending, last] = await Promise.all([
+    result(db.from('ai_wallet_auto_topup_consents')
+      .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at')
+      .eq('brand_id', brandId).eq('owner_user_id', userId).eq('subscription_id', subscription.id)
+      .order('disabled_at', { ascending: false, nullsFirst: true }).order('consented_at', { ascending: false })
+      .limit(1).maybeSingle()),
+    result(db.from('ai_wallet_auto_topup_reservations').select('total_paise,dispatch_claimed_at,financial_review_at,recovery_review_at')
+      .eq('brand_id', brandId).is('released_at', null).is('completed_at', null).limit(1).maybeSingle()),
+    result(db.from('ai_wallet_auto_topup_reservations').select('net_paise,total_paise,completed_at')
+      .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle())
+  ]);
+  const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
+    .select('checkout_expires_at,provider_invoice_id').eq('consent_id', consent.id).maybeSingle());
+  const now = Date.now();
+  const canRegister = subscription.currency === 'INR' && Date.parse(subscription.paid_until) > now &&
+    !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
+  let status = 'off';
+  if (consent) {
+    if (consent.disabled_at) status = 'disabled';
+    else if (consent.verified_at) status = Date.parse(consent.provider_expires_at) > now ? 'authorized' : 'expired';
+    else if (registration && Date.parse(registration.checkout_expires_at) <= now) status = 'expired';
+    else status = registration?.provider_invoice_id ? 'awaiting_authorization' : 'creation_unconfirmed';
+  }
+  return {
+    canRegister,
+    consent: consent ? {
+      consentId: consent.id, status, thresholdPaise: Number(consent.threshold_paise), netPaise: Number(consent.net_paise),
+      taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
+      checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at
+    } : null,
+    pendingDebit: pending ? {
+      totalPaise: Number(pending.total_paise),
+      status: pending.financial_review_at || pending.recovery_review_at ? 'review' : pending.dispatch_claimed_at ? 'submitted' : 'reserved'
+    } : null,
+    lastRecharge: last ? { totalPaise: Number(last.total_paise), netPaise: Number(last.net_paise), completedAt: last.completed_at } : null
+  };
 }
 
 function verifyProviderDetails(consent, registration, invoice, order) {
@@ -213,4 +260,4 @@ async function create(input, deps = dependencies(input.brandId)) {
   return refresh(input, deps);
 }
 
-module.exports = { enabled, dependencies, quote, create, refresh };
+module.exports = { enabled, dependencies, ownerSubscription, quote, current, create, refresh };

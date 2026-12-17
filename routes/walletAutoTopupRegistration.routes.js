@@ -33,7 +33,17 @@ router.get('/:brandId/quote', async (req, res) => {
     return res.sendStatus(400);
   }
   try {
+    const { db } = service.dependencies(req.params.brandId);
+    await service.ownerSubscription(db, { brandId: req.params.brandId, userId: req.auth.userId });
     return res.json({ quote: service.quote(Number(amount)) });
+  } catch (error) {
+    return respondError(res, error);
+  }
+});
+
+router.get('/:brandId/current', async (req, res) => {
+  try {
+    return res.json(await service.current({ brandId: req.params.brandId, userId: req.auth.userId }));
   } catch (error) {
     return respondError(res, error);
   }
