@@ -19,8 +19,8 @@ function fixture() {
     notes: { teviq_wallet_customer: record.provider_customer_id, teviq_wallet_max: '50000',
       teviq_wallet_expiry: String(Date.parse(record.mandate_expires_at) / 1000), teviq_wallet_frequency: 'as_presented' } };
   const payment = { id: 'pay_QA', order_id: order.id, customer_id: record.provider_customer_id, captured: true, status: 'captured',
-    currency: 'INR', method: 'upi', amount: 100, amount_refunded: 0, created_at: now - 2, token_id: 'token_QA' };
-  const token = { id: 'token_QA', method: 'upi', recurring: true, recurring_details: { status: 'confirmed' },
+    currency: 'INR', method: 'upi', amount: 100, amount_refunded: 0, created_at: now - 2, token_id: 'token_QA$1' };
+  const token = { id: 'token_QA$1', method: 'upi', recurring: true, recurring_details: { status: 'confirmed' },
     expired_at: Date.parse(record.mandate_expires_at) / 1000, created_at: now - 2 };
   const db = { async rpc(method, args) {
     claims.push([method, args]);
@@ -91,7 +91,7 @@ async function run() {
   assert.equal((await standard.readVerifiedAuthorization(f.deps.gateway, history, f.record)).id, f.payment.id);
   const disabled = { ...consent, disabled_at: iso(now - 1) };
   assert.deepEqual(await verify({}, disabled), { status: 'late_revocation_pending' });
-  assert.deepEqual(f.cancellations, [['cust_QA', 'token_QA']]);
+  assert.deepEqual(f.cancellations, [['cust_QA', 'token_QA$1']]);
   assert.equal(f.claims.at(-2)[1].p_token, null);
   assert.deepEqual(await verify({}, disabled), { status: 'late_revocation_pending' });
   assert.equal(f.cancellations.length, 1);
