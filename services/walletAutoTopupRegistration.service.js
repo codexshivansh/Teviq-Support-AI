@@ -361,7 +361,8 @@ async function openStandardCheckout(input, deps = dependencies(input.brandId)) {
     ...await standard.inspect(input, consent, registration, deps, true) };
 }
 
-async function reconcileStandardCapture(orderId, paymentId, { db, gateway, deferLateRevocation }, env = process.env) {
+async function reconcileStandardCapture(orderId, paymentId, { db, gateway, deferLateRevocation, recoverLateCheckout },
+  env = process.env) {
   const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
   if (!enabled(brandId, env)) return 'unmatched';
   const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('consent_id')
@@ -371,9 +372,16 @@ async function reconcileStandardCapture(orderId, paymentId, { db, gateway, defer
     .eq('id', registration.consent_id).eq('brand_id', brandId).maybeSingle());
   if (!consent) throw problem('wallet_mandate_not_found', 404);
   const input = { brandId, userId: consent.owner_user_id, consentId: registration.consent_id, expectedPaymentId: paymentId };
-  if (consent.disabled_at && consent.verified_at) return 'closed';
+  if (consent.disabled_at && consent.verified_at && !recoverLateCheckout) return 'closed';
   const scoped = await readRegistration(db, input);
-  return (await standard.inspect(input, scoped.consent, scoped.registration, { db, gateway, deferLateRevocation })).status;
+  if (recoverLateCheckout && (scoped.consent.verified_at || !scoped.registration.checkout_opened_at ||
+      (!scoped.consent.disabled_at && !scoped.registration.late_payment_id &&
+        Date.parse(scoped.registration.checkout_expires_at) > Date.now()))) {
+    return 'unchanged';
+  }
+  const state = await standard.inspect(input, scoped.consent, scoped.registration, { db, gateway, deferLateRevocation });
+  if (recoverLateCheckout) return state.lateMandateClosed ? 'confirmed' : 'pending';
+  return state.status;
 }
 
 async function verifiedRegistrationState(input, { db, gateway }, consent, registration, invoice, order) {

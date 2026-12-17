@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { createHash } = require('node:crypto');
 const standard = require('../services/walletStandardCheckout.service');
+const { reconcileStandardCapture } = require('../services/walletAutoTopupRegistration.service');
 
 const now = Math.floor(Date.now() / 1000);
 const iso = seconds => new Date(seconds * 1000).toISOString();
@@ -57,7 +58,56 @@ function fixture() {
   return { record, order, payment, token, claims, calls, cancellations, deps };
 }
 
+async function verifyMissedCapture() {
+  const f = fixture();
+  const ownerConsent = { ...consent, brand_id: input.brandId, owner_user_id: input.userId };
+  Object.assign(f.record, { consent_id: consent.id, checkout_opened_at: iso(now - 3) });
+  const env = { NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true',
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: input.brandId,
+    SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fixture' };
+  const reads = { ai_wallet_auto_topup_consents: ownerConsent, ai_wallet_auto_topup_registrations: f.record,
+    billing_subscriptions: { brand_id: input.brandId, owner_user_id: input.userId } };
+  f.deps.db.from = name => {
+    const matches = [];
+    return {
+      select() { return this; },
+      eq(key, value) { matches.push([key, value]); return this; },
+      async maybeSingle() {
+        const row = reads[name];
+        return { data: row && matches.every(([key, value]) => row[key] === value) ? row : null };
+      }
+    };
+  };
+  const poll = () => reconcileStandardCapture(f.order.id, null, { ...f.deps, recoverLateCheckout: true }, env);
+  const order = f.deps.gateway.order;
+  let orderReads = 0;
+  f.deps.gateway.order = id => { orderReads++; return order(id); };
+  assert.equal(await poll(), 'unchanged');
+  assert.equal(orderReads, 0);
+  ownerConsent.disabled_at = iso(now - 1);
+  Object.assign(f.order, { status: 'attempted', attempts: 1 });
+  f.payment.status = 'failed';
+  assert.equal(await poll(), 'pending');
+  assert.deepEqual(f.claims, []);
+  assert.deepEqual(f.cancellations, []);
+  Object.assign(f.order, { status: 'paid', amount_paid: 100, amount_due: 0 });
+  f.payment.status = 'captured';
+  assert.equal(await poll(), 'pending');
+  assert.equal(f.claims[0][0], 'verify_wallet_standard_checkout');
+  assert.equal(f.claims[0][1].p_payment, f.payment.id);
+  assert.equal(f.claims[0][1].p_token, null);
+  assert.deepEqual(f.cancellations, [['cust_QA', 'token_QA$1']]);
+  assert.equal(await poll(), 'pending');
+  assert.equal(f.cancellations.length, 1);
+  f.token.recurring_details.status = 'cancelled';
+  assert.equal(await poll(), 'confirmed');
+  assert.equal(f.claims.at(-1)[1].p_provider_status, 'cancelled');
+  assert.equal(f.cancellations.length, 1);
+}
+
 async function run() {
+  await verifyMissedCapture();
   const f = fixture();
   await standard.bind(input, consent, f.record, f.deps);
   assert.deepEqual(f.calls[0].mandateTerms, { max_amount: 50000, expire_at: f.token.expired_at, frequency: 'as_presented' });

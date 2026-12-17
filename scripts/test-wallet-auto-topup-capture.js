@@ -448,7 +448,8 @@ async function verifyLateMandateRecovery() {
   };
   const jobs = [
     { order_id: 'order_FirstLate', payment_id: 'pay_FirstLate' },
-    { order_id: 'order_SecondLate', payment_id: 'pay_SecondLate' }
+    { order_id: 'order_SecondLate', payment_id: 'pay_SecondLate' },
+    { order_id: 'order_WithoutWebhook', payment_id: null }
   ];
   const recovered = [];
   const reports = [];
@@ -470,7 +471,7 @@ async function verifyLateMandateRecovery() {
         verifiedClaims++;
         return { data: verifiedJobs };
       }
-      assert.equal(name, 'claim_late_wallet_mandate_recovery');
+      assert.equal(name, 'claim_unresolved_wallet_checkout_recovery');
       claims++;
       return { data: claims === 1 ? jobs : [] };
     }
@@ -480,9 +481,10 @@ async function verifyLateMandateRecovery() {
     recovered.push({ order_id: order, payment_id: payment });
     assert.equal(deps.db, db);
     assert.equal(deps.gateway, gateway);
+    assert.equal(deps.recoverLateCheckout, true);
     assert.equal(recoveryEnv, env);
     if (order === jobs[0].order_id) throw new Error('private late provider error');
-    return 'disabled';
+    return payment ? 'confirmed' : 'pending';
   };
   const reconcileVerifiedMandate = async (input, deps) => {
     assert.equal(input.brandId, env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND);
@@ -497,7 +499,7 @@ async function verifyLateMandateRecovery() {
   assert.equal(worker.drain(), lateRun);
   assert.deepEqual(await lateRun, {
     debits: { recovered: 0, pending: 0, errors: 1 },
-    lateMandates: { recovered: 1, pending: 0, errors: 1 },
+    lateMandates: { recovered: 1, pending: 1, errors: 1 },
     verifiedMandates: { recovered: 1, pending: 1, errors: 0 }
   });
   assert.equal(claims, 1);

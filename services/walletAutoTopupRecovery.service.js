@@ -56,12 +56,8 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
   }
 
   function recoverLateMandates() {
-    return recoverMandates('claim_late_wallet_mandate_recovery', 'Late mandate', async job => {
-      const state = await reconcileLateMandate(job.order_id, job.payment_id, deps, env);
-      if (state === 'disabled') return 'confirmed';
-      if (state === 'late_revocation_pending') return 'pending';
-      throw new Error('Unexpected late mandate recovery state');
-    });
+    return recoverMandates('claim_unresolved_wallet_checkout_recovery', 'Late mandate', job =>
+      reconcileLateMandate(job.order_id, job.payment_id, { ...deps, recoverLateCheckout: true }, env));
   }
 
   function recoverVerifiedMandates() {
