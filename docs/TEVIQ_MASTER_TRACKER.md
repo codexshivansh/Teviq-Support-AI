@@ -31,6 +31,8 @@ On Render `31194c9`, the authenticated registration and quote routes still retur
 
 Same-plan renewal recovery now verifies the bound replacement and its first captured invoice after a missed authorization update. Isolated Supabase applied `20261217222233`. The billing suite, staging rollback and real PostgreSQL contention passed. A provider-originated scheduled renewal still needs acceptance under G1-02. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render served `0f1e7db`. The deployed reconciliation checked three provider-backed subscriptions. Six disabled synthetic workspaces with no Razorpay mandate were counted as pending. Isolated read-back found no open replacement and the wallet recovery and issue scan steps passed. Keep genuine provider creation recovery eligible when correcting scheduler treatment of closed synthetic workspaces. [Hosted reconciliation run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50173166095)
+
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
 Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
