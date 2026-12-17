@@ -45,6 +45,8 @@ Hosted Website wallet funding passed on isolated Render `17ec11f`. Two real Groq
 
 Included-first settlement now corrects prepaid usage when an overlapping hold releases eligible included tokens. Isolated Supabase applied both migrations. A real hosted 625-token Website reply and a delayed synthetic Instagram settlement restored exactly 124,375 subpaise once. Local billing, real PostgreSQL contention, and staging rollback checks passed. Auto Top-up waits when a possible correction could invalidate the balance trigger. [Concurrent funding correction](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#concurrent-funding-correction)
 
+Durable Groq receipt recovery is deployed on isolated Render `b22e0ba` and Supabase migration `20261217214936`. Staging scheduler jobs 11 and 12 settled a synthetic 128-token receipt once and confirmed replay did not post another debit. A separate real 594-token completion matched both provider identifiers and the normal settlement records. Reservations lacking exact evidence remain held for review. [AI usage recovery](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
