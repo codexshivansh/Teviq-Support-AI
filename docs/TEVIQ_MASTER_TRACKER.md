@@ -43,6 +43,8 @@ Render staging served wallet cancellation recovery on `7bd8150`. The deployed we
 
 Isolated Supabase applied `20261217224851`. Both Auto Top-up enrollment paths now wait for provider-confirmed revocation or the verified expiry of any previously disabled live mandate. Billing surfaces the prior mandate that needs checking, including older records after a later cancellation. Full billing regressions, 14 browser scenarios, 16 dashboard unit tests, and PostgreSQL contention checks passed. External authorization and revocation acceptance remains open. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render staging served `cb0382a` and the canonical Vercel staging alias served dashboard `35c9816` on preview `dpl_BNXWkEFYMcZztVD72qCje5C1ybxj`. The authenticated wallet enrollment and quote endpoints remained gated at HTTP 503. [Vercel staging deployment](https://vercel.com/teviq-ai/teviq-support-ai-dashboard/BNXWkEFYMcZztVD72qCje5C1ybxj)
+
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
 Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
