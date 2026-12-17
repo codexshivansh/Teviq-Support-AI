@@ -17,6 +17,7 @@ declare
   consent_id uuid;
   cycle_id uuid;
   reservation_id uuid;
+  replacement_id uuid;
   checkout_created timestamptz;
   checkout_expires timestamptz;
   mandate_expires timestamptz;
@@ -30,12 +31,16 @@ begin
     or has_function_privilege('authenticated','public.reconcile_wallet_mandate_revocation(uuid,text,text,text,text,boolean)','execute')
     or not has_function_privilege('service_role','public.reconcile_wallet_mandate_revocation(uuid,text,text,text,text,boolean)','execute')
   then raise exception 'Unexpected wallet revocation grants'; end if;
+  if has_function_privilege('authenticated','public.wallet_auto_topup_pending_mandate_revocation(text,text,uuid)','execute')
+    or not has_function_privilege('service_role','public.wallet_auto_topup_pending_mandate_revocation(text,text,uuid)','execute')
+  then raise exception 'Unexpected wallet replacement lookup grants'; end if;
 
-  foreach scenario in array array['reserved','submitted','owner-disabled']
+  foreach scenario in array array['reserved','submitted','owner-disabled','expired']
   loop
     subscription_id := gen_random_uuid();
     consent_id := gen_random_uuid();
     reservation_id := gen_random_uuid();
+    replacement_id := gen_random_uuid();
     suffix := replace(subscription_id::text, '-', '');
     brand := 'qa-wallet-revoked-' || suffix;
     owner_id := 'qa-wallet-owner-' || suffix;
@@ -73,7 +78,7 @@ begin
     if scenario = 'submitted' and public.claim_wallet_auto_topup_recurring_payment(
       reservation_id,brand,debit_order,customer,token,notice_id,delivered_at
     ) <> 'claimed' then raise exception 'Could not prepare a claimed debit'; end if;
-    if scenario = 'owner-disabled' then
+    if scenario in ('owner-disabled','expired') then
       perform public.disable_wallet_auto_topup(consent_id,brand,owner_id);
       disabled_by_expected := owner_id;
     else
@@ -81,6 +86,32 @@ begin
     end if;
 
     set local role service_role;
+    if scenario = 'owner-disabled' then
+      if public.wallet_auto_topup_pending_mandate_revocation(brand,owner_id,null) is distinct from consent_id
+        or public.wallet_auto_topup_pending_mandate_revocation(brand,'foreign-owner',null) is not null
+        or public.wallet_auto_topup_setup_block(brand,owner_id,null) is distinct from 'earlier_mandate_revocation_unconfirmed'
+        or public.claim_wallet_auto_topup_registration(replacement_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
+          'wallet-auto-topup-v1') is distinct from 'earlier_mandate_revocation_unconfirmed'
+        or public.claim_wallet_standard_checkout(replacement_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
+          'wallet-auto-topup-v1') is distinct from 'earlier_mandate_revocation_unconfirmed'
+      then raise exception 'An unconfirmed prior mandate allowed a replacement or a cross-owner read'; end if;
+      if exists (select 1 from public.ai_wallet_auto_topup_consents c where c.id=replacement_id)
+      then raise exception 'Unexpected replacement consent while cancellation pending'; end if;
+    end if;
+    if scenario = 'expired' then
+      reset role;
+      update public.ai_wallet_auto_topup_consents
+        set consented_at=trial_end,provider_authorized_at=trial_end,verified_at=trial_end,
+            provider_expires_at=trial_end+interval '1 hour' where id=consent_id;
+      set local role service_role;
+      if public.wallet_auto_topup_pending_mandate_revocation(brand,owner_id,null) is not null
+        or public.wallet_auto_topup_setup_block(brand,owner_id,null) is not null
+        or public.claim_wallet_standard_checkout(replacement_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
+          'wallet-auto-topup-v1') is distinct from 'claimed'
+      then raise exception 'A previously verified expiry should permit a replacement'; end if;
+      reset role;
+      continue;
+    end if;
     if scenario = 'reserved' then
       begin
         perform public.reconcile_wallet_mandate_revocation(consent_id,brand,'other-owner',customer,token,true);
@@ -114,6 +145,11 @@ begin
     if scenario = 'reserved' and public.claim_wallet_auto_topup_recurring_payment(
       reservation_id,brand,debit_order,customer,token,notice_id,delivered_at
     ) <> 'closed' then raise exception 'Revoked consent allowed dispatch'; end if;
+    if scenario = 'owner-disabled' and (
+      public.wallet_auto_topup_setup_block(brand,owner_id,null) is not null
+      or public.claim_wallet_standard_checkout(replacement_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
+        'wallet-auto-topup-v1') is distinct from 'claimed'
+    ) then raise exception 'Provider-confirmed revocation should permit a replacement'; end if;
     perform public.reconcile_wallet_mandate_revocation(consent_id,brand,owner_id,customer,token,true);
     if not exists (select 1 from public.ai_wallet_auto_topup_consents c where c.id=consent_id and c.provider_revoked_at=revoked_at)
       or not exists (select 1 from public.ai_wallet_auto_topup_reservations r where r.id=reservation_id

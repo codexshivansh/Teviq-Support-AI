@@ -58,7 +58,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-billing-reconciliation-queue.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS staging billing queue excludes closed provider-free fixtures before the limit and preserves recovery evidence');
+ await db.exec(fs.readFileSync('supabase/migrations/20261217195933_share_auto_topup_checkout_closure_gate.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217223934_reconcile_provider_revoked_wallet_mandates.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217224851_fence_replacement_wallet_mandate_during_revocation.sql','utf8'));
  await db.exec('begin');
  await db.exec(fs.readFileSync('scripts/test-provider-revoked-wallet-mandates.sql','utf8'));
  await db.exec('rollback');
@@ -452,7 +454,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    await db.exec('set local role authenticated');
    await claimRegistration();
  },/permission denied/);
- await expectUpgradeRejection(()=>claimRegistration('another-owner'),/query returned no rows/);
+ await expectUpgradeRejection(()=>claimRegistration('another-owner'),{code:'P0002'});
  await expectUpgradeRejection(()=>claimRegistration('upgrade-owner',58000),/cap_below_recharge/);
  await db.query("update billing_subscriptions set paid_until=clock_timestamp()-interval '1 second' where id=$1",[upgradeSubscription]);
  assert.equal(await claimRegistration(),'paid_cycle_required');
@@ -487,7 +489,6 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await cancelRegistration(),'already_closed');
  assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'claimed','exact provider closure unlocks a replacement before expiry');
  await db.exec('rollback to savepoint automatic_registration; release savepoint automatic_registration');
- await db.exec(fs.readFileSync('supabase/migrations/20261217195933_share_auto_topup_checkout_closure_gate.sql','utf8'));
  await db.exec('savepoint wallet_direct_registration');
  const directId = randomUUID();
  const setupBlock = (owner = 'upgrade-owner') => db.query(

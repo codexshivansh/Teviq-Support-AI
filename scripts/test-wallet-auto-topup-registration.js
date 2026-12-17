@@ -66,7 +66,7 @@ function fixture() {
         limit() { return this; },
         async maybeSingle() {
           const row = {
-            ai_wallet_auto_topup_consents: state.consent,
+            ai_wallet_auto_topup_consents: filters.id && filters.id === state.blockingConsent?.id ? state.blockingConsent : state.consent,
             ai_wallet_auto_topup_registrations: state.registration,
             ai_wallet_auto_topup_reservations: distinctFromNull === 'uncredited_refund_payment_id'
               ? state.lastUncreditedRefund : distinctFromNull === 'completed_at' ? state.lastRecharge : state.pendingDebit,
@@ -85,10 +85,15 @@ function fixture() {
         assert.equal(args.p_excluding,null);
         return { data: state.setupBlock };
       }
+      if (name === 'wallet_auto_topup_pending_mandate_revocation') {
+        assert.equal(args.p_excluding,null);
+        return { data: state.blockingConsent?.id ?? null };
+      }
       assert.equal(args.p_id,owner.consentId);
       if (name === 'claim_wallet_auto_topup_registration') {
         assert.equal(args.p_total,59000);
         assert.equal(args.p_cycle_cap,118000);
+        if (state.setupBlock) return { data: state.setupBlock };
         if (state.registration) return { data: 'already_claimed' };
         state.consent = { id: owner.consentId, brand_id: owner.brandId, owner_user_id: owner.userId,
           subscription_id:'paid-subscription', total_paise: 59000, net_paise:50000, tax_paise:9000,
@@ -345,6 +350,30 @@ async function verifyUnopenedCheckoutStatus() {
   assert.equal(closed.consent.registrationCheckout, 'closed');
 }
 
+async function verifyPriorMandateFence() {
+  const deps = fixture();
+  await registration.create(request,deps);
+  Object.assign(deps.state.consent,{
+    verified_at:iso(now),disabled_at:iso(now+1),provider_revoked_at:iso(now+1),provider_expires_at:iso(expiry)
+  });
+  deps.state.blockingConsent = {
+    ...deps.state.consent,id:'a82b0000-0000-4000-8000-000000000002',provider_revoked_at:null
+  };
+  deps.state.setupBlock='earlier_mandate_revocation_unconfirmed';
+  const status=await registration.current(owner,deps);
+  assert.equal(status.canRegister,false);
+  assert.equal(status.setupBlock,'earlier_mandate_revocation_unconfirmed');
+  assert.equal(status.consent.consentId,deps.state.blockingConsent.id);
+  assert.equal(status.consent.mandateCancellation,'unconfirmed');
+  await assert.rejects(registration.create(request,deps),/earlier_mandate_revocation_unconfirmed/);
+  assert.equal(deps.state.createCalls.length,1);
+
+  deps.state.blockingConsent.owner_user_id='previous-owner';
+  const scoped=await registration.current(owner,deps);
+  assert.equal(scoped.canRegister,false);
+  assert.equal(scoped.consent.consentId,owner.consentId);
+}
+
 async function verifyRoutes() {
   const ownerRoutes = require('../middleware/brandAccess.middleware');
   ownerRoutes.requireBrandAccess = (req,res,next) => req.auth.userId === owner.userId ? next() : res.sendStatus(403);
@@ -466,6 +495,7 @@ async function verifyProviderCancellation() {
   await verifyRegistration();
   await verifyDisable();
   await verifyUnopenedCheckoutStatus();
+  await verifyPriorMandateFence();
   await verifyGateway();
   await verifyRoutes();
   await verifyProviderCancellation();

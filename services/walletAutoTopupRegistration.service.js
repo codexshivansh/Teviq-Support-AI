@@ -13,6 +13,7 @@ const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const CUSTOMER_ID = /^cust_[A-Za-z0-9]+$/;
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
 const TOKEN_ID = /^token_[A-Za-z0-9$]+$/;
+const CONSENT_SUMMARY = 'id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at';
 
 function enabled(brandId, env = process.env) {
   return reconciliationEnabled(env) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED === 'true' &&
@@ -83,9 +84,9 @@ async function readRegistration(db, { brandId, userId, consentId }) {
 async function current(input, { db } = dependencies(input.brandId)) {
   const subscription = await ownerSubscription(db, input);
   const { brandId, userId } = input;
-  const [consent, pending, last, refund, setupBlock] = await Promise.all([
+  const [latest, pending, last, refund, setupBlock] = await Promise.all([
     result(db.from('ai_wallet_auto_topup_consents')
-      .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at')
+      .select(CONSENT_SUMMARY)
       .eq('brand_id', brandId).eq('owner_user_id', userId).eq('subscription_id', subscription.id)
       .order('disabled_at', { ascending: false, nullsFirst: true }).order('consented_at', { ascending: false })
       .limit(1).maybeSingle()),
@@ -99,6 +100,17 @@ async function current(input, { db } = dependencies(input.brandId)) {
     result(db.rpc('wallet_auto_topup_setup_block', { p_brand: brandId, p_owner: userId, p_excluding: null }))
   ]);
   if (setupBlock === 'not_found') throw problem('wallet_mandate_not_found', 404);
+  let consent = latest;
+  if (setupBlock === 'earlier_mandate_revocation_unconfirmed' && (!latest || latest.disabled_at)) {
+    const previous = await result(db.rpc('wallet_auto_topup_pending_mandate_revocation', {
+      p_brand: brandId, p_owner: userId, p_excluding: null
+    }));
+    if (previous && previous !== latest?.id) {
+      consent = await result(db.from('ai_wallet_auto_topup_consents').select(CONSENT_SUMMARY)
+        .eq('id', previous).eq('brand_id', brandId).eq('owner_user_id', userId)
+        .eq('subscription_id', subscription.id).maybeSingle()) || latest;
+    }
+  }
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
     .select('checkout_expires_at,provider_order_id,checkout_kind,checkout_opened_at,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
   const now = Date.now();
@@ -431,6 +443,7 @@ async function create(input, deps = dependencies(input.brandId)) {
   if (claim === 'paid_cycle_required') throw problem('wallet_mandate_paid_cycle_required');
   if (claim === 'earlier_registration_unresolved') throw problem('wallet_mandate_earlier_registration_unresolved');
   if (claim === 'earlier_standard_checkout_unresolved') throw problem('wallet_mandate_earlier_standard_checkout_unresolved');
+  if (claim === 'earlier_mandate_revocation_unconfirmed') throw problem('wallet_mandate_earlier_mandate_revocation_unconfirmed');
   if (claim === 'already_claimed' || claim === 'closed') return refresh(input, deps);
   if (claim !== 'claimed') throw problem('wallet_mandate_claim_unconfirmed', 503);
 
