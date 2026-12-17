@@ -32,7 +32,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217075245_accept_razorpay_recurring_token_format.sql','20261217075811_recover_pending_wallet_auto_topup_debits.sql',
    '20261217080443_record_wallet_auto_topup_financial_reviews.sql',
    '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql',
-   '20261217082232_bind_wallet_auto_topup_registration_links.sql']) {
+   '20261217082232_bind_wallet_auto_topup_registration_links.sql',
+   '20261217084200_verify_wallet_auto_topup_predebit_notices.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -453,7 +454,30 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await expectUpgradeRejection(()=>bindTopup({brand:'other'}),/query returned no rows/);
  await expectUpgradeRejection(()=>bindTopup({receipt:'wrong'}),/order_evidence_mismatch/);
  await expectUpgradeRejection(()=>bindTopup({total:50000}),/order_evidence_mismatch/);
- assert.equal(await bindTopup(),'bound');
+ const noticeClaim=async (brand='upgrade-qa', token='token_Topup$First')=>(await db.query(
+   "select status, payment_after::text from claim_wallet_auto_topup_notice($1,$2,'cust_Topup',$3)",
+   [secondDebitId,brand,token])).rows[0];
+ const recordNotice=async ({receipt='wa_'+secondDebitId.replaceAll('-',''), total=59000,
+   paymentAfter, deliveredAt=null, notice='notification_TopupSecond', token='token_Topup$First'}={})=>(await db.query(
+   "select record_wallet_auto_topup_notice($1,'upgrade-qa',$2,$3,$4,'INR',$5,$6,$7,$8) as status",
+   [secondDebitId,topupOrder,receipt,total,notice,token,paymentAfter,deliveredAt])).rows[0].status;
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await noticeClaim();
+ },/permission denied/);
+ await expectUpgradeRejection(()=>noticeClaim('other'),/query returned no rows/);
+ assert.equal((await noticeClaim('upgrade-qa','token_wrong')).status,'authorization_required');
+ await db.query("update billing_subscriptions set paid_until=clock_timestamp()+interval '24 hours' where id=$1",[upgradeSubscription]);
+ assert.equal((await noticeClaim()).status,'paid_cycle_required');
+ await db.query('update billing_subscriptions set paid_until=$2 where id=$1',[upgradeSubscription,secondQuote.period_end]);
+ const pdn = await noticeClaim();
+ assert.equal(pdn.status,'claimed');
+ assert.deepEqual(await noticeClaim(),{status:'reconciliation_required',payment_after:pdn.payment_after});
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:Number(pdn.payment_after)+1}),/notice_evidence_mismatch/);
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:pdn.payment_after,token:'token_wrong'}),/notice_evidence_mismatch/);
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:pdn.payment_after,total:58000}),/notice_evidence_mismatch/);
+ assert.equal(await recordNotice({paymentAfter:pdn.payment_after}),'delivery_pending');
+ assert.equal(await claimTopup(),'notice_required');
  assert.equal(await bindTopup(),'already_bound');
  await expectUpgradeRejection(()=>bindTopup({orderId:'order_Replacement'}),/order_conflict/);
  await expectUpgradeRejection(()=>postTopup(),/capture_evidence_mismatch/);
@@ -470,6 +494,27 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("insert into ai_spending_policies(brand_id,cycle_cap_subpaise) values('upgrade-qa',0)");
  assert.equal(await claimTopup(),'spending_cap_reached');
  await db.query("delete from ai_spending_policies where brand_id='upgrade-qa'");
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:pdn.payment_after,notice:'notification_Changed'}),/notice_evidence_conflict/);
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:pdn.payment_after,deliveredAt:Math.floor(Date.now()/1000)+60}),/notice_evidence_mismatch/);
+ const liveDelivery=Math.floor(Date.now()/1000);
+ assert.equal(await recordNotice({paymentAfter:pdn.payment_after,deliveredAt:liveDelivery}),'delivered');
+ assert.equal(await claimTopup(),'notice_waiting','recent delivery cannot dispatch');
+
+ // Age the recorded provider claim and vary delivery relative to its due time.
+ const ago=Math.floor(Date.now()/1000)-26*3600;
+ const early=ago+90000;
+ await db.query(`update ai_wallet_auto_topup_reservations set
+   reserved_at=to_timestamp($2), notice_create_claimed_at=to_timestamp($2), notice_payment_after=$3,
+   notice_delivered_at=extract(epoch from clock_timestamp())::bigint - 23*3600 where id=$1`,[secondDebitId,ago,early]);
+ assert.equal(await claimTopup(),'notice_waiting','elapsed scheduled time cannot override 24 hours from actual delivery');
+ const maturedDelivery=ago+30;
+ await db.query(`update ai_wallet_auto_topup_reservations set notice_delivered_at=$2,
+   notice_verified_at=clock_timestamp()-interval '1 minute' where id=$1`,[secondDebitId,maturedDelivery]);
+ assert.equal(await claimTopup(),'notice_read_required');
+ await expectUpgradeRejection(()=>recordNotice({paymentAfter:early,deliveredAt:maturedDelivery+1}),/notice_evidence_conflict/);
+ assert.equal(await recordNotice({paymentAfter:early}),'delivery_pending');
+ assert.equal(await claimTopup(),'notice_read_required','pending read must not refresh delivered evidence');
+ assert.equal(await recordNotice({paymentAfter:early,deliveredAt:maturedDelivery}),'delivered');
  assert.equal(await claimTopup(),'claimed');
  assert.equal(await claimTopup(),'reconciliation_required');
  const recoveryLease=randomUUID(), nextRecoveryLease=randomUUID();
@@ -482,7 +527,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    await claimTopupRecovery(recoveryLease);
  },/permission denied/);
  assert.deepEqual(await claimTopupRecovery(recoveryLease),[],'leave the immediate provider attempt time to finish');
- await db.query(`update ai_wallet_auto_topup_reservations set reserved_at=clock_timestamp()-interval '26 hours',
+ await db.query(`update ai_wallet_auto_topup_reservations set reserved_at=clock_timestamp()-interval '27 hours',
    provider_order_bound_at=clock_timestamp()-interval '25 hours',
    dispatch_claimed_at=clock_timestamp()-interval '24 hours 1 minute',
    recovery_next_at=clock_timestamp() where id=$1`,[secondDebitId]);

@@ -28,6 +28,16 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return { status: 'cancelled' };
     },
     createOrder: ({ id, amount_paise, currency }) => request('orders', { amount: amount_paise, currency, receipt: id, partial_payment: false }),
+    createWalletAutoTopupNoticeOrder({ receipt, total, token, paymentAfter }) {
+      if (!/^wa_[a-f0-9]{32}$/.test(receipt || '') || !/^token_[A-Za-z0-9$]+$/.test(token || '') ||
+          !Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(paymentAfter) || paymentAfter <= 0) {
+        throw new Error('invalid_wallet_auto_topup_notice_order');
+      }
+      return request('orders', {
+        amount: total, currency: 'INR', payment_capture: true, receipt,
+        notification: { token_id: token, payment_after: paymentAfter }
+      });
+    },
     createRegistrationLink: payload => request('subscription_registration/auth_links', payload),
     invoice: (invoiceId) => {
       if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
@@ -50,7 +60,7 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return request(`payments/${paymentId}`);
     },
     findOrdersByReceipt: async (receipt) => {
-      if (!/^[0-9a-f-]{36}$/i.test(receipt || '')) throw new Error('invalid_receipt');
+      if (!/^(?:[0-9a-f-]{36}|wa_[0-9a-f]{32})$/i.test(receipt || '')) throw new Error('invalid_receipt');
       const matches = [];
       for (let skip = 0; skip <= 1000; skip += 100) {
         const page = await request(`orders?receipt=${encodeURIComponent(receipt)}&count=100&skip=${skip}`);
