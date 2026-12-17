@@ -4,6 +4,7 @@ const express = require('express');
 const autoTopup = require('../services/walletAutoTopupCapture.service');
 const manual = require('../services/walletRecharge.service');
 const upgrades = require('../services/paidUpgradeWebhook.service');
+const { createRecoveryWorker, startWalletAutoTopupRecoveryWorker } = require('../services/walletAutoTopupRecovery.service');
 
 const orderId = 'order_AutoTopup';
 const paymentId = 'pay_AutoTopup';
@@ -193,7 +194,7 @@ async function verifyWebhook() {
     assert.equal(await send('payment.captured', 'order_Manual', 'pay_Manual'), 200);
     assert.equal(state.manualCalls, 1);
     state.payments[0].status = 'authorized';
-    assert.equal(await send('payment.captured'), 503);
+    assert.equal(await send('payment.captured'), 200);
     assert.deepEqual(state.posts, []);
     state.payments[0].status = 'captured';
     assert.equal(await send('payment.captured', orderId, 'pay_Foreign'), 503);
@@ -212,8 +213,63 @@ async function verifyWebhook() {
   }
 }
 
+async function verifyRecoveryWorker() {
+  const { state, db: captureDb, gateway } = fixture();
+  const outcomes = ['refund', 'unavailable', 'evidence_conflict', 'pending', 'settled'];
+  const jobs = outcomes.map((outcome, index) => ({ reservation_id: 'debit-' + index, order_id: orderId, outcome }));
+  const handled = [];
+  const reports = [];
+  let active;
+  let claims = 0;
+  const db = {
+    from: captureDb.from,
+    async rpc(name, input) {
+      if (name === 'post_verified_wallet_auto_topup_capture') return captureDb.rpc(name, input);
+      if (name === 'claim_wallet_auto_topup_recovery') {
+        claims++;
+        assert.equal(active, undefined);
+        const job = jobs.shift();
+        if (!job) return { data: [] };
+        active = { job, lease: input.p_lease };
+        return { data: [job] };
+      }
+      assert.equal(name, 'finish_wallet_auto_topup_recovery');
+      assert.deepEqual(input, { p_id: active.job.reservation_id, p_lease: active.lease, p_result: active.job.outcome });
+      handled.push(input.p_result);
+      active = undefined;
+      return { data: true };
+    }
+  };
+  const reconcile = async (id, hint, deps) => {
+    assert.equal(id, orderId);
+    assert.equal(hint, null, 'the worker can recover without a webhook payment ID');
+    assert.equal(deps.gateway, gateway);
+    switch (active.job.outcome) {
+      case 'refund': throw new Error('wallet_auto_topup_refund_requires_review');
+      case 'unavailable': throw new Error('private provider error that must not be logged');
+      case 'evidence_conflict': throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+      case 'pending': return 'pending';
+      default: return autoTopup.reconcile(id, hint, deps);
+    }
+  };
+  const worker = createRecoveryWorker({ db, gateway, reconcile, report: message => reports.push(message) });
+  await Promise.all([worker.drain(), worker.drain()]);
+  assert.equal(claims, 3);
+  assert.deepEqual(handled, outcomes.slice(0, 3));
+  assert.deepEqual(state.posts, []);
+  await worker.drain();
+  assert.deepEqual(handled, outcomes);
+  assert.deepEqual(state.posts, [expectedPost]);
+  assert.deepEqual(reports, []);
+  worker.stop();
+  await worker.drain();
+  assert.equal(claims, 6);
+  startWalletAutoTopupRecoveryWorker({ ...testEnv, NODE_ENV: 'production' })();
+}
+
 (async () => {
   await verifyService();
+  await verifyRecoveryWorker();
   await verifyWebhook();
-  console.log('PASS Auto Top-up signed webhook, independent order and mandate evidence, retries and capture fencing');
+  console.log('PASS Auto Top-up signed webhook, independent evidence, missed-webhook recovery and capture fencing');
 })().catch(error => { console.error(error); process.exitCode = 1; });

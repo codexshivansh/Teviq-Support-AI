@@ -1,0 +1,85 @@
+const { randomUUID } = require('node:crypto');
+const { createClient } = require('@supabase/supabase-js');
+const { createBillingGateway } = require('./billingGateway.service');
+const capture = require('./walletAutoTopupCapture.service');
+
+const WORK_PER_TICK = 3;
+const REVIEW_PAGE_SIZE = 50;
+const EVIDENCE_CONFLICTS = new Set([
+  'wallet_auto_topup_invalid_provider_identity',
+  'wallet_auto_topup_dispatch_unverified',
+  'wallet_auto_topup_order_evidence_mismatch',
+  'wallet_auto_topup_incomplete_payment_evidence',
+  'wallet_auto_topup_duplicate_capture',
+  'wallet_auto_topup_capture_evidence_mismatch'
+]);
+
+async function result(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data;
+}
+
+function createRecoveryWorker({ db, gateway, reconcile = capture.reconcile, report = console.error }) {
+  let running = false;
+  let stopped = false;
+
+  async function drain() {
+    if (running || stopped) return;
+    running = true;
+    try {
+      for (let index = 0; index < WORK_PER_TICK && !stopped; index++) {
+        const lease = randomUUID();
+        const [job] = await result(db.rpc('claim_wallet_auto_topup_recovery', { p_lease: lease }));
+        if (!job) break;
+
+        let outcome;
+        try {
+          const state = await reconcile(job.order_id, null, { db, gateway });
+          outcome = state === 'posted' || state === 'already_posted' ? 'settled'
+            : state === 'pending' ? 'pending' : 'evidence_conflict';
+        } catch (error) {
+          outcome = error?.message === 'wallet_auto_topup_refund_requires_review' ? 'refund'
+            : EVIDENCE_CONFLICTS.has(error?.message) ? 'evidence_conflict' : 'unavailable';
+        }
+        const saved = await result(db.rpc('finish_wallet_auto_topup_recovery', {
+          p_id: job.reservation_id, p_lease: lease, p_result: outcome
+        }));
+        if (!saved) report('[wallet-auto-topup-recovery] Lease completion unconfirmed');
+      }
+    } catch {
+      report('[wallet-auto-topup-recovery] Worker unavailable; outstanding leases can be reclaimed');
+    } finally {
+      running = false;
+    }
+  }
+
+  return { drain, stop: () => { stopped = true; } };
+}
+
+async function listRecoveryReviews(db) {
+  const rows = await result(db.from('ai_wallet_auto_topup_reservations')
+    .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at')
+    .is('completed_at', null).not('recovery_review_at', 'is', null)
+    .order('recovery_review_at', { ascending: true }).order('id', { ascending: true })
+    .limit(REVIEW_PAGE_SIZE + 1));
+  return { reviews: rows.slice(0, REVIEW_PAGE_SIZE), truncated: rows.length > REVIEW_PAGE_SIZE };
+}
+
+function startWalletAutoTopupRecoveryWorker(env = process.env) {
+  if (!capture.enabled(env)) return () => {};
+  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+    global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
+  });
+  const gateway = createBillingGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });
+  const worker = createRecoveryWorker({ db, gateway });
+  void worker.drain();
+  const timer = setInterval(() => void worker.drain(), 30000);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    worker.stop();
+  };
+}
+
+module.exports = { createRecoveryWorker, listRecoveryReviews, startWalletAutoTopupRecoveryWorker };

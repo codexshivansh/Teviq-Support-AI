@@ -28,7 +28,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261217072703_recover_paid_upgrade_authorization.sql','utf8'));
  for (const name of ['0076_verified_wallet_recharges.sql','20261217073300_wallet_auto_topup_consent.sql',
    '20261217073845_reserve_wallet_auto_topup_budget.sql','20261217074359_reconcile_wallet_auto_topup_debit.sql',
-   '20261217075245_accept_razorpay_recurring_token_format.sql']) {
+   '20261217075245_accept_razorpay_recurring_token_format.sql','20261217075811_recover_pending_wallet_auto_topup_debits.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -430,6 +430,37 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("delete from ai_spending_policies where brand_id='upgrade-qa'");
  assert.equal(await claimTopup(),'claimed');
  assert.equal(await claimTopup(),'reconciliation_required');
+ const recoveryLease=randomUUID(), nextRecoveryLease=randomUUID();
+ const claimTopupRecovery=async lease=>(await db.query(
+   'select * from claim_wallet_auto_topup_recovery($1)',[lease])).rows;
+ const finishTopupRecovery=async (lease,outcome)=>(await db.query(
+   'select finish_wallet_auto_topup_recovery($1,$2,$3) as saved',[secondDebitId,lease,outcome])).rows[0].saved;
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await claimTopupRecovery(recoveryLease);
+ },/permission denied/);
+ assert.deepEqual(await claimTopupRecovery(recoveryLease),[],'leave the immediate provider attempt time to finish');
+ await db.query(`update ai_wallet_auto_topup_reservations set reserved_at=clock_timestamp()-interval '26 hours',
+   provider_order_bound_at=clock_timestamp()-interval '25 hours',
+   dispatch_claimed_at=clock_timestamp()-interval '24 hours 1 minute',
+   recovery_next_at=clock_timestamp() where id=$1`,[secondDebitId]);
+ assert.deepEqual(await claimTopupRecovery(recoveryLease),[{reservation_id:secondDebitId,order_id:topupOrder}]);
+ assert.deepEqual(await claimTopupRecovery(nextRecoveryLease),[],'a second worker cannot claim an active read-back');
+ assert.equal(await finishTopupRecovery(nextRecoveryLease,'pending'),false);
+ assert.equal(await finishTopupRecovery(recoveryLease,'settled'),false,'a job cannot mark an unposted payment settled');
+ assert.equal(await finishTopupRecovery(recoveryLease,'pending'),true);
+ const getRecovery=async ()=>(await db.query(`select recovery_review_reason,recovery_review_at,recovery_next_at,
+   recovery_lease_id from ai_wallet_auto_topup_reservations where id=$1`,[secondDebitId])).rows[0];
+ const originalReview=await getRecovery();
+ assert.equal(originalReview.recovery_review_reason,'capture_pending_over_24h');
+ assert.ok(originalReview.recovery_next_at-originalReview.recovery_review_at>=1799000);
+ assert.deepEqual(await claimTopupRecovery(nextRecoveryLease),[]);
+ await db.query('update ai_wallet_auto_topup_reservations set recovery_next_at=clock_timestamp() where id=$1',[secondDebitId]);
+ assert.equal((await claimTopupRecovery(recoveryLease)).length,1);
+ await db.query("update ai_wallet_auto_topup_reservations set recovery_lease_until=clock_timestamp()-interval '1 second' where id=$1",
+   [secondDebitId]);
+ assert.equal((await claimTopupRecovery(nextRecoveryLease)).length,1,'restart can reclaim an expired read-back lease');
+ assert.equal(await finishTopupRecovery(recoveryLease,'pending'),false);
  assert.equal(await releaseTopup(secondDebitId),'reconciliation_required');
  await disableTopup(topupConsent);
  assert.equal((await db.query('select released_at from ai_wallet_auto_topup_reservations where id=$1',[secondDebitId])).rows[0].released_at,null);
@@ -438,6 +469,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("update billing_subscriptions set paid_until=clock_timestamp()-interval '1 hour' where id=$1",[upgradeSubscription]);
  assert.equal(await postTopup(),'posted','a verified in-flight capture funds the wallet after revocation and paid expiry');
  assert.equal(await postTopup(),'already_posted');
+ assert.equal(await finishTopupRecovery(nextRecoveryLease,'settled'),true);
+ assert.equal((await getRecovery()).recovery_lease_id,null);
+ assert.deepEqual(await claimTopupRecovery(recoveryLease),[],'a completed debit leaves the queue');
  await expectUpgradeRejection(()=>postTopup('pay_Different'),/payment_conflict/);
  assert.deepEqual((await db.query("select amount_subpaise::text from ai_credit_ledger where brand_id='upgrade-qa' and reference=$1",
    ['auto-topup:'+secondDebitId])).rows,[{amount_subpaise:'500000000'}]);
@@ -460,7 +494,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await claimTopup(finalDebit,'order_TopupThird','token_Topup$Third'),'closed');
  await manualTopup();
  await db.exec('rollback to savepoint automatic_recharge; release savepoint automatic_recharge');
- console.log('PASS Auto Top-up budget, dispatch rechecks, exact capture, single net credit and safe revocation');
+ console.log('PASS Auto Top-up dispatch, separate recovery lease, overdue hold, late capture and single net credit');
  await db.exec('savepoint first_upgrade_renewal');
  const nextStart=secondQuote.period_end;
  const nextEnd=new Date(nextStart.getTime()+31*86400*1000);

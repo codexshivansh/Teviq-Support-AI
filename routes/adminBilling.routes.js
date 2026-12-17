@@ -40,6 +40,15 @@ router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
   const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');
   return res.json(await listWalletRechargeIssues(db));
 }));
+router.get('/wallet-auto-topup-reviews', asyncHandler(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!require('../services/walletAutoTopupCapture.service').enabled()) {
+    return res.status(503).json({ error: 'wallet_auto_topup_recovery_unavailable' });
+  }
+  const { db } = service.dependencies();
+  const { listRecoveryReviews: listAutoTopupReviews } = require('../services/walletAutoTopupRecovery.service');
+  return res.json(await listAutoTopupReviews(db));
+}));
 router.get('/wallet-recharge-issues/:rechargeId/refunds', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const { rechargeId } = req.params;

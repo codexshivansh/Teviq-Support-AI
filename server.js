@@ -355,5 +355,7 @@ const { startWalletAlertEmailWorker } = require('./services/walletAlertEmail.ser
 server.on('close', startWalletAlertEmailWorker());
 const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
 server.on('close', startPaidUpgradeRecoveryWorker());
+const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');
+server.on('close', startWalletAutoTopupRecoveryWorker());
 
 module.exports = { app, server };

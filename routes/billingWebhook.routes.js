@@ -192,7 +192,9 @@ router.post('/', async (req, res) => {
         const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID,
           keySecret: process.env.RAZORPAY_KEY_SECRET });
         const state = await walletAutoTopup.reconcile(providerId, payment?.id, { db, gateway });
-        if (state !== 'unmatched') return res.sendStatus(state === 'pending' ? 503 : 200);
+        // A dispatched debit owns a durable recovery job, including when
+        // Razorpay's reads have not caught up with a signed event yet.
+        if (state !== 'unmatched') return res.sendStatus(200);
       }
       // Wallet orders use the same signed Razorpay webhook, but their credit
       // is posted only after fetching authoritative order/payment evidence.
