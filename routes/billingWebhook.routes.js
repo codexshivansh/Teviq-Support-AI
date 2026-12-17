@@ -206,11 +206,18 @@ router.post('/', async (req, res) => {
       const { data: recharge, error: walletError } = await db.from('ai_wallet_recharges')
         .select('id,brand_id,owner_user_id').eq('provider_order_id',providerId).maybeSingle();
       if (walletError || !recharge) return res.sendStatus(503); // Retry while order persistence finishes.
+      if (!wallet.enabledForBrand(recharge.brand_id)) return res.sendStatus(200);
+      const eventPayment = req.body.payload?.payment?.entity;
+      const eventOrder = req.body.payload?.order?.entity?.id;
+      if ((eventOrder && eventOrder !== providerId) ||
+          (req.body.event === 'payment.captured' && !/^pay_[A-Za-z0-9]+$/.test(eventPayment?.id || ''))) {
+        return res.sendStatus(400);
+      }
       const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID,
         keySecret: process.env.RAZORPAY_KEY_SECRET });
-      await wallet.refresh({brandId:recharge.brand_id,userId:recharge.owner_user_id,
-        rechargeId:recharge.id},{db,gateway});
-      return res.sendStatus(200);
+      const state = await wallet.refresh({brandId:recharge.brand_id,userId:recharge.owner_user_id,
+        rechargeId:recharge.id,expectedPaymentId:eventPayment?.id},{db,gateway});
+      return res.sendStatus(state.status === 'paid' ? 200 : 503);
     }
     if (order.status === 'activated') return res.sendStatus(200);
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });

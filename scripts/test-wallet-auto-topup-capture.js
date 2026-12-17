@@ -178,9 +178,12 @@ async function verifyWebhook() {
   require.cache[clientPath].exports = { createClient: () => db };
   upgrades.matchesVerifiedOrder = async () => false;
   manual.enabled = () => true;
+  manual.enabledForBrand = brandId => brandId === 'manual-brand';
+  let manualStatus = 'paid';
   manual.refresh = async input => {
-    assert.deepEqual(input, { brandId: 'manual-brand', userId: 'owner', rechargeId: 'manual' });
+    assert.deepEqual(input, { brandId: 'manual-brand', userId: 'owner', rechargeId: 'manual', expectedPaymentId: 'pay_Manual' });
     state.manualCalls++;
+    return { status: manualStatus };
   };
   global.fetch = async (url, options) => {
     const parsed = new URL(url);
@@ -224,6 +227,13 @@ async function verifyWebhook() {
     process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED = 'true';
     assert.equal(await send('payment.captured', 'order_Manual', 'pay_Manual'), 200);
     assert.equal(state.manualCalls, 1);
+    manualStatus = 'order_created';
+    assert.equal(await send('payment.captured', 'order_Manual', 'pay_Manual'), 503);
+    assert.equal(state.manualCalls, 2);
+    manual.enabledForBrand = () => false;
+    assert.equal(await send('payment.captured', 'order_Manual', 'pay_Manual'), 200);
+    assert.equal(state.manualCalls, 2);
+
     state.payments[0].status = 'authorized';
     assert.equal(await send('payment.captured'), 200);
     assert.deepEqual(state.posts, []);

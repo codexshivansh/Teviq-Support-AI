@@ -10,7 +10,7 @@ async function recover({rechargeId, orderId, operatorUserId}, deps = wallet.depe
   const {data: row, error} = await db.from('ai_wallet_recharges').select('*')
     .eq('id', rechargeId).maybeSingle();
   if (error) throw error;
-  if (!row) throw new Error('recharge_not_found');
+  if (!row || !wallet.enabledForBrand(row.brand_id)) throw new Error('recharge_not_found');
   if (row.review_required) throw new Error('recharge_requires_review');
   if (row.status !== 'intent' &&
       !(row.status === 'order_created' && row.provider_order_id === orderId))
@@ -46,7 +46,7 @@ async function recoverByReceipt({rechargeId,operatorUserId},deps=wallet.dependen
   const {data:row,error}=await deps.db.from('ai_wallet_recharges').select('*')
     .eq('id',rechargeId).maybeSingle();
   if(error)throw error;
-  if(!row)throw new Error('recharge_not_found');
+  if(!row||!wallet.enabledForBrand(row.brand_id))throw new Error('recharge_not_found');
   if(row.review_required)throw new Error('recharge_requires_review');
   if(row.status!=='intent'||row.provider_order_id)throw new Error('recharge_recovery_conflict');
   const orders=await deps.gateway.findOrdersByReceipt(row.id);

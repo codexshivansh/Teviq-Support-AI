@@ -2,9 +2,18 @@ const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createBillingGateway}=require('./billingGateway.service');
 
-function enabled(){
- return process.env.NODE_ENV!=='production' && process.env.BILLING_TEST_ENABLED==='true' &&
-  process.env.WALLET_RECHARGE_TEST_ENABLED==='true' && /^rzp_test_/.test(process.env.RAZORPAY_KEY_ID||'');
+const STAGING_SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
+const PAYMENT_STATES = new Set(['created', 'authorized', 'captured', 'refunded', 'failed']);
+
+function enabled(env=process.env){
+ return env.NODE_ENV==='staging' && env.SUPABASE_URL?.replace(/\/$/,'')===STAGING_SUPABASE_URL &&
+  Boolean(env.SUPABASE_SERVICE_ROLE_KEY) && env.BILLING_TEST_ENABLED==='true' &&
+  env.WALLET_RECHARGE_TEST_ENABLED==='true' && Boolean(env.WALLET_RECHARGE_TEST_BRAND) &&
+  /^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID||'') && Boolean(env.RAZORPAY_KEY_SECRET);
+}
+function enabledForBrand(brandId,env=process.env){
+ return enabled(env) && brandId===env.WALLET_RECHARGE_TEST_BRAND;
 }
 function quote(netPaise){
  const configuredTax=process.env.WALLET_RECHARGE_TAX_BPS;
@@ -73,8 +82,9 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
   status:'order_created',updated_at:new Date().toISOString()}).eq('id',id).eq('status','intent').select('*').single());
  return saved;
 }
-async function refresh({brandId,userId,rechargeId},deps=dependencies()){
+async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=dependencies()){
  const {db,gateway}=deps;
+ if(expectedPaymentId!=null&&!PAYMENT_ID.test(expectedPaymentId))throw new Error('invalid_recharge_payment_id');
  const row=await result(db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  if(!row)throw new Error('recharge_not_found');
@@ -87,21 +97,38 @@ async function refresh({brandId,userId,rechargeId},deps=dependencies()){
     remote.amount!==row.total_paise||remote.currency!==row.currency||
     !['created','attempted','paid'].includes(remote.status))
   await requireReview(db,row,'provider_order_mismatch');
+ const attemptIds=new Set(payments.map(payment=>payment?.id));
+ if(attemptIds.size!==payments.length||payments.some(payment=>!PAYMENT_ID.test(payment?.id||'')||
+    payment.order_id!==row.provider_order_id||!PAYMENT_STATES.has(payment.status)))
+  await requireReview(db,row,'provider_payment_attempt_mismatch');
  const captured=payments.filter(payment=>payment.status==='captured');
- if(payments.some(payment=>payment.status==='refunded'))
+ if(payments.some(payment=>payment.status==='refunded'||payment.amount_refunded>0))
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
  if(captured.length>1)await requireReview(db,row,'duplicate_captured_payments');
+ if(remote.attempts!==payments.length||payments.some(payment=>['created','authorized'].includes(payment.status)))
+  throw new Error('recharge_payment_verification_pending');
  if(captured.length===0){
-  if(row.status==='paid')await requireReview(db,row,'captured_payment_missing');
+  if(row.status==='paid'||remote.status==='paid')throw new Error('recharge_payment_verification_pending');
   return row;
  }
- if(remote.status!=='paid'||remote.amount_paid!==row.total_paise||remote.amount_due!==0)
+ if(remote.status!=='paid')throw new Error('recharge_payment_verification_pending');
+ if(remote.amount_paid!==row.total_paise||remote.amount_due!==0)
   await requireReview(db,row,'provider_order_mismatch');
- const payment=captured[0];
- if(payment.order_id!==row.provider_order_id||payment.amount!==row.total_paise||
-    payment.currency!==row.currency||payment.amount_refunded!==0||
-    !/^pay_[A-Za-z0-9]+$/.test(payment.id||''))
+ const candidate=captured[0];
+ if(expectedPaymentId!=null&&expectedPaymentId!==candidate.id)
+  throw new Error('recharge_payment_verification_pending');
+ if(candidate.amount!==row.total_paise||candidate.currency!==row.currency||candidate.amount_refunded!==0)
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
+
+ // The collection locates the capture. Independently fetch the payment,
+ // since a stale order snapshot can remain paid after an adjustment.
+ const payment=await gateway.payment(candidate.id);
+ if(payment?.id!==candidate.id||payment.order_id!==row.provider_order_id||
+    payment.amount!==row.total_paise||payment.currency!==row.currency||
+    payment.amount_refunded!==0||payment.refund_status!==null)
+  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+ if(payment.status!=='captured'||payment.captured!==true)
+  throw new Error('recharge_payment_verification_pending');
  if(row.status==='paid'){
   if(row.provider_payment_id!==payment.id)await requireReview(db,row,'payment_identity_changed');
   return row;
@@ -110,4 +137,4 @@ async function refresh({brandId,userId,rechargeId},deps=dependencies()){
   p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency}));
  return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());
 }
-module.exports={enabled,quote,dependencies,create,refresh,ownerSubscription,ensureRechargeEligible};
+module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,ownerSubscription,ensureRechargeEligible};

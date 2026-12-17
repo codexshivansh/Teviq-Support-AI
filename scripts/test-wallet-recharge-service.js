@@ -1,6 +1,17 @@
 const assert=require('node:assert/strict');
 const wallet=require('../services/walletRecharge.service');
 
+const env={NODE_ENV:'staging',SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+ SUPABASE_SERVICE_ROLE_KEY:'fixture',BILLING_TEST_ENABLED:'true',WALLET_RECHARGE_TEST_ENABLED:'true',
+ WALLET_RECHARGE_TEST_BRAND:'a',RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'};
+assert.equal(wallet.enabledForBrand('a',env),true);
+assert.equal(wallet.enabledForBrand('b',env),false);
+for(const change of [{NODE_ENV:'production'},{NODE_ENV:'test'},{SUPABASE_URL:'https://foreign.supabase.co'},
+ {RAZORPAY_KEY_ID:'rzp_live_fixture'},{RAZORPAY_KEY_SECRET:''},{WALLET_RECHARGE_TEST_BRAND:''}]){
+ assert.equal(wallet.enabledForBrand('a',{...env,...change}),false);
+}
+
+
 process.env.WALLET_RECHARGE_TAX_BPS='1800';
 assert.deepEqual(wallet.quote(10000),{netPaise:10000,taxPaise:1800,
  totalPaise:11800,currency:'INR',taxBps:1800});
@@ -21,6 +32,7 @@ assert.throws(()=>wallet.quote(922337203685478),/invalid_recharge_amount/);
 process.env.WALLET_RECHARGE_TAX_BPS='1800';
 
 let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;let fullyRefunded=false;
+let extraAttempt=false;let individualRefund=false;let individualStatus='captured';let individualReads=0;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -56,12 +68,18 @@ const gateway={
  createOrder:async input=>{createCalls++;return {id:'order_fixture',receipt:input.id,
   amount:input.amount_paise,currency:input.currency};},
  order:async()=>({id:'order_fixture',receipt:recharge.id,amount:11800,
-  amount_paid:11800,amount_due:0,currency:'INR',status:'paid'}),
+  amount_paid:11800,amount_due:0,currency:'INR',status:'paid',attempts:extraAttempt||duplicateCapture?2:1}),
  paymentsForOrder:async()=>[
   {id:'pay_fixture',order_id:'order_fixture',amount:11800,currency:'INR',
    status:fullyRefunded?'refunded':'captured',amount_refunded:fullyRefunded?11800:0},
   ...(duplicateCapture?[{id:'pay_second',order_id:'order_fixture',amount:11800,
-   currency:'INR',status:'captured',amount_refunded:0}]:[])]
+   currency:'INR',status:'captured',amount_refunded:0}]:[])],
+ payment:async id=>{
+  individualReads++;
+  return {id,order_id:'order_fixture',amount:11800,currency:'INR',status:individualStatus,
+   captured:individualStatus==='captured',amount_refunded:individualRefund?1800:0,
+   refund_status:individualRefund?'partial':null};
+ }
 };
 (async()=>{
  const deps={db,gateway};
@@ -83,7 +101,23 @@ const gateway={
  await assert.rejects(createWithQuote(),/recharge_creation_requires_review/);
  assert.equal(createCalls,1);
  recharge.review_required=false;
- const paid=await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
+ const read=(patch={})=>wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id,...patch},deps);
+ extraAttempt=true;
+ await assert.rejects(read(),/recharge_payment_verification_pending/);
+ extraAttempt=false;
+ await assert.rejects(read({expectedPaymentId:'pay_Different'}),/recharge_payment_verification_pending/);
+ assert.equal(individualReads,0);
+ assert.equal(recharge.review_required,false);
+ individualStatus='authorized';
+ await assert.rejects(read(),/recharge_payment_verification_pending/);
+ individualStatus='captured';
+ individualRefund=true;
+ await assert.rejects(read(),/recharge_requires_review/);
+ assert.equal(recharge.review_reason,'captured_payment_mismatch_or_refund');
+ assert.equal(posted,0,'stale capture collection cannot fund a refunded order');
+ recharge.review_required=false;
+ individualRefund=false;
+ const paid=await read({expectedPaymentId:'pay_fixture'});
  assert.equal(paid.status,'paid');assert.equal(posted,1);
  await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:created.id},deps);
  assert.equal(posted,1);

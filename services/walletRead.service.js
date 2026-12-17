@@ -1,6 +1,6 @@
 const {createClient}=require('@supabase/supabase-js');
 const {configuredIndianWalletRate}=require('./walletPricing.service');
-const {enabled:walletRechargeEnabled,quote:quoteRecharge}=require('./walletRecharge.service');
+const {enabledForBrand:walletRechargeEnabled,quote:quoteRecharge}=require('./walletRecharge.service');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
 function dependencies(){
@@ -55,7 +55,7 @@ async function summary({brandId,userId},deps=dependencies()){
    .select('daily_remaining::text,cycle_remaining::text,daily_reset_at').single());
  }
  let manualRechargeAvailable=false;
- if((paid||grace)&&walletRechargeEnabled()){
+ if((paid||grace)&&walletRechargeEnabled(brandId)){
   try {quoteRecharge(10000);manualRechargeAvailable=true;} catch { /* A missing tax rate keeps checkout disabled. */ }
  }
  const configuredRate=configuredIndianWalletRate();

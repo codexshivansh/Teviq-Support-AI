@@ -59,7 +59,11 @@ const db={
  }
 };
 (async()=>{
- process.env.NODE_ENV='test';
+ process.env.NODE_ENV='staging';
+ process.env.SUPABASE_URL='https://eqhuiejxacgjmgrbubgw.supabase.co';
+ process.env.SUPABASE_SERVICE_ROLE_KEY='fixture';
+ process.env.RAZORPAY_KEY_SECRET='fixture';
+ process.env.WALLET_RECHARGE_TEST_BRAND='a';
  process.env.BILLING_TEST_ENABLED='true';
  process.env.WALLET_RECHARGE_TEST_ENABLED='true';
  process.env.RAZORPAY_KEY_ID='rzp_test_fixture';

@@ -3,9 +3,9 @@ const rateLimit=require('express-rate-limit');
 const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
 const wallet=require('../services/walletRecharge.service');
 
-router.use((req,res,next)=>{
- if(!wallet.enabled())return res.status(503).json({message:'Wallet recharge is unavailable.'});
+router.use('/:brandId',(req,res,next)=>{
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
+ if(!wallet.enabledForBrand(req.params.brandId))return res.status(503).json({message:'Wallet recharge is unavailable.'});
  res.set('Cache-Control','private, no-store');
  next();
 });
@@ -43,8 +43,11 @@ router.post('/:brandId/recharges',async(req,res)=>{
 router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
  if(!/^[0-9a-f-]{36}$/i.test(req.params.rechargeId))return res.sendStatus(400);
  try{
+  const deps=wallet.dependencies();
+  const subscription=await wallet.ownerSubscription(deps.db,req.params.brandId,req.auth.userId);
+  if(!subscription)return res.sendStatus(404);
   const row=await wallet.refresh({brandId:req.params.brandId,userId:req.auth.userId,
-   rechargeId:req.params.rechargeId});
+   rechargeId:req.params.rechargeId},deps);
   return res.json({recharge:{id:row.id,status:row.status,netPaise:row.net_paise,
    taxPaise:row.tax_paise,totalPaise:row.total_paise,currency:row.currency,
    paidAt:row.paid_at||null}});
