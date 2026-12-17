@@ -33,11 +33,14 @@ const expectedPost = {
 };
 const testEnv = {
   NODE_ENV: 'staging', RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fake-secret',
+  SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture-service-key',
   RAZORPAY_WEBHOOK_SECRET: 'fixture-webhook-secret', BILLING_TEST_ENABLED: 'true',
   WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true'
 };
 assert.equal(autoTopup.enabled(testEnv), true);
 assert.equal(autoTopup.enabled({ ...testEnv, NODE_ENV: 'production' }), false);
+assert.equal(autoTopup.enabled({ ...testEnv, NODE_ENV: 'development' }), false);
+assert.equal(autoTopup.enabled({ ...testEnv, SUPABASE_URL: 'https://elsewhere.supabase.co' }), false);
 assert.equal(autoTopup.enabled({ ...testEnv, RAZORPAY_KEY_ID: 'rzp_live_fixture' }), false);
 assert.equal(autoTopup.enabled({ ...testEnv, WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: undefined }), false);
 

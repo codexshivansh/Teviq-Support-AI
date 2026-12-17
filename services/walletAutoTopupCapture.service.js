@@ -1,10 +1,13 @@
+const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
 const PAYMENT_STATES = new Set(['created', 'authorized', 'captured', 'refunded', 'failed']);
 
 function enabled(env = process.env) {
-  return env.NODE_ENV !== 'production' && env.BILLING_TEST_ENABLED === 'true' &&
-    env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED === 'true' && /^rzp_test_/.test(env.RAZORPAY_KEY_ID || '');
+  return env.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
+    env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED === 'true' &&
+    env.SUPABASE_URL?.replace(/\/$/, '') === STAGING_SUPABASE && Boolean(env.SUPABASE_SERVICE_ROLE_KEY) &&
+    /^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') && Boolean(env.RAZORPAY_KEY_SECRET);
 }
 
 async function result(query) {
