@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict');const fs=require('node:fs');const {randomUUID}=require('node:crypto');const {PGlite}=require('@electric-sql/pglite');
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
 (async()=>{const db=new PGlite();try{
- await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key);insert into brands values('client'),('other'),('late'),('teviq');");
+ await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key,brand_name text,brand_category text,support_language text,is_active boolean default true); grant select on brands to service_role; insert into brands(id) values('client'),('other'),('late'),('teviq');");
  for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql','20261207195932_reactivation_plan_snapshot.sql','20261207200428_used_trial_paid_checkout.sql','20261208011317_audit_processed_subscription_refunds.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208014222_guard_unposted_subscription_refunds.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208064146_stage_verified_scheduled_downgrades.sql','utf8'));
@@ -53,6 +53,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    assert.equal(Number(allowance),plan.included_tokens_per_paid_cycle);
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261217222233_recover_first_same_plan_renewal.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217223143_scope_billing_test_reconciliation_queue.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-billing-reconciliation-queue.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS staging billing queue excludes closed provider-free fixtures before the limit and preserves recovery evidence');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);

@@ -13,9 +13,10 @@ router.post("/run-cart-recovery-check", asyncHandler(runCartRecoveryCheck));
 router.post("/refresh-instagram-tokens", asyncHandler(runInstagramTokenRefresh));
 
 router.post('/reconcile-billing', asyncHandler(async (req, res) => {
+  if (!res.locals.billingScheduler) return res.sendStatus(403);
   const service = require('../services/subscriptionBilling.service');
   const deps = service.dependencies();
-  const rows = await service.result(deps.db.from('billing_subscriptions').select('*').order('last_checked_at', { ascending: true, nullsFirst: true }).limit(25));
+  const rows = await service.result(deps.db.rpc('billing_provider_subscription_candidates', { p_limit: 25, p_for_issues: false }));
   const summary = { checked: 0, pending: 0 };
   async function recordAttempt(table, id) {
     try {

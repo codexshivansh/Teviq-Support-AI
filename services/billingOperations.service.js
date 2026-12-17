@@ -59,15 +59,9 @@ function findBillingIssues(rows, now = Date.now()) {
 
 async function listBillingIssues(service, limit = 200) {
   const { db } = service.dependencies();
-  const rows = await service.result(db.from('billing_subscriptions')
-    .select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,subscription_refund_review_required,paid_until,access_started_at,retry_required')
-    .or('cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true')
-    .order('review_required', { ascending: false })
-    .order('renewal_charge_review_required', { ascending: false })
-    .order('subscription_refund_review_required', { ascending: false })
-    .order('trial_ends_at', { ascending: true })
-    .order('id', { ascending: true })
-    .limit(limit + 1));
+  const rows = await service.result(db.rpc('billing_provider_subscription_candidates', {
+    p_limit: limit + 1, p_for_issues: true
+  }).select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,subscription_refund_review_required,paid_until,access_started_at,retry_required'));
   const scanned = rows.slice(0, limit);
   return { scanned: scanned.length, truncated: rows.length > limit, issues: findBillingIssues(scanned) };
 }

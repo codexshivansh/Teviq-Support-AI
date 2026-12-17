@@ -53,8 +53,25 @@ const paidRecharge = { id:'77777777-1111-4111-8111-777777777777', brand_id:'wall
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
+let schedulerRows = [{ id: 'bound-mandate' }, { id: 'ambiguous-create' }];
+const reconciledRows = [];
+const issueCandidates = rows.filter(row => !row.cancelled_at || row.review_required ||
+  row.renewal_charge_review_required || row.subscription_refund_review_required);
 service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: {
-  async rpc(name, args) {
+  rpc(name, args) {
+    if (name === 'billing_provider_subscription_candidates') {
+      if (!args.p_for_issues) {
+        assert.deepEqual(args, { p_limit: 25, p_for_issues: false });
+        return Promise.resolve({ data: schedulerRows });
+      }
+      assert.deepEqual(args, { p_limit: 201, p_for_issues: true });
+      return {
+        select(columns) {
+          assert.doesNotMatch(columns, /\*|owner_user_id|provider_subscription_id/);
+          return Promise.resolve({ data: issueCandidates });
+        }
+      };
+    }
     assert.equal(name, 'wallet_alert_delivery_review');
     assert.deepEqual(args, { p_brand: 'email-fixture' });
     return { data: { alerts: [{ status: 'accepted', delivery_status: 'bounced' }], truncated: false } };
@@ -75,9 +92,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
       assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null');
       return this;
     }
-    assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true');
-    this.scanCandidates = true;
-    return this;
+    assert.fail('Unexpected filter on ' + table);
   },
   eq(field, id) { (this.filters ||= {})[field] = id; this.id = id; return this; },
   maybeSingle() {
@@ -93,6 +108,11 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     return Promise.resolve({ data: data || null, error: null });
   },
   insert(payload) { this.payload = payload; return this; },
+  update(payload) {
+    assert.equal(table, 'billing_subscriptions');
+    assert.equal(payload.last_checked_at, new Date(now).toISOString());
+    return this;
+  },
   single() {
     if (table === 'billing_paid_upgrade_quotes') {
       assert.deepEqual(this.filters, { id:reviewQuote,subscription_id:'own-fixture' });
@@ -129,14 +149,14 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
         amount_paise:100,currency:'INR',recorded_at:new Date(now).toISOString()}]:[];
       return Promise.resolve({data:refunds,error:null});
     }
-    if (this.scanCandidates) return Promise.resolve({
-      data: rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required).slice(0, count), error: null
-    });
     return Promise.resolve({ data: table === 'billing_issue_actions' ? recordedActions : ['billing_subscription_payments','billing_subscription_attempt_archive','billing_mandate_replacements'].includes(table) ? [] : rows, error: null }); }
 }; } } });
 const originalNow = Date.now;
 Date.now = () => now;
-service.reconcile = async () => {};
+service.reconcile = async row => {
+  reconciledRows.push(row.id);
+  if (row.id === 'ambiguous-create') throw new Error('subscription_creation_requires_review');
+};
 
 (async () => {
   process.env.NODE_ENV = 'test';
@@ -180,6 +200,7 @@ service.reconcile = async () => {};
     for (const runtime of ['test', 'production']) {
       process.env.NODE_ENV = runtime;
       assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
+      assert.equal((await fetch(reconciliationUrl, schedulerPost)).status, 401);
       assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
     }
     process.env.NODE_ENV = 'staging';
@@ -188,6 +209,17 @@ service.reconcile = async () => {};
     assert.equal((await fetch(reconciliationUrl, schedulerPost)).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
     process.env.SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+    assert.equal((await fetch(reconciliationUrl, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(reconciliationUrl, {
+      method: 'POST', headers: { Authorization: 'Bearer synthetic-test-secret' }
+    })).status, 403);
+    assert.deepEqual(reconciledRows, []);
+    const subscriptionRun = await fetch(reconciliationUrl, schedulerPost);
+    assert.equal(subscriptionRun.status, 200);
+    assert.equal(subscriptionRun.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await subscriptionRun.json(), { checked: 1, pending: 1 });
+    assert.deepEqual(reconciledRows, ['bound-mandate', 'ambiguous-create']);
+    schedulerRows = [{ id: 'bound-mandate' }];
     assert.equal((await fetch(walletReconciliationUrl, { method: 'POST' })).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, {
       method: 'POST', headers: { Authorization: 'Bearer synthetic-test-secret' }
@@ -214,7 +246,7 @@ service.reconcile = async () => {};
     process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
-    assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
+    assert.deepEqual(await schedulerRun.json(), { checked: 1, pending: 0 });
     assert.equal(scheduler.enabled({ ...process.env, NODE_ENV: 'production' }), false);
     assert.equal(scheduler.enabled({ ...process.env, SUPABASE_URL: 'https://another-project.supabase.co' }), false);
     assert.equal(scheduler.enabled(process.env), true);
