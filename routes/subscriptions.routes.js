@@ -25,7 +25,18 @@ router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireBrandAccess);
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
-router.get('/:brandId',async(req,res)=>{try{const {db}=service.dependencies();const s=await service.result(db.from('billing_subscriptions').select('*').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());res.json({subscription:s?service.publicState(s):null});}catch{res.status(503).json({message:'Could not load billing. Retry shortly.'});}});
+router.get('/:brandId',async(req,res)=>{
+ try{
+  const {db}=service.dependencies();
+  const owner={brandId:req.params.brandId,userId:req.auth.userId};
+  const s=await service.result(db.from('billing_subscriptions').select('*')
+   .eq('brand_id',owner.brandId).eq('owner_user_id',owner.userId).maybeSingle());
+  const trialEligibility=owner.brandId==='teviq' || s?.access_started_at || s?.paid_until ? null
+   : await service.trialEligibility(db,owner);
+  res.set('Cache-Control','no-store');
+  res.json({subscription:s?service.publicState(s):null,trialEligibility});
+ }catch{res.status(503).json({message:'Could not load billing. Retry shortly.'});}
+});
 router.get('/:brandId/renewal',async(req,res)=>{try{
  const {db}=service.dependencies();
  const s=await service.result(db.from('billing_subscriptions').select('id').eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
@@ -130,8 +141,29 @@ router.get('/:brandId/payments',async(req,res)=>{
   return res.json({payments:(rows||[]).map(row=>({invoiceId:row.invoice_id,amount:row.amount_paise,currency:s.currency,periodStart:row.period_start,periodEnd:row.period_end,verifiedAt:row.created_at,invoiceUrl:service.verifiedInvoiceUrl(row,invoiceById.get(`${row.provider_subscription_id}:${row.invoice_id}`),row.provider_subscription_id,s.currency)}))});
  }catch{return res.status(503).json({message:'Could not load verified payments. Retry shortly.'});}
 });
-router.post('/:brandId',async(req,res)=>{try{const deps=service.dependencies();const s=await service.start({brandId:req.params.brandId,userId:req.auth.userId,planId:req.body.planId,consentVersion:req.body.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'Subscription setup could not finish. Check billing status before trying again; contact support if it remains pending.'});}});
-router.post('/:brandId/restart',async(req,res)=>{try{const deps=service.dependencies();const s=await service.restart({planId:req.body?.planId,brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion},deps);res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});}catch{res.status(409).json({message:'The old mandate must be confirmed closed and free of recurring charges before a new authorization can begin. Refresh billing status or contact support.'});}});
+const trialCheckoutErrors={
+ verified_business_trial_required:'Verify this business before starting a free trial. Contact Teviq support for verification.',
+ verified_business_trial_already_used:'This business has already used its free trial. Contact Teviq support for paid setup.',
+ verified_business_trial_checkout_pending:'A trial checkout is already open for this business. Close it before starting another.',
+ trial_eligibility_unavailable:'Teviq could not verify trial eligibility for this workspace.'
+};
+for(const action of ['start','restart']){
+ router.post(action==='start'?'/:brandId':'/:brandId/restart',async(req,res)=>{
+  try{
+   const deps=service.dependencies();
+   const s=await service[action]({brandId:req.params.brandId,userId:req.auth.userId,
+    planId:req.body?.planId,consentVersion:req.body?.consentVersion},deps);
+   res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});
+  }catch(error){
+   if(Object.hasOwn(trialCheckoutErrors,error?.message)){
+    return res.status(409).json({error:error.message,message:trialCheckoutErrors[error.message]});
+   }
+   return res.status(409).json({message: action==='restart'
+    ? 'The old mandate must be confirmed closed and free of recurring charges before a new authorization can begin. Refresh billing status or contact support.'
+    : 'Subscription setup could not finish. Check billing status before trying again; contact support if it remains pending.'});
+  }
+ });
+}
 for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async(req,res)=>{
  try{
  const deps=service.dependencies();

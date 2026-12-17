@@ -262,14 +262,38 @@ async function verifiedProviderPlan(plan,gateway){
  if(remotePlan.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||remotePlan.item?.currency!==plan.currency)throw new Error('plan_mismatch');
  return providerPlan;
 }
+async function trialEligibility(db,{brandId,userId}){
+ const status=await result(db.rpc('verified_business_trial_status',{p_brand:brandId,p_owner:userId}));
+ if(!['available','used','checkout_pending','verification_required','unavailable'].includes(status)) {
+  throw new Error('trial_eligibility_unavailable');
+ }
+ return status;
+}
+async function requireTrialEligibility(db, owner){
+ const status=await trialEligibility(db,owner);
+ if(status==='available')return;
+ const errors={
+  used:'verified_business_trial_already_used',
+  checkout_pending:'verified_business_trial_checkout_pending',
+  verification_required:'verified_business_trial_required',
+  unavailable:'trial_eligibility_unavailable'
+ };
+ throw new Error(errors[status]);
+}
+
 async function start({brandId,userId,planId,consentVersion},deps=dependencies()){
  const {db,gateway}=deps;
  if(brandId==='teviq' || consentVersion!==CONSENT)throw new Error('consent_required');
  const plan=plans.find(p=>p.id===planId);if(!plan)throw new Error('invalid_plan');
  const existing=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).maybeSingle());
- if(existing){if(existing.owner_user_id!==userId || existing.plan_version!==planId)throw new Error('subscription_exists');return existing;}
+ if(existing){
+  if(existing.owner_user_id!==userId || existing.plan_version!==planId)throw new Error('subscription_exists');
+  if(!existing.access_started_at && !existing.paid_until)await requireTrialEligibility(db,{brandId,userId});
+  return existing;
+ }
  const access=await result(db.from('ai_trial_limits').select('*').eq('brand_id',brandId).maybeSingle());
  if(access && (access.access_mode==='internal'||(access.access_mode==='paid'&&Date.parse(access.ends_at)>Date.now())))throw new Error('existing_access');
+ await requireTrialEligibility(db,{brandId,userId});
  const providerPlan=await verifiedProviderPlan(plan,gateway);
  const {id:version,name,duration_days,...snapshot}=plan;
  let s=await result(db.from('billing_subscriptions').insert({...snapshot,id:randomUUID(),brand_id:brandId,owner_user_id:userId,plan_version:version,provider_plan_id:providerPlan,consent_version:CONSENT,...newTrialWindow()}).select().single());
@@ -297,6 +321,7 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  const s=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
  const cancelledBeforeTrial = s.provider_status === 'cancelled' && Boolean(s.cancelled_at);
  if((!s.retry_required && !cancelledBeforeTrial) || s.review_required || s.access_started_at || s.paid_until || !s.provider_subscription_id)throw new Error('retry_requires_review');
+ await requireTrialEligibility(db,{brandId,userId});
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
  if(!['cancelled','expired'].includes(remote.status))throw new Error('old_mandate_not_closed');
@@ -320,4 +345,4 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,verifiedRenewalRecoveryUrl,reconcile,start,restart};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,verifiedRenewalRecoveryUrl,reconcile,start,restart,trialEligibility};
