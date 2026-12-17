@@ -25,6 +25,17 @@ router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireBrandAccess);
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
+router.get('/:brandId/retention',async(req,res)=>{
+ res.set('Cache-Control','no-store');
+ if(process.env.NODE_ENV!=='staging'||process.env.SUPABASE_URL!=='https://eqhuiejxacgjmgrbubgw.supabase.co')return res.sendStatus(404);
+ try{
+  const {db}=service.dependencies();
+  const retention=await service.result(db.rpc('workspace_retention_preview',{
+   p_brand:req.params.brandId,p_owner:req.auth.userId
+  }));
+  return res.json({retention});
+ }catch{return res.status(503).json({message:'Could not load the workspace retention status.'});}
+});
 router.get('/:brandId',async(req,res)=>{
  try{
   const {db}=service.dependencies();

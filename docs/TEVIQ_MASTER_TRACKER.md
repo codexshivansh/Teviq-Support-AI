@@ -19,6 +19,8 @@ The direct UPI wallet enrollment now has a quarantine and cancellation path for 
 
 The verified-business trial checkpoint is on isolated Supabase, Render `a887899` and Vercel `2f77687`. The rollback probe passed before and after the database migration. The cutoff remains off. An authenticated hosted smoke test confirmed the existing paid QA owner could still read their subscription. The hosted paid-cycle Groq test passed with one 597-token settlement and no prepaid debit. Authoritative identity and historical backfill remain open under G1-05, alongside scheduled subscription and Auto Top-up provider acceptance. [Founder actions](TEVIQ_FOUNDER_ACTIONS.md)
 
+Same-plan grace now requires a verified post-due Razorpay read for the paid boundary and current mandate. Isolated Supabase tests and the hosted active QA billing check passed at `9878a37`. The provider-originated failure and retention policy decisions remain pending. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

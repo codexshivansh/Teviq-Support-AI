@@ -10,7 +10,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0073_exclude_funded_usage_from_cycle_backfill.sql','0074_atomic_additional_usage_caps.sql','0080_auditable_funded_usage_split.sql',
   '20261208015307_share_wallet_spending_capacity.sql','20261208062215_record_wallet_usage_alerts.sql',
   '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql',
-  '20261217185600_require_verified_same_plan_renewal_observation.sql']){
+  '20261217185600_require_verified_same_plan_renewal_observation.sql','0063_end_trial_on_cancellation_intent.sql',
+  '20261217191300_preview_workspace_retention.sql']){
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261216162647_paid_upgrade_quote_evidence.sql','utf8'));
@@ -983,6 +984,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('savepoint same_plan_grace');
  await db.query("update billing_subscriptions set provider_status='pending',last_checked_at=clock_timestamp() where id=$1",[downgradeSubscription]);
  assert.equal(await graceAllowed(),false,'a failed scheduler check is not provider grace evidence');
+ const retentionForDowngrade=async()=>(await db.query(
+  "select workspace_retention_preview('downgrade','downgrade-owner') as retention")).rows[0].retention;
+ assert.equal((await retentionForDowngrade()).status,'needs_review');
  const observeSamePlan=async (observedAt,status='pending',provider='sub_growth')=>(await db.query(
   'select record_billing_renewal_observation($1,$2,$3,$4,$5) as saved',
   [downgradeSubscription,provider,downgradeAnchor,status,observedAt])).rows[0].saved;
@@ -991,6 +995,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await observeSamePlan(failureTime),true);
  assert.equal(await graceAllowed('unentitled'),false);
  assert.equal(await graceAllowed(),true);
+ assert.equal((await retentionForDowngrade()).status,'grace');
  await db.query('update billing_subscriptions set subscription_refund_review_required=true where id=$1',[downgradeSubscription]);
  assert.equal(await graceAllowed(),false,'financial review must block prepaid grace');
  await db.query("update billing_subscriptions set provider_status='active',subscription_refund_review_required=false where id=$1",[downgradeSubscription]);
@@ -1362,5 +1367,28 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(new Date(replacement.provider_start_at).getTime(),new Date(replacement.trial_ends_at).getTime(),'retry must move provider start with the new trial window');
  assert.equal((await db.query("select count(*)::int as n from billing_subscription_attempt_archive where provider_subscription_id='sub_late'")).rows[0].n,1);
  await assert.rejects(db.query('select restart_subscription_setup($1,$2,$3)',[lateId,'sub_late','new-consent']),'same mandate must not restart twice');
+ const retentionId=randomUUID();
+ await db.exec("insert into brands values('retention-qa')");
+ await db.query(`insert into billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+  provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
+  trial_started_at,trial_ends_at,provider_status) values($1,'retention-qa','retention-owner','starter-test-v1',
+  'plan_fixture','sub_retentionqa',99900,'INR','["widget"]',30,30000,'test',date_trunc('second',now()),
+  date_trunc('second',now())+interval '78 hours','authenticated')`,[retentionId]);
+ await db.query('select start_subscription_trial($1)',[retentionId]);
+ const retentionOf=async(owner='retention-owner')=>(await db.query(
+  "select workspace_retention_preview('retention-qa',$1) as data",[owner])).rows[0].data;
+ const channelAllowed=async()=>(await db.query("select billing_channel_allowed('retention-qa','widget') as allowed")).rows[0].allowed;
+ assert.equal(await retentionOf(),null);
+ assert.equal(await channelAllowed(),true);
+ await db.query("update billing_subscriptions set provider_status='cancelled',cancelled_at=clock_timestamp() where id=$1",[retentionId]);
+ assert.equal(await channelAllowed(),false,'provider revocation ends trial before its original expiry');
+ assert.equal((await db.query("select enabled from ai_trial_limits where brand_id='retention-qa'")).rows[0].enabled,false);
+ const retained=await retentionOf();
+ assert.equal(retained.status,'retained');
+ assert.equal(Date.parse(retained.retainUntil)-Date.parse(retained.accessEndedAt),90*86400000);
+ assert.equal(await retentionOf('other-owner'),null);
+ await db.query("update ai_trial_limits set enabled=true,ends_at=now()+interval '1 hour' where brand_id='retention-qa'");
+ assert.equal(await channelAllowed(),false,'previously revoked trial cannot use a stale enabled access row');
+ console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});
