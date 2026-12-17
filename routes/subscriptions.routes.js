@@ -85,7 +85,7 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
    .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
   if(!s)return res.sendStatus(404);
   const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
-  const period=target?.amount_paise>s.amount_paise && s.paid_until
+  const period=target && target.id!==s.plan_version && s.paid_until
    ? await service.result(db.from('billing_subscription_payments').select('payment_id,period_start,period_end,amount_paise')
       .eq('subscription_id',s.id).eq('period_end',s.paid_until).maybeSingle())
    : null;

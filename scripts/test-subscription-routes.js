@@ -214,13 +214,14 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  state.review_required=false;state.plan_version='starter-test-v1';state.amount_paise=99900;
  state.access_started_at=new Date(Date.now()-10*86400000).toISOString();
  state.paid_until=new Date(Date.now()+20*86400000).toISOString();
- assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:{'x-test-user':'other'}})).status,404);
- assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1')).status,409);
+ const quoteHeaders={'x-forwarded-for':'192.0.2.52'};
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:{...quoteHeaders,'x-test-user':'other'}})).status,404);
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:quoteHeaders})).status,409);
  quotePaymentPeriod={payment_id:'pay_verified',subscription_id:state.id,period_start:state.access_started_at,period_end:state.paid_until,amount_paise:99900};
- assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1')).status,409,
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:quoteHeaders})).status,409,
   'unresolved renewal charge blocks a plan-change quote even with a verified current period');
  state.renewal_charge_review_required=false;
- const estimateResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1');
+ const estimateResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:quoteHeaders});
  assert.equal(estimateResponse.status,200);
  assert.equal(estimateResponse.headers.get('Cache-Control'),'no-store');
  const estimate=await estimateResponse.json();
@@ -230,7 +231,7 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  assert.equal(estimate.quote.proration.estimatedAdditionalBasePaise,146667);
  assert.ok(estimate.quote.proration.includedTokenIncrement>=3333330 && estimate.quote.proration.includedTokenIncrement<=3333333);
  assert.equal(estimate.checkoutAvailable,false,'unapproved tax and payment terms cannot open checkout');
- assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=unknown')).status,409);
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=unknown',{headers:quoteHeaders})).status,409);
  process.env.AI_FUNDED_USAGE_ENABLED='true';
  process.env.AI_WALLET_FOUNDATION_ENABLED='true';
  quoteUsageCycle={
@@ -238,13 +239,28 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
   period_start:quotePaymentPeriod.period_start,period_end:quotePaymentPeriod.period_end,
   included_allowance:'1000000',included_used:'400000',included_reserved:'15000'
  };
- const projectedResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1');
+ const projectedResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=growth-test-v1',{headers:quoteHeaders});
  assert.equal(projectedResponse.status,200);
  const projected=await projectedResponse.json();
  assert.deepEqual(projected.usage,{
   used:'400000',reserved:'15000',available:'585000',
   projectedAvailable:String(585000+projected.quote.proration.includedTokenIncrement)
  });
+ state.plan_version='standard-test-v1';state.amount_paise=249900;state.provider_status='authenticated';
+ const nextCycleResponse=await fetch(root+'/client/plan-change-quote?targetPlanId=starter-test-v1',{headers:quoteHeaders});
+ assert.equal(nextCycleResponse.status,200);
+ const nextCycle=await nextCycleResponse.json();
+ assert.equal(nextCycle.quote.direction,'downgrade');
+ assert.equal(nextCycle.quote.targetIncludedTokensPerPaidCycle,1_000_000);
+ assert.equal(nextCycle.quote.proposedEffectiveAt,quotePaymentPeriod.period_end);
+ assert.equal(nextCycle.quote.additionalBaseAmountPaise,0);
+ assert.equal(nextCycle.usage,null);
+ assert.equal(nextCycle.checkoutAvailable,false);
+ const verifiedAnchor=quotePaymentPeriod;
+ quotePaymentPeriod=null;
+ assert.equal((await fetch(root+'/client/plan-change-quote?targetPlanId=starter-test-v1',{headers:quoteHeaders})).status,409);
+ quotePaymentPeriod=verifiedAnchor;
+ state.plan_version='starter-test-v1';state.amount_paise=99900;
  delete process.env.AI_FUNDED_USAGE_ENABLED;
  delete process.env.AI_WALLET_FOUNDATION_ENABLED;
  state.provider_status='completed';

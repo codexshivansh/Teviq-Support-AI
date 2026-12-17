@@ -48,6 +48,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217215904_fence_low_prepaid_email_after_recovery.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
+ for (const plan of require('../services/billingCatalog.service').plans) {
+   const {rows:[{allowance}]}=await db.query('select subscription_token_allowance($1,false) as allowance',[plan.id]);
+   assert.equal(Number(allowance),plan.included_tokens_per_paid_cycle);
+ }
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (

@@ -25,16 +25,23 @@ for (const billingPeriod of [null, { ...period, amount_paise: 0 }, { ...period, 
 assert.equal(upgrade.additionalBaseAmountPaise, 220000);
 assert.equal(upgrade.currentMonthlyBasePaise, 99900);
 assert.equal(upgrade.targetMonthlyBasePaise, 319900);
+assert.equal(upgrade.targetIncludedTokensPerPaidCycle, 6_000_000);
 assert.equal(upgrade.direction, 'upgrade');
 assert.equal(upgrade.currentAccessEndsAt, currentAccessEndsAt);
 assert.equal(upgrade.noNewTrial, true);
 assert.equal(upgrade.requiresFreshMandate, true);
 assert.equal(upgrade.taxAndGatewayChargesIncluded, false);
-const downgrade = quotePlanChange({ ...paid, plan_version: 'growth-test-v1', amount_paise: 319900 }, 'starter-test-v1', now);
+const growth = { ...paid, plan_version: 'growth-test-v1', amount_paise: 319900 };
+// A prior Starter invoice can remain the paid anchor after an upgrade.
+const downgrade = quotePlanChange({ ...growth, provider_status: 'authenticated' }, 'starter-test-v1', now, period);
 assert.equal(downgrade.additionalBaseAmountPaise, 0);
 assert.equal(downgrade.currentMonthlyBasePaise, 319900);
 assert.equal(downgrade.targetMonthlyBasePaise, 99900);
 assert.equal(downgrade.proposedEffectiveAt, currentAccessEndsAt);
+assert.equal(downgrade.targetIncludedTokensPerPaidCycle, 1_000_000);
+for (const invalid of [null, { ...period, amount_paise: 0 }, { ...period, period_end: '2026-12-20T00:00:00Z' }]) {
+  assert.throws(() => quotePlanChange(growth, 'starter-test-v1', now, invalid), /verified_paid_period_required/);
+}
 for (const patch of [
   { provider_status: 'completed' }, { paid_until: '2026-11-20T00:00:00Z' },
   { paid_until: null }, { paid_until: 'invalid' }, { paid_until: new Date(now).toISOString() },

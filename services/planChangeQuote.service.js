@@ -1,12 +1,5 @@
 const { plans } = require('./billingCatalog.service');
-const allowances = { 'starter-test-v1': 1_000_000, 'standard-test-v1': 3_000_000, 'growth-test-v1': 6_000_000 };
-
-function prorateUpgrade(subscription, current, target, period, now) {
-  const start = Date.parse(period?.period_start);
-  const end = Date.parse(period?.period_end);
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
-      start > now || end <= now || end !== Date.parse(subscription.paid_until) ||
-      period.amount_paise !== subscription.amount_paise) throw new Error('verified_paid_period_required');
+function prorateUpgrade(current, target, start, end, now) {
   const remaining = BigInt(end - now);
   const duration = BigInt(end - start);
   const base = BigInt(target.amount_paise - current.amount_paise) * remaining;
@@ -15,7 +8,7 @@ function prorateUpgrade(subscription, current, target, period, now) {
     periodEnd: new Date(end).toISOString(),
     // Display estimate rounded once to paise. Final charge policy is independent.
     estimatedAdditionalBasePaise: Number((2n * base + duration) / (2n * duration)),
-    includedTokenIncrement: Number(BigInt(allowances[target.id] - allowances[current.id]) * remaining / duration)
+    includedTokenIncrement: Number(BigInt(target.included_tokens_per_paid_cycle - current.included_tokens_per_paid_cycle) * remaining / duration)
   };
 }
 
@@ -29,11 +22,21 @@ function quotePlanChange(subscription, targetPlanId, now = Date.now(), period) {
       accessStarted > now || paidUntil <= accessStarted) throw new Error('paid_subscription_required');
   if (subscription.review_required || subscription.subscription_refund_review_required || subscription.renewal_charge_review_required || subscription.cancel_requested_at || subscription.cancelled_at ||
       !subscription.access_started_at || !subscription.paid_until ||
-      subscription.provider_status !== 'active' || paidUntil <= now)
+      !['active', 'authenticated'].includes(subscription.provider_status) || paidUntil <= now)
     throw new Error('paid_subscription_required');
   if (subscription.amount_paise !== current.amount_paise || subscription.currency !== current.currency)
     throw new Error('current_plan_mismatch');
   const upgrade = target.amount_paise > current.amount_paise;
+  const start = Date.parse(period?.period_start);
+  const end = Date.parse(period?.period_end);
+  // A mid-cycle upgrade can leave the original lower-plan invoice as the
+  // verified anchor for a downgrade. The invoice still proves the paid dates.
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) ||
+      start < accessStarted || start > now || end !== paidUntil ||
+      !Number.isSafeInteger(period.amount_paise) || period.amount_paise <= 0 ||
+      (upgrade && period.amount_paise !== subscription.amount_paise)) {
+    throw new Error('verified_paid_period_required');
+  }
   return Object.freeze({
     currentPlanId: current.id,
     targetPlanId: target.id,
@@ -41,8 +44,9 @@ function quotePlanChange(subscription, targetPlanId, now = Date.now(), period) {
     currency: current.currency,
     currentMonthlyBasePaise: current.amount_paise,
     targetMonthlyBasePaise: target.amount_paise,
+    targetIncludedTokensPerPaidCycle: target.included_tokens_per_paid_cycle,
     additionalBaseAmountPaise: upgrade ? target.amount_paise - current.amount_paise : 0,
-    ...(upgrade ? { proration: prorateUpgrade(subscription, current, target, period, now) } : {}),
+    ...(upgrade ? { proration: prorateUpgrade(current, target, start, end, now) } : {}),
     currentAccessEndsAt: subscription.paid_until,
     proposedEffectiveAt: upgrade ? 'after_verified_extra_payment_and_mandate_replacement' : subscription.paid_until,
     requiresFreshMandate: true,
