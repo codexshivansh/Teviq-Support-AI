@@ -9,7 +9,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  for(const name of ['0066_atomic_funded_ai_usage.sql','0067_prevent_trial_wallet_spend.sql','0072_verified_renewal_grace.sql',
   '0073_exclude_funded_usage_from_cycle_backfill.sql','0074_atomic_additional_usage_caps.sql','0080_auditable_funded_usage_split.sql',
   '20261208015307_share_wallet_spending_capacity.sql','20261208062215_record_wallet_usage_alerts.sql',
-  '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql']){
+  '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql',
+  '20261217185600_require_verified_same_plan_renewal_observation.sql']){
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261216162647_paid_upgrade_quote_evidence.sql','utf8'));
@@ -979,6 +980,26 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   "select billing_grace_eligible('downgrade',$1) as allowed",[channel])).rows[0].allowed;
  const failureTime=(await db.query("select (clock_timestamp()-interval '1 second')::text as observed")).rows[0].observed;
  const settledObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ await db.exec('savepoint same_plan_grace');
+ await db.query("update billing_subscriptions set provider_status='pending',last_checked_at=clock_timestamp() where id=$1",[downgradeSubscription]);
+ assert.equal(await graceAllowed(),false,'a failed scheduler check is not provider grace evidence');
+ const observeSamePlan=async (observedAt,status='pending',provider='sub_growth')=>(await db.query(
+  'select record_billing_renewal_observation($1,$2,$3,$4,$5) as saved',
+  [downgradeSubscription,provider,downgradeAnchor,status,observedAt])).rows[0].saved;
+ assert.equal(await observeSamePlan(new Date(downgradeAnchor.getTime()-1)),false);
+ assert.equal(await observeSamePlan(failureTime,'pending','sub_old'),false);
+ assert.equal(await observeSamePlan(failureTime),true);
+ assert.equal(await graceAllowed('unentitled'),false);
+ assert.equal(await graceAllowed(),true);
+ await db.query('update billing_subscriptions set subscription_refund_review_required=true where id=$1',[downgradeSubscription]);
+ assert.equal(await graceAllowed(),false,'financial review must block prepaid grace');
+ await db.query("update billing_subscriptions set provider_status='active',subscription_refund_review_required=false where id=$1",[downgradeSubscription]);
+ assert.equal(await observeSamePlan(settledObservation,'active'),true);
+ await db.query("update billing_subscriptions set provider_status='pending',last_checked_at=clock_timestamp() where id=$1",[downgradeSubscription]);
+ assert.equal(await observeSamePlan(failureTime),false,'stale provider evidence cannot overwrite a newer check');
+ assert.equal(await graceAllowed(),false);
+ await db.exec('rollback to savepoint same_plan_grace');
+ await db.exec('release savepoint same_plan_grace');
  assert.equal(await graceAllowed(),false);
  assert.equal(await observeFailure(failureTime,null,'pending','sub_wrong'),false);
  assert.equal(await observeFailure(failureTime,null),true);

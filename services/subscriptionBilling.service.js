@@ -128,6 +128,7 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   if(!attached)throw new Error('subscription_mandate_changed');
   s=attached;
  }
+ let observedAt=new Date();
  let remote=await readMandate(gateway,s);
  // Fetch a fresh cancellation intent: webhook work must not overwrite a concurrent request.
  let fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
@@ -144,6 +145,7 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  }
  if(fresh.cancel_requested_at && !terminalMandateStatuses.has(remote.status)){
   await gateway.cancel(s.provider_subscription_id);
+  observedAt=new Date();
   remote=await readMandate(gateway,s);
  }
  if(fresh.cancel_requested_at && !terminalMandateStatuses.has(remote.status))throw new Error('cancellation_pending');
@@ -253,6 +255,12 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  }
  const current=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  requireSameMandate(s,current);
+ if(s.paid_until && observedAt.getTime()>=Date.parse(s.paid_until)){
+  await result(db.rpc('record_billing_renewal_observation',{
+   p_subscription:s.id,p_provider:s.provider_subscription_id,p_paid_until:s.paid_until,
+   p_status:remote.status,p_observed_at:observedAt.toISOString()
+  }));
+ }
  return current;
 }
 async function verifiedProviderPlan(plan,gateway){
