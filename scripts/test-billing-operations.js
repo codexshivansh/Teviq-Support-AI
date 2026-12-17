@@ -41,7 +41,9 @@ const upgradeRefund = { provider_refund_id:'rfnd_fixture',provider_payment_id:'p
   amount_paise:100,currency:'INR',recorded_at:new Date(now).toISOString() };
 const autoTopupReviews = [{
   id: '12345678-abcd-abcd-abcd-123456789111', brand_id: 'owner-brand', currency: 'INR', total_paise: 59000,
-  provider_order_id: 'order_Topup', financial_review_reason: 'processed_refund'
+  provider_order_id: 'order_Topup', provider_payment_id: 'pay_Topup', financial_review_reason: 'processed_refund',
+  financial_review_at: new Date(now).toISOString(), completed_at: new Date(now).toISOString(),
+  dispatch_claimed_at: new Date(now - 1000).toISOString()
 }];
 const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:'pay_Topup', kind:'refund', amount_paise:100 };
 let providerHistory = {items:[],complete:true};
@@ -57,7 +59,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   not(...filter) { assert.deepEqual(filter, ['financial_review_at', 'is', null]); return this; },
   or(filter) {
     if (table==='ai_wallet_auto_topup_reservations') {
-      assert.equal(filter,'financial_review_at.not.is.null,and(completed_at.is.null,recovery_review_at.not.is.null)');
+      assert.equal(filter,'and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,recovery_review_at.not.is.null)');
       return this;
     }
     if (table==='billing_paid_upgrade_intents') {
@@ -70,7 +72,8 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   },
   eq(field, id) { (this.filters ||= {})[field] = id; this.id = id; return this; },
   maybeSingle() {
-    const data = table === 'ai_wallet_auto_topup_reservations' ? autoTopupReviews.find(row => row.id === this.id) :
+    const data = table === 'ai_wallet_auto_topup_refund_reversals' ? null :
+      table === 'ai_wallet_auto_topup_reservations' ? autoTopupReviews.find(row => row.id === this.id) :
       table === 'billing_paid_upgrade_intents' ? upgradeReviews.find(row => row.quote_id === this.id) :
       rows.find(row => row.id === this.id);
     return Promise.resolve({ data: data || null, error: null });
@@ -247,8 +250,54 @@ service.reconcile = async () => {};
       assert.equal(detail.status,200);
       assert.equal(detail.headers.get('cache-control'),'no-store');
       assert.deepEqual(await detail.json(),{
-        reservation:autoTopupReviews[0],adjustments:[topupAdjustment],disputes:[],truncated:false
+        reservation:autoTopupReviews[0],reversal:null,adjustments:[topupAdjustment],disputes:[],truncated:false
       });
+      const reversePath = new URL(`${detailPath.pathname}/reverse-full-refund`,adminUrl);
+      assert.equal((await fetch(reversePath,{method:'POST'})).status,403);
+      assert.equal((await fetch(reversePath,{method:'POST',headers:{...adminHeaders,'x-test-demo':'true'}})).status,403);
+      const baseDependencies = service.dependencies;
+      const fixture = autoTopupReviews[0];
+      let fullPaymentRefund = false, reversalWrites = 0, availableCredit = false;
+      const fullRefundGateway = {
+        async payment(id) {
+          assert.equal(id,fixture.provider_payment_id);
+          return { id,order_id:fixture.provider_order_id,amount:59000,currency:'INR',created_at:now/1000,
+            status:fullPaymentRefund?'refunded':'captured',refund_status:fullPaymentRefund?'full':'partial',
+            amount_refunded:fullPaymentRefund?59000:100 };
+        },
+        async order(id) {
+          assert.equal(id,fixture.provider_order_id);
+          return { id,receipt:'wa_'+fixture.id.replaceAll('-',''),status:'paid',amount:59000,amount_paid:59000,
+            amount_due:0,currency:'INR' };
+        }
+      };
+      service.dependencies = () => {
+        const { db } = baseDependencies();
+        return { gateway:fullRefundGateway,db:{ ...db, async rpc(name,args) {
+          assert.equal(name,'reverse_verified_full_wallet_auto_topup_refund');
+          assert.deepEqual(args,{p_id:fixture.id,p_brand:fixture.brand_id,p_order:'order_Topup',
+            p_payment:'pay_Topup',p_currency:'INR',p_gross_refunded_paise:59000,p_operator:'admin'});
+          if (!availableCredit) return {data:'insufficient_available_credit'};
+          return {data:reversalWrites++===0?'reversed':'already_reversed'};
+        } } };
+      };
+      const execute = () => fetch(reversePath,{method:'POST',headers:adminHeaders});
+      try {
+        const partial = await execute();
+        assert.equal(partial.status,409);
+        assert.deepEqual(await partial.json(),{error:'provider_refund_not_full'});
+        fullPaymentRefund = true;
+        const insufficient = await execute();
+        assert.equal(insufficient.status,409);
+        assert.deepEqual(await insufficient.json(),{error:'insufficient_available_credit'});
+        availableCredit = true;
+        const applied = await execute();
+        assert.equal(applied.status,200);
+        assert.deepEqual(await applied.json(),{status:'reversed'});
+        assert.deepEqual(await (await execute()).json(),{status:'already_reversed'});
+      } finally {
+        service.dependencies = baseDependencies;
+      }
     } finally {
       process.env = oldEnv;
     }

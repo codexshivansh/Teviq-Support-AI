@@ -30,7 +30,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217073300_wallet_auto_topup_consent.sql',
    '20261217073845_reserve_wallet_auto_topup_budget.sql','20261217074359_reconcile_wallet_auto_topup_debit.sql',
    '20261217075245_accept_razorpay_recurring_token_format.sql','20261217075811_recover_pending_wallet_auto_topup_debits.sql',
-   '20261217080443_record_wallet_auto_topup_financial_reviews.sql']) {
+   '20261217080443_record_wallet_auto_topup_financial_reviews.sql',
+   '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -512,6 +513,51 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.ok((await db.query('select released_at from ai_wallet_auto_topup_reservations where id=$1',[finalDebit])).rows[0].released_at);
  assert.equal(await claimTopup(finalDebit,'order_TopupThird','token_Topup$Third'),'closed');
  await manualTopup();
+ const reverseTopup=async ({brand='upgrade-qa',operator='admin-verified',gross=59000}={})=>(await db.query(
+   "select reverse_verified_full_wallet_auto_topup_refund($1,$2,$3,$4,'INR',$5,$6) as status",
+   [secondDebitId,brand,topupOrder,topupPayment,gross,operator])).rows[0].status;
+ await db.exec('savepoint full_topup_refund');
+ assert.equal(await reverseTopup(),'review_required');
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await reverseTopup();
+ },/permission denied/);
+ await expectUpgradeRejection(()=>reverseTopup({brand:'other'}),/query returned no rows/);
+ await expectUpgradeRejection(()=>reverseTopup({operator:' '}),/invalid_refund_operator/);
+ assert.equal(await adjustTopup(),'recorded');
+ assert.equal(await reverseTopup(),'incomplete_processed_refunds');
+ await expectUpgradeRejection(()=>reverseTopup({gross:1000}),/reversal_identity_mismatch/);
+ const refundRemainder={id:'rfnd_TopupRemainder',amount:58000,cumulative:59000};
+ assert.equal(await adjustTopup(refundRemainder),'recorded');
+ assert.equal(await reverseTopup(),'insufficient_available_credit');
+ await db.query("update ai_credit_accounts set available_subpaise=499999990,reserved_subpaise=10 where brand_id='upgrade-qa'");
+ assert.equal(await reverseTopup(),'insufficient_available_credit','committed usage funds cannot be reversed');
+ await db.query("update ai_credit_accounts set available_subpaise=500000000,reserved_subpaise=10 where brand_id='upgrade-qa'");
+ assert.equal(await reverseTopup(),'reversed');
+ assert.equal(await reverseTopup({operator:'admin-retry'}),'already_reversed');
+ assert.equal(await adjustTopup(refundRemainder),'already_recorded');
+ const reversal=(await db.query(`select operator_user_id,gross_refunded_paise::text,principal_subpaise::text,
+   l.amount_subpaise::text,l.entry_type from ai_wallet_auto_topup_refund_reversals r
+   join ai_credit_ledger l on l.id=r.reversal_credit_id where r.reservation_id=$1`,[secondDebitId])).rows;
+ assert.deepEqual(reversal,[{operator_user_id:'admin-verified',gross_refunded_paise:'59000',principal_subpaise:'500000000',
+   amount_subpaise:'-500000000',entry_type:'refund'}]);
+ assert.deepEqual((await db.query("select available_subpaise::text,reserved_subpaise::text from ai_credit_accounts where brand_id='upgrade-qa'"))
+   .rows,[{available_subpaise:'0',reserved_subpaise:'10'}]);
+ const financialResolved=async ()=>(await db.query('select financial_resolved_at from ai_wallet_auto_topup_reservations where id=$1',
+   [secondDebitId])).rows[0].financial_resolved_at;
+ assert.ok(await financialResolved(),'the original hold cleared only with the reversal');
+ assert.equal((await db.query('select total_paise from ai_wallet_auto_topup_reservations where id=$1 and released_at is null and completed_at is not null',
+   [secondDebitId])).rows[0].total_paise,59000,'reversal retains the verified cycle debit history');
+ await db.query("select post_wallet_credit($1,'upgrade-qa','full-refund-separate-deposit',10000)",[randomUUID()]);
+ await db.query('update ai_usage_cycles set included_used=included_allowance-included_reserved where id=$1',[upgradeCycle.cycle]);
+ const reserveAfterReversal=async ()=>(await db.query("select reserve_wallet_usage($1,'upgrade-qa','widget','test',10,199000000) as state",
+   [randomUUID()])).rows[0].state;
+ assert.equal(await reserveAfterReversal(),'allowed','separately funded AI can resume after the hold is resolved');
+ assert.equal(await adjustTopup({id:'disp_TopupLate',kind:'dispute',cumulative:null,phase:'chargeback',status:'open'}),'recorded');
+ assert.equal(await financialResolved(),null,'an independent adverse event can reopen review');
+ await expectUpgradeRejection(reserveAfterReversal,/wallet_review_hold/);
+ assert.equal(await reverseTopup(),'already_reversed','reopened review does not reverse credit twice');
+ await db.exec('rollback to savepoint full_topup_refund; release savepoint full_topup_refund');
  await db.query('delete from ai_wallet_recharges where id=$1',[manualId]);
  const reviewConsent=randomUUID(), reviewDebit=randomUUID();
  await configureTopup(reviewConsent);
@@ -523,6 +569,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await adjustTopup(disputeTerms),'already_recorded');
  assert.equal(await adjustTopup({...disputeTerms,status:'lost',deducted:1000}),'recorded');
  assert.equal(await adjustTopup({...disputeTerms,status:'won',deducted:0}),'recorded');
+ assert.equal(await reverseTopup(),'dispute_requires_review');
  assert.equal(await adjustTopup(),'recorded');
  assert.equal(await adjustTopup({id:'rfnd_TopupSecond',amount:500,cumulative:1500}),'recorded');
  assert.equal(await adjustTopup({id:'rfnd_TopupSecond',amount:500,cumulative:1500}),'already_recorded');

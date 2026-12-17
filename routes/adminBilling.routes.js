@@ -61,6 +61,19 @@ router.get('/wallet-auto-topup-reviews/:reservationId', asyncHandler(async (req,
   const evidence = await readReviewEvidence(db, reservationId);
   return evidence ? res.json(evidence) : res.sendStatus(404);
 }));
+router.post('/wallet-auto-topup-reviews/:reservationId/reverse-full-refund', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!require('../services/walletAutoTopupCapture.service').enabled()) {
+    return res.status(503).json({ error: 'wallet_auto_topup_recovery_unavailable' });
+  }
+  const { reservationId } = req.params;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(reservationId)) return res.sendStatus(400);
+  const { reverseFullRefund } = require('../services/walletAutoTopupFinancialReview.service');
+  const state = await reverseFullRefund({ reservationId, operatorUserId: req.auth.userId }, service.dependencies());
+  if (state === 'not_found') return res.sendStatus(404);
+  if (!['reversed','already_reversed'].includes(state)) return res.status(409).json({ error: state });
+  return res.json({ status: state });
+}));
 router.get('/wallet-recharge-issues/:rechargeId/refunds', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const { rechargeId } = req.params;

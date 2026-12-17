@@ -61,7 +61,7 @@ function createRecoveryWorker({ db, gateway, reconcile = capture.reconcile, repo
 async function listRecoveryReviews(db) {
   const rows = await result(db.from('ai_wallet_auto_topup_reservations')
     .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at,financial_review_at,financial_review_reason')
-    .or('financial_review_at.not.is.null,and(completed_at.is.null,recovery_review_at.not.is.null)')
+    .or('and(financial_review_at.not.is.null,financial_resolved_at.is.null),and(completed_at.is.null,recovery_review_at.not.is.null)')
     .order('financial_review_at', { ascending: true, nullsFirst: false })
     .order('recovery_review_at', { ascending: true }).order('id', { ascending: true })
     .limit(REVIEW_PAGE_SIZE + 1));
