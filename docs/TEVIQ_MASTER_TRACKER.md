@@ -23,6 +23,12 @@ Same-plan grace now requires a verified post-due Razorpay read for the paid boun
 
 Owner-scoped retention preview is deployed on isolated Render `1776ba1` and Vercel `d8a469b`. Confirmed expiry, revocation and paid-reactivation checks passed. Deletion scope and uncertain grace history remain open under G1-05.
 
+The dedicated billing scheduler authenticated to isolated Render and passed three staging-branch GitHub dispatches. The temporarily enabled wallet debit recovery path ran with zero pending items and zero errors, then returned to disabled. Periodic invocation and real provider-originated recovery remain open. [Staging scheduler run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50141286652)
+
+The 18 December Auto Top-up test window verified isolated Razorpay Test Mode configuration and the disabled QA consent. The documented Intent authorization endpoint rejected two synthetic orders before creating a payment. Three focused suites passed. Hosted authorization and revocation remain open under G1-08. [Founder action tracker](TEVIQ_FOUNDER_ACTIONS.md)
+
+Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

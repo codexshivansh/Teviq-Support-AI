@@ -2,6 +2,7 @@
 import concurrent.futures
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -259,6 +260,45 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select has_function_privilege('authenticated', "
                    "'claim_wallet_alert_email(text,uuid)','execute')") == 'f'
         assert sql("select has_table_privilege('service_role', 'ai_wallet_alert_emails','select')") == 'f'
+
+        migration('0080_auditable_funded_usage_split.sql')
+        migration('20261217184200_record_funded_groq_provider_receipts.sql')
+        migration('20261217195247_reconcile_stale_funded_ai_usage.sql')
+        for _ in range(4):
+            identity = uuid.uuid4()
+            assert sql(f"select reserve_funded_ai_usage('{identity}','a',"
+                       "'whatsapp','model',10,100000,1000000)") == 'allowed'
+            for table in ('ai_usage_events', 'ai_wallet_reservations'):
+                sql(f"update {table} set created_at=now()-interval '6 minutes' where id='{identity}'")
+            entrants = threading.Barrier(12)
+
+            def settle_or_reconcile(index):
+                provider = index % 2 == 0
+                if provider:
+                    action = f"settle_funded_groq_usage('{identity}',2,3,5,'req_{identity.hex}',null,200)"
+                else:
+                    action = f"reconcile_funded_ai_usage('{identity}','a',2,3,5,'groq-race-proof','test-operator')"
+                entrants.wait(timeout=10)
+                try:
+                    result = sql(f"set lock_timeout='5s'; select {action}").splitlines()[-1]
+                except subprocess.CalledProcessError as error:
+                    if provider or 'Conflicting usage reconciliation' not in error.stderr:
+                        raise
+                    result = 'settled_by_provider'
+                return provider, result
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+                outcomes = list(pool.map(settle_or_reconcile, range(12)))
+            winner, = [provider for provider, result in outcomes if result == 'settled']
+            assert all(result in ('settled', 'already_settled') if provider else
+                       result in ('settled', 'already_reconciled', 'settled_by_provider') for provider, result in outcomes)
+            assert sql(f"select count(*)||':'||sum(amount_subpaise) from ai_credit_ledger "
+                       f"where reservation_id='{identity}'") == '1:-5'
+            assert sql(f"select count(*) from ai_usage_reconciliations where reservation_id='{identity}'") == str(int(not winner))
+            assert sql(f"select e.status||':'||e.total_tokens||':'||r.actual_tokens "
+                       f"from ai_usage_events e join ai_wallet_reservations r on r.id=e.id where e.id='{identity}'") == 'completed:5:5'
+            assert sql(f"select count(*) from ai_groq_request_receipts where reservation_id='{identity}'") == '1'
+        print('PASS live Groq settlement races operator recovery with one debit and consistent evidence')
         print('PASS wallet email outbox: concurrent single claims, tenant owner fence, stable retries, '
               'stale lease rejection and ambiguous expiry review')
         print('PASS wallet alerts: concurrent settled thresholds, owner read, '
