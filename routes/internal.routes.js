@@ -69,10 +69,13 @@ async function reconcileAutomaticWallet(req) {
 router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
   if (!res.locals.billingScheduler) return res.sendStatus(403);
   const { reconcileOpenRecharge } = require('../services/walletRecharge.service');
-  const [auto, manualRecharges] = await Promise.all([reconcileAutomaticWallet(req), reconcileOpenRecharge()]);
-  if (!auto && !manualRecharges) return res.json({ status: 'disabled' });
+  const { recoverFundedGroqReceipts } = require('../services/aiUsageReconciliation.service');
+  const [auto, manualRecharges, aiUsage] = await Promise.all([
+    reconcileAutomaticWallet(req), reconcileOpenRecharge(), recoverFundedGroqReceipts()
+  ]);
+  if (!auto && !manualRecharges && !aiUsage) return res.json({ status: 'disabled' });
   res.json({ status: 'completed', debits: auto?.debits ?? null, lateMandates: auto?.lateMandates ?? null,
-    ...(manualRecharges ? { manualRecharges } : {}) });
+    ...(manualRecharges ? { manualRecharges } : {}), ...(aiUsage ? { aiUsage } : {}) });
 }));
 
 router.get('/billing-issues', asyncHandler(async (req, res) => {

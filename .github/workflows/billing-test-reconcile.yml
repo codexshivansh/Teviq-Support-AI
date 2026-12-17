@@ -51,7 +51,7 @@ jobs:
             process.exitCode = 1;
           }
           NODE
-      - name: Recover pending test wallet payments and mandates
+      - name: Recover pending test wallet payments, mandates and AI usage
         if: ${{ !cancelled() && steps.staging_config.outcome == 'success' }}
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
@@ -67,7 +67,7 @@ jobs:
           const payload = JSON.parse(process.env.BILLING_WALLET_RECOVERY_JSON);
           const validCounts = (entry) => ['recovered', 'pending', 'errors']
             .every(key => Number.isSafeInteger(entry?.[key]) && entry[key] >= 0);
-          const reports = [payload.debits, payload.lateMandates, payload.manualRecharges].filter(entry => entry != null);
+          const reports = [payload.debits, payload.lateMandates, payload.manualRecharges, payload.aiUsage].filter(entry => entry != null);
           if (payload.status !== 'disabled' && (payload.status !== 'completed' ||
               !reports.length || !reports.every(validCounts))) {
             throw new Error('Invalid wallet recovery response');
@@ -77,7 +77,7 @@ jobs:
             : 'disabled';
           const summary = payload.status === 'disabled'
             ? 'Test wallet recovery is disabled.'
-            : `Test wallet recovery. Manual recharges: ${describe(payload.manualRecharges)}. Automatic debits: ${describe(payload.debits)}. Late mandates: ${describe(payload.lateMandates)}.`;
+            : `Test wallet recovery. Manual recharges: ${describe(payload.manualRecharges)}. Automatic debits: ${describe(payload.debits)}. Late mandates: ${describe(payload.lateMandates)}. AI usage: ${describe(payload.aiUsage)}.`;
           console.log(summary);
           if (process.env.GITHUB_STEP_SUMMARY) {
             require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');

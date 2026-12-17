@@ -393,6 +393,26 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select count(*) from ai_usage_funding_corrections where brand_id='grace-boundary'") == '0'
         assert sql("select has_table_privilege('authenticated', 'ai_usage_funding_corrections','select')") == 'f'
         assert sql("select has_table_privilege('service_role', 'ai_usage_funding_corrections','update')") == 'f'
+        migration('20261217214936_recover_funded_groq_receipts.sql')
+        correction_fixture('scheduled-groq-recovery')
+        hold('scheduled-groq-recovery', 'widget', 100)
+        queued = hold('scheduled-groq-recovery', 'instagram', 100)
+        assert sql(f"select queue_funded_groq_receipt('{queued}',25,15,40,"
+                   "'req_queuedRecovery','chatcmpl-queuedRecovery',200)") == 'settlement_pending'
+        for table in ('ai_usage_events', 'ai_wallet_reservations'):
+            sql(f"update {table} set created_at=now()-interval '6 minutes' where id='{queued}'")
+        sql("update ai_groq_request_receipts set next_settlement_attempt_at=now()-interval '1 minute' "
+            f"where reservation_id='{queued}'")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            recovered = list(pool.map(lambda _: sql(
+                "select recover_funded_groq_receipts()->>'recovered'"), range(12)))
+        assert recovered.count('1') == 1 and recovered.count('0') == 11
+        assert split(queued) == '0:40:7960'
+        assert sql(f"select count(*)||':'||sum(amount_subpaise) from ai_credit_ledger "
+                   f"where reservation_id='{queued}'") == '1:-7960'
+        assert sql(f"select count(*) from ai_usage_reconciliations where reservation_id='{queued}' "
+                   "and operator_user_id='automated-groq-recovery'") == '1'
+        print('PASS twelve competing Groq recovery workers post one debit and one audit record')
         print('PASS concurrent included-first correction, both response orders, recovery, caps, replay and isolation')
 
         print('PASS live Groq settlement races operator recovery with one debit and consistent evidence')

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { listStaleReservations, startAiUsageReconciliationMonitor } =
+const { listStaleReservations, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor } =
   require('../services/aiUsageReconciliation.service');
 
 (async () => {
@@ -49,5 +49,21 @@ const { listStaleReservations, startAiUsageReconciliationMonitor } =
   process.env.SUPABASE_URL = 'https://different-project.supabase.co';
   await listStaleReservations(db, now);
   assert.doesNotMatch(calls.findLast(call => call[0] === 'select')[1], /groq_receipt/);
+  const env = {
+    NODE_ENV: 'staging', SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+    AI_FUNDED_USAGE_ENABLED: 'true', AI_WALLET_FOUNDATION_ENABLED: 'true', AI_TRIAL_METERING_ENABLED: 'true'
+  };
+  let recoveredCalls = 0;
+  const recoveryDb = { async rpc(name) {
+    assert.equal(name, 'recover_funded_groq_receipts');
+    recoveredCalls += 1;
+    return recoveredCalls === 1
+      ? {data:{checked:1,recovered:1,pending:2,errors:0}}
+      : {data:{checked:0,recovered:0,pending:2,errors:0}};
+  }};
+  assert.equal(await recoverFundedGroqReceipts({env:{...env,NODE_ENV:'production'},db:recoveryDb}),null);
+  assert.equal(await recoverFundedGroqReceipts({env:{...env,SUPABASE_URL:'https://wrong.supabase.co'},db:recoveryDb}),null);
+  assert.deepEqual(await recoverFundedGroqReceipts({env,db:recoveryDb}),{recovered:1,pending:2,errors:0});
+  assert.equal(recoveredCalls,2);
   console.log('PASS stale funded reservations are bounded, persisted and monitored only outside production');
 })().catch(error => { console.error(error); process.exitCode = 1; });

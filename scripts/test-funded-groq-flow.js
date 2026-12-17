@@ -17,6 +17,7 @@ console.warn = (...args) => providerWarnings.push(args);
 const events = [];
 let providerFails = false;
 let providerStatus;
+let settlementUnavailable = false;
 let reserveOutcome = 'allowed';
 
 global.fetch = async (raw, options = {}) => {
@@ -46,7 +47,12 @@ global.fetch = async (raw, options = {}) => {
   }
   if (/\/rpc\/settle_funded_(?:groq|ai)_usage$/.test(url.pathname)) {
     events.push({ kind: 'settle', body });
+    if (settlementUnavailable) throw new Error('Settlement response was lost');
     return { ok: true, async text() { return JSON.stringify(body.p_total === null ? 'unknown' : 'settled'); } };
+  }
+  if (url.pathname.endsWith('/rpc/queue_funded_groq_receipt')) {
+    events.push({ kind: 'queue', body });
+    return { ok: true, async text() { return JSON.stringify('settlement_pending'); } };
   }
   throw new Error(`Unexpected URL ${url}`);
 };
@@ -92,6 +98,18 @@ global.fetch = async (raw, options = {}) => {
   assert.equal(events[2].body.p_request_id, 'req_groqTest123');
   assert.equal(events[2].body.p_http_status, 500);
   providerStatus = undefined;
+
+  events.length = 0;
+  settlementUnavailable = true;
+  assert.equal(await callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }), 'A complete answer.');
+  assert.deepEqual(events.map(event => event.kind), ['reserve','groq','settle','queue']);
+  assert.deepEqual(events[2].body, events[3].body);
+  events.length = 0;
+  providerStatus = 500;
+  await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }), /HTTP 500/);
+  assert.deepEqual(events.map(event => event.kind), ['reserve','groq','settle']);
+  providerStatus = undefined;
+  settlementUnavailable = false;
 
   for (const outcome of ['insufficient_credit', 'daily_spending_cap', 'cycle_spending_cap']) {
     events.length = 0;

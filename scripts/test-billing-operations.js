@@ -263,18 +263,26 @@ service.reconcile = async () => {};
     delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
     const walletService = require('../services/walletRecharge.service');
     const originalManualRecovery = walletService.reconcileOpenRecharge;
+    const usageService = require('../services/aiUsageReconciliation.service');
+    const originalUsageRecovery = usageService.recoverFundedGroqReceipts;
     try {
       const manual = { recovered:1,pending:0,errors:0 };
       walletService.reconcileOpenRecharge = async () => manual;
       const response = await fetch(walletReconciliationUrl, schedulerPost);
       assert.equal(response.status,200);
       assert.deepEqual(await response.json(),{ status:'completed',debits:null,lateMandates:null,manualRecharges:manual });
+      const aiUsage = { recovered:2,pending:1,errors:0 };
+      usageService.recoverFundedGroqReceipts = async () => aiUsage;
+      const recoveryWithUsage = await fetch(walletReconciliationUrl,schedulerPost);
+      assert.deepEqual(await recoveryWithUsage.json(),{
+        status:'completed',debits:null,lateMandates:null,manualRecharges:manual,aiUsage
+      });
       let completed=false;
       const drainManual=scheduler.createWorker({ port:server.address().port,secret:schedulerSecret,report() {}, db:{
         async rpc(name,args){
           if(name==='claim_billing_test_scheduled_job')return {data:[{request_id:'456',route:'/reconcile-wallet'}]};
           assert.equal(name,'finish_billing_test_scheduled_job');
-          assert.deepEqual(args.p_result,{status:'completed',httpStatus:200,...manual});
+          assert.deepEqual(args.p_result,{status:'completed',httpStatus:200,recovered:3,pending:1,errors:0});
           completed=true;
           return {data:true};
         }
@@ -283,6 +291,7 @@ service.reconcile = async () => {};
       assert.equal(completed,true);
     } finally {
       walletService.reconcileOpenRecharge=originalManualRecovery;
+      usageService.recoverFundedGroqReceipts=originalUsageRecovery;
     }
     const workingDependencies = service.dependencies;
     service.dependencies = () => { throw new Error('private provider error details'); };

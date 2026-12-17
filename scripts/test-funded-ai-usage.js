@@ -18,7 +18,7 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
       '0067_prevent_trial_wallet_spend.sql',
       '0068_reconcile_unknown_funded_usage.sql',
       '0069_prioritize_released_included_tokens.sql', '20261217184200_record_funded_groq_provider_receipts.sql',
-      '20261217195247_reconcile_stale_funded_ai_usage.sql']) {
+      '20261217195247_reconcile_stale_funded_ai_usage.sql','20261217214936_recover_funded_groq_receipts.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
     }
     await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
@@ -114,12 +114,92 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     assert.equal((await db.query('select settle_funded_ai_usage($1,null,null,null) as state',[another])).rows[0].state, 'unknown');
     assert.equal((await db.query('select settle_funded_ai_usage($1,1,2,3) as state',[another])).rows[0].state, 'settled');
     assert.equal((await db.query('select status from ai_usage_events where id=$1',[another])).rows[0].status, 'completed');
+    const recover = async () => (await db.query('select recover_funded_groq_receipts() as result')).rows[0].result;
+    const ready = id => db.query(`update ai_groq_request_receipts set next_settlement_attempt_at=now()-interval '1 minute'
+      where reservation_id=$1`,[id]);
+    const age = async id => {
+      await db.query("update ai_wallet_reservations set created_at=now()-interval '6 minutes' where id=$1",[id]);
+      await db.query("update ai_usage_events set created_at=now()-interval '6 minutes' where id=$1",[id]);
+    };
+    const dbFailure = active => db.exec(active
+      ? `create trigger test_account_failure before update on ai_credit_accounts
+          for each row execute function test_account_failure()`
+      : 'drop trigger test_account_failure on ai_credit_accounts');
+    await db.exec(`create function test_account_failure() returns trigger language plpgsql as $$
+      begin raise exception 'Test accounting failure'; end $$`);
+    const deferredId = randomUUID();
+    await db.query(`select reserve_funded_ai_usage($1,'b','whatsapp','model',100,10000,$2)`,
+      [deferredId,INR_PREPAID_RATE_SUBPAISE_PER_MILLION]);
+    const exactReceipt = [deferredId,30,12,42,'req_deferralExact','chatcmpl-deferralExact',200];
+    const settlement = 'select settle_funded_groq_usage($1,$2,$3,$4,$5,$6,$7) as state';
+    const fallback = 'select queue_funded_groq_receipt($1,$2,$3,$4,$5,$6,$7) as state';
+    await dbFailure(true);
+    assert.equal((await db.query(settlement,exactReceipt)).rows[0].state,'settlement_pending');
+    assert.equal((await db.query(fallback,exactReceipt)).rows[0].state,'settlement_pending');
+    const snapshot = async id => (await db.query(`select w.status,e.status as daily_status,p.total_tokens,
+      p.settlement_recovery_attempts as attempts,p.next_settlement_attempt_at is not null as queued,
+      (select coalesce(sum(amount_subpaise),0)::int from ai_credit_ledger where reservation_id=w.id) as debit
+      from ai_wallet_reservations w join ai_usage_events e on e.id=w.id
+      join ai_groq_request_receipts p on p.reservation_id=w.id where w.id=$1`,[id])).rows[0];
+    assert.deepEqual(await snapshot(deferredId),
+      {status:'reserved',daily_status:'reserved',total_tokens:42,attempts:0,queued:true,debit:0});
+    await assert.rejects(db.query(fallback,[deferredId,29,13,42,'req_deferralExact','chatcmpl-deferralExact',200]),
+      /Conflicting Groq receipt/);
+    assert.deepEqual(await recover(), {checked:0,recovered:0,pending:1,errors:0}, 'fresh job stays queued');
+    await age(deferredId);
+    await ready(deferredId);
+    assert.deepEqual(await recover(),{checked:1,recovered:0,pending:1,errors:1});
+    assert.deepEqual(await recover(),{checked:0,recovered:0,pending:1,errors:0},'failed job backs off');
+    await dbFailure(false);
+    await ready(deferredId);
+    assert.deepEqual(await recover(),{checked:1,recovered:1,pending:0,errors:0});
+    assert.deepEqual(await recover(),{checked:0,recovered:0,pending:0,errors:0});
+    assert.equal((await db.query(settlement,exactReceipt)).rows[0].state,'already_settled');
+    assert.equal((await db.query(fallback,exactReceipt)).rows[0].state,'already_settled');
+    assert.deepEqual(await snapshot(deferredId),
+      {status:'settled',daily_status:'completed',total_tokens:42,attempts:1,queued:false,debit:-8358});
+    assert.deepEqual((await db.query(`select evidence_reference,operator_user_id from ai_usage_reconciliations
+      where reservation_id=$1 and brand_id='b'`,[deferredId])).rows[0],
+    {evidence_reference:'groq-receipt:chatcmpl-deferralExact',operator_user_id:'automated-groq-recovery'});
+
+    const exhaustedId = randomUUID();
+    await db.query(`select reserve_funded_ai_usage($1,'b','instagram','model',100,10000,$2)`,
+      [exhaustedId,INR_PREPAID_RATE_SUBPAISE_PER_MILLION]);
+    await age(exhaustedId);
+    const exhaustedReceipt = [exhaustedId,30,10,40,'req_exhaustedReceipt','chatcmpl-exhaustedReceipt',200];
+    await assert.rejects(db.query(fallback,[...exhaustedReceipt.slice(0,6),500]), /Verified Groq completion required/);
+    assert.equal((await db.query(fallback,[exhaustedId,95,10,105,'req_exhaustedReceipt','chatcmpl-exhaustedReceipt',200]))
+      .rows[0].state,'review_required');
+    assert.equal((await snapshot(exhaustedId)).queued,false,'excess provider usage must stay held');
+
+    const retryLimitId = randomUUID();
+    await db.query(`select reserve_funded_ai_usage($1,'b','instagram','model',100,10000,$2)`,
+      [retryLimitId,INR_PREPAID_RATE_SUBPAISE_PER_MILLION]);
+    const retryLimitReceipt = [retryLimitId,30,10,40,'req_retryLimitReceipt','chatcmpl-retryLimitReceipt',200];
+    await age(retryLimitId);
+    await db.query(fallback,retryLimitReceipt);
+    await dbFailure(true);
+    for(let attempt=1;attempt<=5;attempt++){
+      await ready(retryLimitId);
+      assert.deepEqual(await recover(), {checked:1,recovered:0,pending:attempt===5 ? 0 : 1,errors:1});
+    }
+    assert.equal((await db.query(fallback,retryLimitReceipt)).rows[0].state,'settlement_review_required');
+    assert.deepEqual(await snapshot(retryLimitId),
+      {status:'reserved',daily_status:'reserved',total_tokens:40,attempts:5,queued:false,debit:0});
+    await dbFailure(false);
+    assert.equal((await db.query('select status from ai_wallet_reservations where id=$1',[held])).rows[0].status,'unknown');
+    assert.equal((await db.query(`select has_function_privilege('service_role',
+      'public.record_funded_groq_receipt(uuid,integer,integer,integer,text,text,integer)','execute') as allowed`)).rows[0].allowed,false);
+
     await db.exec('set role authenticated');
     await assert.rejects(reserve(randomUUID(),1));
     await assert.rejects(settleReceipt(held,'req_testOverrun'), /permission denied/);
     await assert.rejects(db.query('select * from ai_groq_request_receipts'), /permission denied/);
+    await assert.rejects(db.query(fallback,exactReceipt), /permission denied/);
+    await assert.rejects(recover(), /permission denied/);
     await assert.rejects(reconcile(stale, 'b', 500, 120, 620), /permission denied/);
     await db.exec('reset role');
+    console.log('PASS Groq receipt recovery preserves failed evidence, fences reruns and settles once');
     console.log('PASS funded reservation shares daily gate, rejects unfunded calls atomically and settles once');
   } finally { await db.close(); }
 })().catch(error=>{console.error(error);process.exitCode=1;});
