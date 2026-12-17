@@ -79,6 +79,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-automated-channel-grace-access.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS Website, WhatsApp and Instagram grace require verified failure, prepaid capacity and entitlement at delivery');
+ await db.exec(fs.readFileSync('supabase/migrations/20261217233206_retain_verified_grace_expiry_evidence.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-workspace-grace-retention.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS workspace retention follows verified grace cutoff across retries, plan transitions and reactivation');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);
