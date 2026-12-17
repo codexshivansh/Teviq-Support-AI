@@ -61,10 +61,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261217195933_share_auto_topup_checkout_closure_gate.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217223934_reconcile_provider_revoked_wallet_mandates.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217224851_fence_replacement_wallet_mandate_during_revocation.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217225656_schedule_verified_wallet_mandate_reconciliation.sql','utf8'));
  await db.exec('begin');
  await db.exec(fs.readFileSync('scripts/test-provider-revoked-wallet-mandates.sql','utf8'));
  await db.exec('rollback');
- console.log('PASS provider mandate cancellation disables the exact consent and preserves submitted debit and prepaid credit');
+ console.log('PASS provider mandate cancellation and scheduled recovery preserve tenant isolation, submitted debit and prepaid credit');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);

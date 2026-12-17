@@ -24,6 +24,7 @@ declare
   disabled_by_expected text;
   revoked_at timestamptz;
   released_at_expected timestamptz;
+  recovery_job record;
   scenario text;
   outcome text;
 begin
@@ -34,6 +35,10 @@ begin
   if has_function_privilege('authenticated','public.wallet_auto_topup_pending_mandate_revocation(text,text,uuid)','execute')
     or not has_function_privilege('service_role','public.wallet_auto_topup_pending_mandate_revocation(text,text,uuid)','execute')
   then raise exception 'Unexpected wallet replacement lookup grants'; end if;
+  if has_function_privilege('anon','public.claim_verified_wallet_mandate_recovery(text)','execute')
+    or has_function_privilege('authenticated','public.claim_verified_wallet_mandate_recovery(text)','execute')
+    or not has_function_privilege('service_role','public.claim_verified_wallet_mandate_recovery(text)','execute')
+  then raise exception 'Unexpected verified mandate recovery grants'; end if;
 
   foreach scenario in array array['reserved','submitted','owner-disabled','expired']
   loop
@@ -104,7 +109,8 @@ begin
         set consented_at=trial_end,provider_authorized_at=trial_end,verified_at=trial_end,
             provider_expires_at=trial_end+interval '1 hour' where id=consent_id;
       set local role service_role;
-      if public.wallet_auto_topup_pending_mandate_revocation(brand,owner_id,null) is not null
+      if exists (select 1 from public.claim_verified_wallet_mandate_recovery(brand))
+        or public.wallet_auto_topup_pending_mandate_revocation(brand,owner_id,null) is not null
         or public.wallet_auto_topup_setup_block(brand,owner_id,null) is not null
         or public.claim_wallet_standard_checkout(replacement_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
           'wallet-auto-topup-v1') is distinct from 'claimed'
@@ -112,6 +118,12 @@ begin
       reset role;
       continue;
     end if;
+    if exists (select 1 from public.claim_verified_wallet_mandate_recovery(brand || '-foreign'))
+    then raise exception 'A recovery claim crossed tenant scope'; end if;
+    select * into strict recovery_job from public.claim_verified_wallet_mandate_recovery(brand);
+    if recovery_job.consent_id <> consent_id or recovery_job.owner_user_id <> owner_id
+      or exists (select 1 from public.claim_verified_wallet_mandate_recovery(brand))
+    then raise exception 'The verified mandate claim returned the wrong identity or skipped the cooldown'; end if;
     if scenario = 'reserved' then
       begin
         perform public.reconcile_wallet_mandate_revocation(consent_id,brand,'other-owner',customer,token,true);
@@ -151,6 +163,10 @@ begin
         'wallet-auto-topup-v1') is distinct from 'claimed'
     ) then raise exception 'Provider-confirmed revocation should permit a replacement'; end if;
     perform public.reconcile_wallet_mandate_revocation(consent_id,brand,owner_id,customer,token,true);
+    update public.ai_wallet_auto_topup_consents set verified_mandate_recovery_next_at=clock_timestamp() - interval '1 second'
+      where id=consent_id;
+    if exists (select 1 from public.claim_verified_wallet_mandate_recovery(brand))
+    then raise exception 'A revoked mandate was requeued'; end if;
     if not exists (select 1 from public.ai_wallet_auto_topup_consents c where c.id=consent_id and c.provider_revoked_at=revoked_at)
       or not exists (select 1 from public.ai_wallet_auto_topup_reservations r where r.id=reservation_id
         and r.released_at is not distinct from released_at_expected and r.provider_payment_id is null)

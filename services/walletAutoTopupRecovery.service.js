@@ -23,34 +23,50 @@ async function result(query) {
 }
 
 function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.reconcile,
-  reconcileLateMandate = walletMandate.reconcileStandardCapture, report = console.error }) {
+  reconcileLateMandate = walletMandate.reconcileStandardCapture,
+  reconcileVerifiedMandate = walletMandate.reconcileVerifiedMandate, report = console.error }) {
   let active;
   let stopped = false;
+  const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+  const deps = { db, gateway };
 
-  async function recoverLateMandates() {
-    const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+  async function recoverMandates(queue, label, reconcileJob) {
     if (!walletMandate.enabled(brandId, env)) return null;
 
     const summary = { recovered: 0, pending: 0, errors: 0 };
     try {
-      const jobs = await result(db.rpc('claim_late_wallet_mandate_recovery', { p_brand: brandId }));
+      const jobs = await result(db.rpc(queue, { p_brand: brandId }));
       for (const job of jobs) {
         if (stopped) break;
         try {
-          const state = await reconcileLateMandate(job.order_id, job.payment_id, { db, gateway }, env);
-          if (state === 'disabled') summary.recovered++;
-          else if (state === 'late_revocation_pending') summary.pending++;
-          else throw new Error('Unexpected late mandate recovery state');
+          const state = await reconcileJob(job);
+          if (state === 'confirmed') summary.recovered++;
+          else if (state === 'pending') summary.pending++;
+          else if (state !== 'unchanged') throw new Error('Unexpected mandate recovery state');
         } catch {
           summary.errors++;
-          report('[wallet-auto-topup-recovery] Late mandate could not be reconciled');
+          report(`[wallet-auto-topup-recovery] ${label} could not be reconciled`);
         }
       }
     } catch {
       summary.errors++;
-      report('[wallet-auto-topup-recovery] Late mandate queue unavailable');
+      report(`[wallet-auto-topup-recovery] ${label} queue unavailable`);
     }
     return summary;
+  }
+
+  function recoverLateMandates() {
+    return recoverMandates('claim_late_wallet_mandate_recovery', 'Late mandate', async job => {
+      const state = await reconcileLateMandate(job.order_id, job.payment_id, deps, env);
+      if (state === 'disabled') return 'confirmed';
+      if (state === 'late_revocation_pending') return 'pending';
+      throw new Error('Unexpected late mandate recovery state');
+    });
+  }
+
+  function recoverVerifiedMandates() {
+    return recoverMandates('claim_verified_wallet_mandate_recovery', 'Verified mandate', job =>
+      reconcileVerifiedMandate({ brandId, consentId: job.consent_id, userId: job.owner_user_id }, deps));
   }
 
   async function recoverDebits() {
@@ -93,8 +109,8 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
   function drain() {
     if (stopped) return Promise.resolve(null);
     if (!active) {
-      active = Promise.all([recoverDebits(), recoverLateMandates()])
-        .then(([debits, lateMandates]) => ({ debits, lateMandates }))
+      active = Promise.all([recoverDebits(), recoverLateMandates(), recoverVerifiedMandates()])
+        .then(([debits, lateMandates, verifiedMandates]) => ({ debits, lateMandates, verifiedMandates }))
         .finally(() => { active = undefined; });
     }
     return active;

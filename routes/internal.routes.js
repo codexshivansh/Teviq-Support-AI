@@ -63,8 +63,8 @@ async function reconcileAutomaticWallet(req) {
   const worker = req.app.locals.walletAutoTopupRecovery;
   const summary = await worker?.drain();
   if (!summary) throw new Error('Wallet recovery worker unavailable');
-  const { debits, lateMandates } = summary;
-  return { debits, lateMandates };
+  const { debits, lateMandates, verifiedMandates } = summary;
+  return { debits, lateMandates, verifiedMandates };
 }
 
 router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
@@ -76,6 +76,7 @@ router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
   ]);
   if (!auto && !manualRecharges && !aiUsage) return res.json({ status: 'disabled' });
   res.json({ status: 'completed', debits: auto?.debits ?? null, lateMandates: auto?.lateMandates ?? null,
+    verifiedMandates: auto?.verifiedMandates ?? null,
     ...(manualRecharges ? { manualRecharges } : {}), ...(aiUsage ? { aiUsage } : {}) });
 }));
 

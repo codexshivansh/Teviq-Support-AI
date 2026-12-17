@@ -425,11 +425,11 @@ async function verifyRecoveryWorker() {
   const worker = createRecoveryWorker({ db, gateway, reconcile, report: message => reports.push(message) });
   const first = worker.drain();
   assert.equal(worker.drain(), first);
-  assert.deepEqual(await first, { debits: { recovered: 0, pending: 0, errors: 3 }, lateMandates: null });
+  assert.deepEqual(await first, { debits: { recovered: 0, pending: 0, errors: 3 }, lateMandates: null, verifiedMandates: null });
   assert.equal(claims, 3);
   assert.deepEqual(handled, outcomes.slice(0, 3));
   assert.deepEqual(state.posts, []);
-  assert.deepEqual(await worker.drain(), { debits: { recovered: 1, pending: 1, errors: 0 }, lateMandates: null });
+  assert.deepEqual(await worker.drain(), { debits: { recovered: 1, pending: 1, errors: 0 }, lateMandates: null, verifiedMandates: null });
   assert.deepEqual(handled, outcomes);
   assert.deepEqual(state.posts, [expectedPost]);
   assert.deepEqual(reports, []);
@@ -453,13 +453,24 @@ async function verifyLateMandateRecovery() {
   const recovered = [];
   const reports = [];
   let claims = 0;
+  let verifiedClaims = 0;
+  const verifiedJobs = [
+    { consent_id: 'confirmed', owner_user_id: 'wallet-owner' },
+    { consent_id: 'pending', owner_user_id: 'wallet-owner' },
+    { consent_id: 'unchanged', owner_user_id: 'wallet-owner' }
+  ];
+  const verified = [];
   const db = {
     async rpc(name, input) {
       if (name === 'claim_wallet_auto_topup_recovery') {
         return { error: new Error('private debit recovery error') };
       }
-      assert.equal(name, 'claim_late_wallet_mandate_recovery');
       assert.deepEqual(input, { p_brand: env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND });
+      if (name === 'claim_verified_wallet_mandate_recovery') {
+        verifiedClaims++;
+        return { data: verifiedJobs };
+      }
+      assert.equal(name, 'claim_late_wallet_mandate_recovery');
       claims++;
       return { data: claims === 1 ? jobs : [] };
     }
@@ -473,16 +484,26 @@ async function verifyLateMandateRecovery() {
     if (order === jobs[0].order_id) throw new Error('private late provider error');
     return 'disabled';
   };
+  const reconcileVerifiedMandate = async (input, deps) => {
+    assert.equal(input.brandId, env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND);
+    assert.equal(input.userId, 'wallet-owner');
+    assert.deepEqual(deps, { db, gateway });
+    verified.push(input.consentId);
+    return input.consentId;
+  };
   const report = message => reports.push(message);
-  const worker = createRecoveryWorker({ db, gateway, env, reconcileLateMandate, report });
+  const worker = createRecoveryWorker({ db, gateway, env, reconcileLateMandate, reconcileVerifiedMandate, report });
   const lateRun = worker.drain();
   assert.equal(worker.drain(), lateRun);
   assert.deepEqual(await lateRun, {
     debits: { recovered: 0, pending: 0, errors: 1 },
-    lateMandates: { recovered: 1, pending: 0, errors: 1 }
+    lateMandates: { recovered: 1, pending: 0, errors: 1 },
+    verifiedMandates: { recovered: 1, pending: 1, errors: 0 }
   });
   assert.equal(claims, 1);
+  assert.equal(verifiedClaims, 1);
   assert.deepEqual(recovered, jobs);
+  assert.deepEqual(verified, verifiedJobs.map(job => job.consent_id));
   assert.deepEqual(reports, [
     '[wallet-auto-topup-recovery] Worker unavailable; outstanding leases can be reclaimed',
     '[wallet-auto-topup-recovery] Late mandate could not be reconciled'
@@ -501,6 +522,7 @@ async function verifyLateMandateRecovery() {
   worker.stop();
   await worker.drain();
   assert.equal(claims, 1);
+  assert.equal(verifiedClaims, 1);
 }
 
 (async () => {

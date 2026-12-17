@@ -279,6 +279,21 @@ async function reconcileCancelledToken(tokenId, env = process.env, scopedDepende
   return confirmMandateRevocation(db, input, consent);
 }
 
+async function reconcileVerifiedMandate(input, deps) {
+  const { db, gateway } = deps;
+  const { consent, registration } = await readRegistration(db, input);
+  if (!consent.verified_at || consent.provider_revoked_at || Date.parse(consent.provider_expires_at) <= Date.now()) {
+    return 'unchanged';
+  }
+  if (consent.disabled_at) {
+    const state = await revokeVerifiedMandate(input, deps, consent, registration);
+    return state === 'unconfirmed' ? 'pending' : state;
+  }
+  const state = await readVerifiedTokenState(gateway, consent, registration);
+  if (state === 'cancelled') return confirmMandateRevocation(db, input, consent);
+  return state === 'confirmed' || state === 'paused' ? 'unchanged' : 'pending';
+}
+
 async function disabledStatus(input, deps, consent, registration) {
   const base = freshRegistrationStatus(consent, registration);
   if (consent.verified_at) {
@@ -483,4 +498,4 @@ async function create(input, deps = dependencies(input.brandId)) {
 }
 
 module.exports = { enabled, standardEnabled, dependencies, ownerSubscription, quote, current, create, refresh, disable,
-  openStandardCheckout, reconcileStandardCapture, reconcileCancelledToken };
+  openStandardCheckout, reconcileStandardCapture, reconcileCancelledToken, reconcileVerifiedMandate };

@@ -439,6 +439,41 @@ async function verifyProviderCancellation() {
   assert.equal((await registration.disable(owner,ongoing)).mandateCancellation,'pending');
   assert.equal(ongoing.state.revokeCalls,0,'a provider cancellation already in progress must not be submitted again');
 
+  const scheduled = await verifiedFixture();
+  const [scheduledToken] = scheduled.state.tokens;
+  assert.equal(await registration.reconcileVerifiedMandate(owner, scheduled), 'unchanged');
+  scheduledToken.recurring_details.status = 'paused';
+  assert.equal(await registration.reconcileVerifiedMandate(owner, scheduled), 'unchanged');
+  scheduled.state.tokens = [];
+  assert.equal(await registration.reconcileVerifiedMandate(owner, scheduled), 'pending');
+  scheduled.state.tokens = [scheduledToken];
+  scheduled.state.currentlyOwned = false;
+  await assert.rejects(registration.reconcileVerifiedMandate(owner, scheduled), /not_found/);
+  scheduled.state.currentlyOwned = true;
+  scheduledToken.method = 'card';
+  await assert.rejects(registration.reconcileVerifiedMandate(owner, scheduled), /evidence_mismatch/);
+  assert.equal(scheduled.state.revokeCalls, 0);
+  assert.equal(scheduled.state.consent.provider_revoked_at, undefined);
+  scheduledToken.method = 'upi';
+  scheduledToken.recurring_details.status = 'cancelled';
+  assert.equal(await registration.reconcileVerifiedMandate(owner, scheduled), 'confirmed');
+  const readCount = scheduled.state.tokenReads;
+  assert.equal(await registration.reconcileVerifiedMandate(owner, scheduled), 'unchanged');
+  assert.equal(scheduled.state.tokenReads, readCount);
+
+  const pending = await verifiedFixture();
+  pending.state.consent.disabled_at = iso(now + 1);
+  assert.equal(await registration.reconcileVerifiedMandate(owner, pending), 'pending');
+  assert.equal(await registration.reconcileVerifiedMandate(owner, pending), 'pending');
+  assert.equal(pending.state.revokeCalls, 1);
+  pending.state.tokens[0].recurring_details.status = 'cancelled';
+  assert.equal(await registration.reconcileVerifiedMandate(owner, pending), 'confirmed');
+  assert.equal(pending.state.revokeCalls, 1);
+  const expired = await verifiedFixture();
+  expired.state.consent.provider_expires_at = iso(now);
+  assert.equal(await registration.reconcileVerifiedMandate(owner, expired), 'unchanged');
+  assert.equal(expired.state.tokenReads, 0);
+
   const deps = await verifiedFixture();
   const original = registration.reconcileCancelledToken;
   registration.reconcileCancelledToken = token => original(token,process.env,brand=>{

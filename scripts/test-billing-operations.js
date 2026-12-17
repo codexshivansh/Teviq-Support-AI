@@ -272,7 +272,8 @@ service.reconcile = async row => {
     await Promise.all([worker(),worker()]);
     let drainCalls = 0;
     const recoverySummary = { debits: { recovered: 1, pending: 0, errors: 0 },
-      lateMandates: { recovered: 0, pending: 1, errors: 0 } };
+      lateMandates: { recovered: 0, pending: 1, errors: 0 },
+      verifiedMandates: { recovered: 2, pending: 1, errors: 0 } };
     app.locals.walletAutoTopupRecovery = {
       async drain() {
         drainCalls++;
@@ -288,6 +289,17 @@ service.reconcile = async row => {
     assert.equal(walletRun.status, 200);
     assert.deepEqual(await walletRun.json(), { status: 'completed', ...recoverySummary });
     assert.equal(drainCalls, 1);
+    let mandateSummary;
+    const drainMandates = scheduler.createWorker({ port: server.address().port, secret: schedulerSecret, report() {}, db: {
+      async rpc(name, args) {
+        if (name === 'claim_billing_test_scheduled_job') return { data: [{ request_id: '124', route: '/reconcile-wallet' }] };
+        assert.equal(name, 'finish_billing_test_scheduled_job');
+        mandateSummary = args.p_result;
+        return { data: true };
+      }
+    } });
+    await drainMandates();
+    assert.deepEqual(mandateSummary, { status: 'completed', httpStatus: 200, recovered: 3, pending: 2, errors: 0 });
     app.locals.walletAutoTopupRecovery.drain = async () => { throw new Error('private wallet error'); };
     const failedWalletRun = await fetch(walletReconciliationUrl, schedulerPost);
     assert.equal(failedWalletRun.status, 503);
@@ -302,12 +314,14 @@ service.reconcile = async row => {
       walletService.reconcileOpenRecharge = async () => manual;
       const response = await fetch(walletReconciliationUrl, schedulerPost);
       assert.equal(response.status,200);
-      assert.deepEqual(await response.json(),{ status:'completed',debits:null,lateMandates:null,manualRecharges:manual });
+      assert.deepEqual(await response.json(),{
+        status:'completed',debits:null,lateMandates:null,verifiedMandates:null,manualRecharges:manual
+      });
       const aiUsage = { recovered:2,pending:1,errors:0 };
       usageService.recoverFundedGroqReceipts = async () => aiUsage;
       const recoveryWithUsage = await fetch(walletReconciliationUrl,schedulerPost);
       assert.deepEqual(await recoveryWithUsage.json(),{
-        status:'completed',debits:null,lateMandates:null,manualRecharges:manual,aiUsage
+        status:'completed',debits:null,lateMandates:null,verifiedMandates:null,manualRecharges:manual,aiUsage
       });
       let completed=false;
       const drainManual=scheduler.createWorker({ port:server.address().port,secret:schedulerSecret,report() {}, db:{

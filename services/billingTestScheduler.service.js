@@ -22,7 +22,8 @@ function summarize(route, data, httpStatus) {
   }
   if (route === '/reconcile-wallet') {
     if (data?.status === 'disabled') return { status: 'disabled', httpStatus };
-    const reports = [data?.debits, data?.lateMandates, data?.manualRecharges, data?.aiUsage].filter(report => report != null);
+    const reports = [data?.debits, data?.lateMandates, data?.verifiedMandates, data?.manualRecharges, data?.aiUsage]
+      .filter(report => report != null);
     const keys = ['recovered','pending','errors'];
     if (data?.status === 'completed' && reports.length > 0 && reports.every(report => counts(keys.map(key => report[key])))) {
       const totals = Object.fromEntries(keys.map(key => [key, reports.reduce((sum, report) => sum + report[key], 0)]));
