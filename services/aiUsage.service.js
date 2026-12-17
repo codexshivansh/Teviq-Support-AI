@@ -81,23 +81,29 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
   return { id, funded };
 }
 
-async function finishAiCall(reservation, usage) {
+async function finishAiCall(reservation, usage, receipt) {
   if (!reservation) return;
   const total = usage?.total_tokens;
-  const known = Number.isSafeInteger(total) && total >= 0 &&
+  const known = Number.isSafeInteger(total) && total >= 0 && total <= 2147483647 &&
     Number.isSafeInteger(usage?.prompt_tokens) && usage.prompt_tokens >= 0 &&
     Number.isSafeInteger(usage?.completion_tokens) && usage.completion_tokens >= 0 &&
     total === usage.prompt_tokens + usage.completion_tokens;
-  await rest(reservation.funded ? 'rpc/settle_funded_ai_usage' : 'rpc/finish_ai_usage', {
+  const recordReceipt = reservation.funded && process.env.NODE_ENV === 'staging' &&
+    process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co' &&
+    Number.isInteger(receipt?.httpStatus) && receipt.httpStatus >= 200 && receipt.httpStatus <= 599;
+  const operation = recordReceipt ? 'settle_funded_groq_usage' : reservation.funded ? 'settle_funded_ai_usage' : 'finish_ai_usage';
+  const result = await rest(`rpc/${operation}`, {
     method: 'POST',
     body: JSON.stringify({
       p_id: reservation.id,
       ...(reservation.funded ? { p_prompt: known ? usage.prompt_tokens : null,
         p_completion: known ? usage.completion_tokens : null, p_total: known ? total : null }
         : { p_prompt_tokens: known ? usage.prompt_tokens : null,
-          p_completion_tokens: known ? usage.completion_tokens : null, p_total_tokens: known ? total : null })
+          p_completion_tokens: known ? usage.completion_tokens : null, p_total_tokens: known ? total : null }),
+      ...(recordReceipt ? { p_request_id: receipt.requestId, p_completion_id: receipt.completionId, p_http_status: receipt.httpStatus } : {})
     })
   });
+  if (result === 'review_required') throw new Error('Groq usage exceeds its funded reservation');
 }
 
 async function getAiUsageSummary(brandId) {

@@ -5,8 +5,11 @@ const PAGE_SIZE = 100;
 
 async function listStaleReservations(db, now = Date.now()) {
   const cutoff = new Date(now - MIN_AGE_MS).toISOString();
+  const fields = 'id,brand_id,status,channel,created_at';
+  const stagingReceipts = process.env.NODE_ENV === 'staging' &&
+    process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co';
   const { data, error } = await db.from('ai_wallet_reservations')
-    .select('id,brand_id,status,channel,created_at')
+    .select(stagingReceipts ? `${fields},groq_receipt:ai_groq_request_receipts(provider_request_id,completion_id,http_status,total_tokens)` : fields)
     .in('status', ['reserved', 'unknown'])
     .lt('created_at', cutoff)
     .order('created_at', { ascending: true })

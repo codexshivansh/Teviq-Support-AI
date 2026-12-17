@@ -48,18 +48,22 @@ async function postJson(url, payload, options = {}) {
     });
 
     const data = await response.json().catch(() => null);
+    const providerRequestId = [data?.x_groq?.id, response.headers?.get('x-request-id'),
+      response.headers?.get('x-groq-request-id')].find(id => typeof id === 'string' && /^(?:req|rq)_[A-Za-z0-9_-]{6,100}$/.test(id));
+    const receipt = {
+      requestId: providerRequestId ?? null,
+      completionId: response.ok && typeof data?.id === 'string' && /^chatcmpl-[A-Za-z0-9_-]{6,100}$/.test(data.id) ? data.id : null,
+      httpStatus: response.status
+    };
     if (!response.ok) {
       const error = new Error(`Groq returned HTTP ${response.status}`);
       error.httpStatus = response.status;
       error.rejectedBeforeInference = response.status === 401 && data?.error?.code === 'invalid_api_key';
-      const requestId = response.headers?.get('x-request-id') || response.headers?.get('x-groq-request-id');
-      if (/^(?:req|rq)_[A-Za-z0-9_-]{6,100}$/.test(requestId || '')) {
-        error.providerRequestId = requestId;
-      }
+      error.providerReceipt = receipt;
       throw error;
     }
 
-    return data;
+    return { data, receipt };
   } finally {
     clearTimeout(timeout);
   }
@@ -182,10 +186,10 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
 
   async function requestCompletion(maxCompletionTokens) {
     const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt, maxCompletionTokens });
-    let data;
+    let data, receipt;
     let rejectedBeforeInference = false;
     try {
-      data = await postJson(
+      ({ data, receipt } = await postJson(
       "https://api.groq.com/openai/v1/chat/completions",
       {
         model: GROQ_MODEL,
@@ -214,8 +218,9 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
           Authorization: `Bearer ${process.env.GROQ_API_KEY}`
         }
       }
-      );
+      ));
     } catch (error) {
+      receipt = error.providerReceipt;
       rejectedBeforeInference = error.rejectedBeforeInference === true;
       const httpStatus = Number.isInteger(error.httpStatus) ? error.httpStatus : null;
       console.warn('[ai-usage] Groq request failed', {
@@ -223,7 +228,7 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
         outcome: rejectedBeforeInference ? 'invalid_api_key' : httpStatus !== null ? 'provider_error' :
           error.name === 'AbortError' ? 'timeout' : 'transport_failure',
         httpStatus,
-        providerRequestId: error.providerRequestId ?? null
+        providerRequestId: receipt?.requestId ?? null
       });
       throw error;
     } finally {
@@ -233,7 +238,7 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
         ? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 }
         : data?.usage;
       try {
-        await finishAiCall(reservation, usage);
+        await finishAiCall(reservation, usage, receipt);
       } catch (_) {
         // The durable reservation remains charged against capacity. Do not
         // discard a valid reply or replace the original provider error.

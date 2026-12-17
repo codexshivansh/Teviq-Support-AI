@@ -101,6 +101,7 @@ router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
   const { createClient } = require('@supabase/supabase-js');
   const { listStaleReservations } = require('../services/aiUsageReconciliation.service');
   const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  res.set('Cache-Control', 'no-store');
   res.json(await listStaleReservations(db));
 }));
 router.use((error, req, res, next) => {

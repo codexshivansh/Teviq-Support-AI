@@ -17,7 +17,7 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
       '0065_subscription_usage_cycles.sql','0066_atomic_funded_ai_usage.sql',
       '0067_prevent_trial_wallet_spend.sql',
       '0068_reconcile_unknown_funded_usage.sql',
-      '0069_prioritize_released_included_tokens.sql']) {
+      '0069_prioritize_released_included_tokens.sql', '20261217184200_record_funded_groq_provider_receipts.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
     }
     await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
@@ -64,8 +64,24 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     assert.deepEqual((await db.query(`select available_subpaise,reserved_subpaise from ai_credit_accounts where brand_id='b'`)).rows[0],
       { available_subpaise: deposited - 169150, reserved_subpaise: 0 });
     assert.equal((await db.query(`select amount_subpaise from ai_credit_ledger where reservation_id=$1`,[priced])).rows[0].amount_subpaise,-169150);
+    const held = randomUUID();
+    assert.equal((await reserve(held,20)).rows[0].state,'allowed');
+    const settleReceipt = (reservation, requestId) => db.query(`select settle_funded_groq_usage(
+      $1,20,1,21,$2,'chatcmpl-testOverrun',200) as state`, [reservation,requestId]);
+    assert.equal((await settleReceipt(held,'req_testOverrun')).rows[0].state, 'review_required');
+    assert.equal((await settleReceipt(held,'req_testOverrun')).rows[0].state, 'review_required');
+    await assert.rejects(settleReceipt(held,'req_conflictingReceipt'), /Conflicting Groq receipt/);
+    assert.deepEqual((await db.query(`select r.status,r.actual_tokens,e.status as daily_status,p.total_tokens as provider_tokens
+      from ai_wallet_reservations r join ai_usage_events e on e.id=r.id join ai_groq_request_receipts p on p.reservation_id=r.id
+      where r.id=$1`, [held])).rows[0], {status:'unknown',actual_tokens:null,daily_status:'unknown',provider_tokens:21});
+    const another = randomUUID();
+    assert.equal((await reserve(another,5)).rows[0].state,'allowed');
+    await assert.rejects(settleReceipt(another,'req_testOverrun'), /unique constraint/);
+    assert.equal((await db.query('select status from ai_wallet_reservations where id=$1',[another])).rows[0].status,'reserved');
     await db.exec('set role authenticated');
     await assert.rejects(reserve(randomUUID(),1));
+    await assert.rejects(settleReceipt(held,'req_testOverrun'), /permission denied/);
+    await assert.rejects(db.query('select * from ai_groq_request_receipts'), /permission denied/);
     await db.exec('reset role');
     console.log('PASS funded reservation shares daily gate, rejects unfunded calls atomically and settles once');
   } finally { await db.close(); }

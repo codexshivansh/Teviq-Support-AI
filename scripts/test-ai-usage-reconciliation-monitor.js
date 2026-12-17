@@ -42,5 +42,12 @@ const { listStaleReservations, startAiUsageReconciliationMonitor } =
   } finally {
     console.error = originalError;
   }
+  process.env.NODE_ENV = 'staging';
+  process.env.SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  await listStaleReservations(db, now);
+  assert.match(calls.findLast(call => call[0] === 'select')[1], /groq_receipt:ai_groq_request_receipts/);
+  process.env.SUPABASE_URL = 'https://different-project.supabase.co';
+  await listStaleReservations(db, now);
+  assert.doesNotMatch(calls.findLast(call => call[0] === 'select')[1], /groq_receipt/);
   console.log('PASS stale funded reservations are bounded, persisted and monitored only outside production');
 })().catch(error => { console.error(error); process.exitCode = 1; });
