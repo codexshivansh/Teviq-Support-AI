@@ -206,35 +206,65 @@ function mandateCancellation(consent) {
   return consent.provider_revocation_requested_at ? 'pending' : 'unconfirmed';
 }
 
-async function revokeVerifiedMandate(input, { db, gateway }, consent, registration) {
-  if (consent.provider_revoked_at) return 'confirmed';
+async function readVerifiedTokenState(gateway, consent, registration) {
   const customerId = consent.provider_customer_id;
   const tokenId = consent.provider_token_id;
   if (!CUSTOMER_ID.test(customerId || '') || !TOKEN_ID.test(tokenId || '') || registration.provider_customer_id !== customerId) {
-    return 'unconfirmed';
+    throw problem('wallet_mandate_provider_evidence_mismatch');
   }
 
-  async function readState() {
-    const matches = (await gateway.customerTokens(customerId)).filter(token => token?.id === tokenId);
-    if (matches.length !== 1 || matches[0].method !== 'upi') return null;
-    return matches[0].recurring_details?.status;
+  const matches = (await gateway.customerTokens(customerId)).filter(token => token?.id === tokenId);
+  if (!matches.length) return null;
+  if (matches.length !== 1 || matches[0].method !== 'upi' || matches[0].recurring !== true) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
   }
+  return matches[0].recurring_details?.status;
+}
 
-  const record = providerCancelled => result(db.rpc('reconcile_wallet_mandate_revocation', {
+function recordMandateRevocation(db, input, consent, providerCancelled) {
+  return result(db.rpc('reconcile_wallet_mandate_revocation', {
     p_id: consent.id, p_brand: input.brandId, p_owner: input.userId,
-    p_customer: customerId, p_token: tokenId, p_provider_cancelled: providerCancelled
+    p_customer: consent.provider_customer_id, p_token: consent.provider_token_id, p_provider_cancelled: providerCancelled
   }));
+}
+
+async function confirmMandateRevocation(db, input, consent) {
+  const outcome = await recordMandateRevocation(db, input, consent, true);
+  if (outcome !== 'confirmed') throw problem('wallet_mandate_write_unconfirmed', 503);
+  return outcome;
+}
+
+async function revokeVerifiedMandate(input, { db, gateway }, consent, registration) {
+  if (consent.provider_revoked_at) return 'confirmed';
+  const readState = () => readVerifiedTokenState(gateway, consent, registration);
   const state = await readState();
-  if (state === 'cancelled') return record(true);
-  if (!['initiated', 'confirmed', 'paused', 'cancellation_initiated'].includes(state)) return 'unconfirmed';
-  const claim = await record(false);
+  if (state === 'cancelled') return confirmMandateRevocation(db, input, consent);
+  if (state === 'cancellation_initiated') return 'pending';
+  if (!['initiated', 'confirmed', 'paused'].includes(state)) return 'unconfirmed';
+  const claim = await recordMandateRevocation(db, input, consent, false);
   if (claim !== 'claimed') return claim;
   try {
-    await gateway.cancelWalletMandate(customerId, tokenId);
+    await gateway.cancelWalletMandate(consent.provider_customer_id, consent.provider_token_id);
   } catch {
     // Read back independently even after a lost response.
   }
-  return await readState() === 'cancelled' ? record(true) : 'pending';
+  return await readState() === 'cancelled' ? confirmMandateRevocation(db, input, consent) : 'pending';
+}
+
+async function reconcileCancelledToken(tokenId, env = process.env, scopedDependencies = dependencies) {
+  if (!TOKEN_ID.test(tokenId || '')) throw problem('wallet_mandate_provider_evidence_mismatch', 400);
+  const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+  if (!enabled(brandId, env)) return 'unmatched';
+  const { db, gateway } = scopedDependencies(brandId);
+  const match = await result(db.from('ai_wallet_auto_topup_consents')
+    .select('id,owner_user_id').eq('brand_id', brandId).eq('provider_token_id', tokenId).maybeSingle());
+  if (!match) return 'unmatched';
+  const input = { brandId, userId: match.owner_user_id, consentId: match.id };
+  const { consent, registration } = await readRegistration(db, input);
+  if (!consent.verified_at || consent.provider_token_id !== tokenId) throw problem('wallet_mandate_provider_evidence_mismatch');
+  if (consent.provider_revoked_at) return 'confirmed';
+  if (await readVerifiedTokenState(gateway, consent, registration) !== 'cancelled') return 'pending';
+  return confirmMandateRevocation(db, input, consent);
 }
 
 async function disabledStatus(input, deps, consent, registration) {
@@ -275,6 +305,9 @@ async function refresh(input, deps = dependencies(input.brandId)) {
   let { consent, registration } = await readRegistration(db, input);
   if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
   const base = freshRegistrationStatus(consent, registration);
+  if (consent.verified_at && await readVerifiedTokenState(gateway, consent, registration) === 'cancelled') {
+    return { ...base, status: 'disabled', mandateCancellation: await confirmMandateRevocation(db, input, consent) };
+  }
   if (registration.checkout_kind === 'standard_checkout') {
     if (!standardEnabled(input.brandId)) throw problem('wallet_mandate_unavailable', 503);
     if (!registration.provider_order_id && await standard.recover(input, consent, registration, deps)) {
@@ -437,4 +470,4 @@ async function create(input, deps = dependencies(input.brandId)) {
 }
 
 module.exports = { enabled, standardEnabled, dependencies, ownerSubscription, quote, current, create, refresh, disable,
-  openStandardCheckout, reconcileStandardCapture };
+  openStandardCheckout, reconcileStandardCapture, reconcileCancelledToken };

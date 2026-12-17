@@ -58,6 +58,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-billing-reconciliation-queue.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS staging billing queue excludes closed provider-free fixtures before the limit and preserves recovery evidence');
+ await db.exec(fs.readFileSync('supabase/migrations/20261217223934_reconcile_provider_revoked_wallet_mandates.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-provider-revoked-wallet-mandates.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS provider mandate cancellation disables the exact consent and preserves submitted debit and prepaid credit');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);

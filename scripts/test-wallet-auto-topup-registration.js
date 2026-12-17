@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const express = require('express');
+const { createHmac } = require('node:crypto');
 const registration = require('../services/walletAutoTopupRegistration.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
 
@@ -24,6 +25,7 @@ const testEnv = {
   WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: owner.brandId,
   SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
   RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fixture',
+  RAZORPAY_WEBHOOK_SECRET: 'wallet-registration-fixture-secret',
   WALLET_RECHARGE_TAX_BPS: '1800', WALLET_RECHARGE_TAX_POLICY_VERSION: 'qa-v1'
 };
 assert.equal(registration.enabled(owner.brandId,testEnv),true);
@@ -35,7 +37,7 @@ Object.assign(process.env,testEnv);
 function fixture() {
   const state = {
     consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [], invoiceReads: 0, orderReads: 0, cancelCalls: 0, closed: [],
-    pendingDebit: null, lastRecharge: null, lastUncreditedRefund: null, revokeCalls: 0, setupBlock: null,
+    pendingDebit: null, lastRecharge: null, lastUncreditedRefund: null, revokeCalls: 0, setupBlock: null, tokenReads: 0,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
@@ -116,11 +118,13 @@ function fixture() {
       if (name === 'reconcile_wallet_mandate_revocation') {
         assert.equal(args.p_token, tokenId);
         assert.equal(args.p_customer, customerId);
-        assert.ok(state.consent.disabled_at && state.consent.verified_at);
+        assert.ok(state.consent.verified_at);
         if (args.p_provider_cancelled) {
+          state.consent.disabled_at ||= iso(now + 2);
           state.consent.provider_revoked_at = iso(now + 2);
           return { data: 'confirmed' };
         }
+        assert.ok(state.consent.disabled_at);
         if (state.consent.provider_revocation_requested_at) return { data: 'pending' };
         state.consent.provider_revocation_requested_at = iso(now + 1);
         return { data: 'claimed' };
@@ -145,7 +149,7 @@ function fixture() {
       Object.assign(state.invoice,{status:'cancelled',cancelled_at:now+1});
     },
     async payment(id) { assert.equal(id,paymentId); return state.payment; },
-    async customerTokens(id) { assert.equal(id,customerId); return state.tokens; },
+    async customerTokens(id) { assert.equal(id,customerId); state.tokenReads++; return state.tokens; },
     async cancelWalletMandate(customer, token) {
       assert.equal(customer, customerId);
       assert.equal(token, tokenId);
@@ -383,11 +387,87 @@ async function verifyRoutes() {
   }
 }
 
+async function verifyProviderCancellation() {
+  async function verifiedFixture() {
+    const deps = fixture();
+    await registration.create(request, deps);
+    Object.assign(deps.state.consent, {
+      verified_at: iso(now + 1), provider_customer_id: customerId, provider_token_id: tokenId, provider_expires_at: iso(expiry)
+    });
+    return deps;
+  }
+  const ownerRefresh = await verifiedFixture();
+  ownerRefresh.state.registration.checkout_kind = 'standard_checkout';
+  ownerRefresh.state.tokens[0].recurring_details.status = 'cancelled';
+  const status = await registration.refresh(owner, ownerRefresh);
+  assert.equal(status.status,'disabled');
+  assert.equal(status.mandateCancellation,'confirmed');
+  assert.equal(ownerRefresh.state.revokeCalls,0);
+  assert.equal(ownerRefresh.state.consent.provider_revocation_requested_at,undefined);
+
+  const ongoing = await verifiedFixture();
+  ongoing.state.tokens[0].recurring_details.status = 'cancellation_initiated';
+  assert.equal((await registration.disable(owner,ongoing)).mandateCancellation,'pending');
+  assert.equal(ongoing.state.revokeCalls,0,'a provider cancellation already in progress must not be submitted again');
+
+  const deps = await verifiedFixture();
+  const original = registration.reconcileCancelledToken;
+  registration.reconcileCancelledToken = token => original(token,process.env,brand=>{
+    assert.equal(brand,owner.brandId);
+    return deps;
+  });
+  const app = express();
+  app.use(express.json({ verify:(req,res,raw)=>{ req.rawBody=raw; } }),require('../routes/billingWebhook.routes'));
+  const server = await new Promise(resolve=>{
+    const listener=app.listen(0,'127.0.0.1',()=>resolve(listener));
+  });
+  async function event(token, signed = true) {
+    const body = JSON.stringify({event:'token.cancelled',payload:{token:{entity:token}}});
+    const signature = createHmac('sha256',testEnv.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
+    const response = await fetch('http://127.0.0.1:'+server.address().port+'/',{
+      method:'POST',headers:{'content-type':'application/json','x-razorpay-signature':signed ? signature : '0'},body
+    });
+    return response.status;
+  }
+  const payload = { id:tokenId,method:'upi',recurring_details:{status:'cancelled'} };
+  try {
+    assert.equal(await event(payload,false),401);
+    assert.equal(await event({...payload,method:'card'}),200);
+    assert.equal(await event({...payload,id:'token_WrongTenant'}),200);
+    assert.equal(deps.state.tokenReads,0);
+    assert.equal(await event({...payload,id:'not-a-token'}),400);
+    assert.equal(await event(payload),503,'signed delivery alone is not independent proof');
+    deps.state.tokens=[];
+    assert.equal(await event(payload),503,'a missing token is not cancellation proof');
+    assert.equal(deps.state.consent.disabled_at,null);
+    deps.state.tokens=[{ id:tokenId,method:'upi',recurring:true,recurring_details:{status:'cancelled'} }];
+    deps.state.currentlyOwned=false;
+    assert.equal(await event(payload),503,'ownership changed before applying evidence');
+    assert.equal(deps.state.consent.disabled_at,null);
+    deps.state.currentlyOwned=true;
+    assert.equal(await event(payload),200);
+    assert.equal((await registration.current(owner,deps)).consent.mandateCancellation,'confirmed');
+    const reads=deps.state.tokenReads;
+    assert.equal(await event(payload),200);
+    assert.equal(deps.state.tokenReads,reads,'confirmed replay needs no provider call');
+    assert.equal(deps.state.revokeCalls,0);
+    assert.equal(deps.state.consent.provider_revocation_requested_at,undefined);
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED='false';
+    assert.equal(await event(payload),200);
+    assert.equal(deps.state.tokenReads,reads);
+  } finally {
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED=testEnv.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED;
+    registration.reconcileCancelledToken=original;
+    await new Promise(resolve=>server.close(resolve));
+  }
+}
+
 (async()=>{
   await verifyRegistration();
   await verifyDisable();
   await verifyUnopenedCheckoutStatus();
   await verifyGateway();
   await verifyRoutes();
-  console.log('PASS Auto Top-up registration link, exact order terms, owner and scoped token verification, safe creation retry');
+  await verifyProviderCancellation();
+  console.log('PASS Auto Top-up registration, owner isolation, and signed provider cancellation with independent read-back');
 })().catch(error=>{console.error(error);process.exitCode=1;});

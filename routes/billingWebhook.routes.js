@@ -57,6 +57,17 @@ async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, re
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), process.env.RAZORPAY_WEBHOOK_SECRET)) return res.sendStatus(401);
+  if (req.body?.event === 'token.cancelled') {
+    const token = req.body.payload?.token?.entity;
+    if (!token || token.recurring_details?.status !== 'cancelled') return res.sendStatus(400);
+    if (token.method !== 'upi') return res.sendStatus(200);
+    try {
+      const state = await walletMandate.reconcileCancelledToken(token.id);
+      return res.sendStatus(state === 'pending' ? 503 : 200);
+    } catch (error) {
+      return res.sendStatus(error.statusCode === 400 ? 400 : 503);
+    }
+  }
   if (paidUpgradeWebhook.LINK_EVENTS.has(req.body?.event)) {
     try {
       return res.sendStatus(await paidUpgradeWebhook.reconcile({
