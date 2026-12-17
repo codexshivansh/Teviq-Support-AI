@@ -1,0 +1,60 @@
+const express = require('express');
+const { createClient } = require('@supabase/supabase-js');
+const { Webhook } = require('standardwebhooks');
+const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, TEST_RECIPIENT } =
+  require('../services/walletAlertEmail.service');
+
+const EVENT_TYPES = new Map([
+  ['email.delivery_delayed', 'delayed'], ['email.delivered', 'delivered'], ['email.bounced', 'bounced'],
+  ['email.complained', 'complained'], ['email.failed', 'failed'], ['email.suppressed', 'suppressed']
+]);
+const EVENT_ID = /^[A-Za-z0-9_-]{6,128}$/;
+const EMAIL_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const EVENT_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/;
+
+function createBillingEmailWebhook({ env = process.env, getDb = () => createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY) } = {}) {
+  const router = express.Router();
+  router.post('/', express.raw({ type: 'application/json', limit: '64kb', inflate: false }), async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const secret = env.BILLING_ALERT_RESEND_WEBHOOK_SECRET;
+    if (!isIsolatedEmailStaging(env) || !/^whsec_[A-Za-z0-9+/]{16,}={0,2}$/.test(secret || '')) return res.sendStatus(503);
+
+    const eventId = req.get('svix-id');
+    const timestamp = req.get('svix-timestamp');
+    if (!EVENT_ID.test(eventId || '') || !/^\d{10}$/.test(timestamp || '') || !Buffer.isBuffer(req.body)) return res.sendStatus(400);
+    const text = req.body.toString('utf8');
+    if (!Buffer.from(text, 'utf8').equals(req.body)) return res.sendStatus(400);
+    let event;
+    try {
+      event = new Webhook(secret).verify(text, {
+        'webhook-id': eventId,
+        'webhook-timestamp': timestamp,
+        'webhook-signature': req.get('svix-signature')
+      });
+    } catch {
+      return res.sendStatus(400);
+    }
+
+    const type = EVENT_TYPES.get(event?.type);
+    const payload = event?.data;
+    if (!type || ![ALERT_FROM, ALERT_FROM_ADDRESS].includes(payload?.from) || payload.subject !== ALERT_SUBJECT ||
+        !Array.isArray(payload.to) || payload.to.length !== 1 || typeof payload.to[0] !== 'string' ||
+        !TEST_RECIPIENT.test(payload.to[0])) return res.sendStatus(200);
+    if (!EMAIL_ID.test(payload.email_id || '') || typeof event.created_at !== 'string' || !EVENT_TIME.test(event.created_at) ||
+        !Number.isFinite(Date.parse(event.created_at))) return res.sendStatus(400);
+
+    try {
+      const { data, error } = await getDb().rpc('record_wallet_alert_delivery_event', {
+        p_webhook_id: eventId, p_email_id: payload.email_id, p_type: type, p_occurred_at: event.created_at
+      });
+      if (error) return res.sendStatus(503);
+      if (data === 'conflict') return res.sendStatus(409);
+      return res.sendStatus(['recorded', 'replayed'].includes(data) ? 200 : 503);
+    } catch {
+      return res.sendStatus(503);
+    }
+  });
+  return router;
+}
+
+module.exports = { createBillingEmailWebhook };

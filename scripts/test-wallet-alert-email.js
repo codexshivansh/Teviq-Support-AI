@@ -1,6 +1,14 @@
 const assert = require('node:assert/strict');
-const { randomUUID } = require('node:crypto');
-const { stagingConfig, sendTestEmail, createEmailWorker } = require('../services/walletAlertEmail.service');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { PGlite } = require('@electric-sql/pglite');
+const express = require('express');
+const { Webhook } = require('standardwebhooks');
+const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
+const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT } =
+  require('../services/walletAlertEmail.service');
 
 const env = {
   NODE_ENV: 'staging',
@@ -59,6 +67,119 @@ function harness({ user = verifiedUser, prepared = true, notification = alert } 
   return { worker, calls };
 }
 
+async function verifyDeliveryWebhook() {
+  const webhookEnv = {
+    ...env, BILLING_ALERT_EMAIL_STAGING_ENABLED: 'false',
+    BILLING_ALERT_RESEND_WEBHOOK_SECRET: 'whsec_' + randomBytes(32).toString('base64')
+  };
+  const signer = new Webhook(webhookEnv.BILLING_ALERT_RESEND_WEBHOOK_SECRET);
+  const eventId = 'msg_' + randomUUID();
+  const emailId = randomUUID();
+  const createdAt = new Date().toISOString();
+  const event = { type: 'email.delivered', created_at: createdAt,
+    data: { email_id: emailId, from: ALERT_FROM, to: [config.to], subject: ALERT_SUBJECT } };
+  const calls = [];
+  let databaseResult = { data: 'recorded' };
+  const app = express();
+  app.use('/email', createBillingEmailWebhook({ env: webhookEnv, getDb: () => ({
+    async rpc(name, args) { calls.push([name, args]); return databaseResult; }
+  }) }));
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  async function post({ payload = event, id = eventId, date = new Date(), mutate = body => body } = {}) {
+    const body = JSON.stringify(payload);
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/email`, {
+      method: 'POST', body: mutate(body), signal: AbortSignal.timeout(5000),
+      headers: { 'content-type': 'application/json', 'svix-id': id,
+        'svix-timestamp': String(Math.floor(date.getTime() / 1000)), 'svix-signature': signer.sign(id, date, body) }
+    });
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    await response.text();
+    return response.status;
+  }
+
+  try {
+    assert.equal(await post(), 200);
+    assert.deepEqual(calls, [['record_wallet_alert_delivery_event', {
+      p_webhook_id: eventId, p_email_id: emailId, p_type: 'delivered', p_occurred_at: createdAt
+    }]]);
+    databaseResult = { data: 'replayed' };
+    assert.equal(await post(), 200);
+    databaseResult = { data: 'conflict' };
+    assert.equal(await post(), 409);
+    databaseResult = { error: { code: 'temporary_error' } };
+    assert.equal(await post(), 503);
+
+    const used = calls.length;
+    assert.equal(await post({ mutate: body => body + '\n' }), 400);
+    assert.equal(await post({ date: new Date(Date.now() - 10 * 60000) }), 400);
+    assert.equal(await post({ id: 'bad.id' }), 400);
+    assert.equal(await post({ payload: { ...event, data: { ...event.data, email_id: 'bad' } } }), 400);
+    assert.equal(await post({ payload: { ...event, type: 'email.sent' } }), 200);
+    assert.equal(await post({ payload: { ...event, data: { ...event.data, to: ['customer@example.com'] } } }), 200);
+    webhookEnv.NODE_ENV = 'production';
+    assert.equal(await post(), 503);
+    assert.equal(calls.length, used);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+async function verifyDeliveryEvidence() {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role anon; create role authenticated; create role service_role;
+      create table public.brands (id text primary key);
+      create table public.billing_subscriptions (brand_id text, owner_user_id text);
+      create table public.ai_usage_cycles (id uuid primary key, included_used bigint, included_allowance bigint,
+        period_start timestamptz, period_end timestamptz, brand_id text);
+      create table public.ai_credit_accounts (brand_id text, available_subpaise bigint, reserved_subpaise bigint);
+    `);
+    for (const name of ['20261208062215_record_wallet_usage_alerts.sql', '20261208063257_wallet_alert_email_outbox.sql',
+      '20261217202834_record_wallet_alert_delivery_evidence.sql']) {
+      await db.exec(readFileSync(join(__dirname, '../supabase/migrations', name), 'utf8'));
+    }
+    await db.exec("insert into public.brands values ('first'), ('second')");
+    const id = randomUUID();
+    const emailId = randomUUID();
+    await db.query("insert into public.ai_wallet_usage_alerts (id,brand_id,kind) values ($1,'first','low_prepaid')", [id]);
+    const record = async (webhookId, kind, when) => (await db.query(
+      'select public.record_wallet_alert_delivery_event($1,$2,$3,$4) as outcome', [webhookId, emailId, kind, when]
+    )).rows[0].outcome;
+    const review = async brand => (await db.query('select public.wallet_alert_delivery_review($1) as review', [brand])).rows[0].review;
+
+    const deliveredAt = '2026-12-17T20:00:00Z';
+    assert.equal(await record('msg_delivery', 'delivered', deliveredAt), 'recorded');
+    assert.equal(await record('msg_delivery', 'delivered', deliveredAt), 'replayed');
+    assert.equal(await record('msg_another', 'delivered', deliveredAt), 'recorded');
+    assert.equal(await record('msg_another', 'failed', deliveredAt), 'conflict');
+    assert.equal(await record('msg_delivery', 'failed', deliveredAt), 'conflict');
+    assert.equal((await review('first')).alerts[0].delivery_status, null);
+    await db.query("update public.ai_wallet_alert_emails set status='accepted',accepted_at=now(),provider_email_id=$1 where alert_id=$2", [emailId,id]);
+    const accepted = (await review('first')).alerts[0];
+    assert.equal(accepted.delivery_status, 'delivered');
+    assert.equal(accepted.status, 'accepted');
+    assert.ok(!Object.hasOwn(accepted, 'provider_email_id'));
+    assert.deepEqual(await review('second'), { alerts: [], truncated: false });
+    assert.equal(await record('msg_bounce', 'bounced', '2026-12-17T21:00:00Z'), 'recorded');
+    assert.equal(await record('msg_delayed', 'delayed', '2026-12-17T22:00:00Z'), 'recorded');
+    assert.equal((await review('first')).alerts[0].delivery_status, 'bounced');
+    assert.equal(await record('msg_complaint', 'complained', '2026-12-17T20:01:00Z'), 'recorded');
+    assert.equal((await review('first')).alerts[0].delivery_status, 'complained');
+
+    const { rows } = await db.query(`select
+      has_function_privilege('service_role','public.wallet_alert_delivery_review(text)','execute') as service,
+      has_function_privilege('authenticated','public.wallet_alert_delivery_review(text)','execute') as tenant,
+      has_function_privilege('anon','public.record_wallet_alert_delivery_event(text,uuid,text,timestamptz)','execute') as unauthenticated,
+      has_table_privilege('service_role','public.ai_wallet_alert_delivery_events','update') as mutation`);
+    assert.deepEqual(rows[0], { service: true, tenant: false, unauthenticated: false, mutation: false });
+  } finally {
+    await db.close();
+  }
+}
+
 async function main() {
   const allowed = harness();
   await Promise.all([allowed.worker.drain(), allowed.worker.drain()]);
@@ -99,6 +220,8 @@ async function main() {
         : { status: 'queued', error: 'provider_uncertain' });
   }
   assert.ok(transports.every(transport => JSON.stringify(transport) === JSON.stringify(transports[0])));
-  console.log('PASS staging email allowlist, verified recipients, send fencing, redaction and provider idempotency');
+  await verifyDeliveryWebhook();
+  await verifyDeliveryEvidence();
+  console.log('PASS staging email allowlist, send fencing, redaction, provider idempotency and signed delivery events');
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

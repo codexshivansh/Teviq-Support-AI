@@ -38,6 +38,7 @@ app.use(
 app.use(cors(corsOptionsDelegate));
 app.options("*", cors(corsOptionsDelegate));
 app.use("/api/integrations/shopify", shopifyWebhookRoutes);
+app.use("/api/billing-email-webhook", require('./routes/billingEmailWebhook.routes').createBillingEmailWebhook());
 app.use(express.json({
   limit: "1mb",
   verify: (req, res, buffer) => {

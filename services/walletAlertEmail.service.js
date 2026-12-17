@@ -6,6 +6,9 @@ const { getClerkClient } = require('./clerkMetadata.service');
 const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const STAGING_BILLING = 'https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app/billing';
 const TEST_RECIPIENT = /^(?:(?:delivered|bounced|complained)(?:\+[a-z0-9-]{1,40})?|suppressed)@resend\.dev$/;
+const ALERT_FROM_ADDRESS = 'onboarding@resend.dev';
+const ALERT_FROM = `Teviq Staging <${ALERT_FROM_ADDRESS}>`;
+const ALERT_SUBJECT = 'Teviq staging · AI usage alert';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const INCLUDED_THRESHOLDS = new Set([50, 80, 90, 95, 100]);
 const FUNDING_MESSAGES = {
@@ -15,10 +18,14 @@ const FUNDING_MESSAGES = {
   insufficient_credit: 'An AI request needed more prepaid credit than your wallet held.'
 };
 
+function isIsolatedEmailStaging(env) {
+  return env.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
+    env.SUPABASE_URL?.replace(/\/$/, '') === STAGING_SUPABASE &&
+    Boolean(env.SUPABASE_SERVICE_ROLE_KEY && env.CLERK_SECRET_KEY?.startsWith('sk_test_'));
+}
+
 function stagingConfig(env) {
-  if (env.NODE_ENV !== 'staging' || env.BILLING_TEST_ENABLED !== 'true' ||
-      env.BILLING_ALERT_EMAIL_STAGING_ENABLED !== 'true' || env.SUPABASE_URL?.replace(/\/$/, '') !== STAGING_SUPABASE ||
-      !env.SUPABASE_SERVICE_ROLE_KEY || !env.CLERK_SECRET_KEY?.startsWith('sk_test_')) return null;
+  if (!isIsolatedEmailStaging(env) || env.BILLING_ALERT_EMAIL_STAGING_ENABLED !== 'true') return null;
 
   const brand = env.BILLING_ALERT_EMAIL_STAGING_BRAND_ID;
   const to = env.BILLING_ALERT_EMAIL_STAGING_TO;
@@ -33,9 +40,9 @@ function emailBody(alert, to) {
     : Object.hasOwn(FUNDING_MESSAGES, alert.kind) && FUNDING_MESSAGES[alert.kind];
   if (!message) return null;
   return {
-    from: 'Teviq Staging <onboarding@resend.dev>',
+    from: ALERT_FROM,
     to: [to],
-    subject: 'Teviq staging · AI usage alert',
+    subject: ALERT_SUBJECT,
     text: `${message}\n\nOpen staging billing to see current status and available actions.\n${STAGING_BILLING}`
   };
 }
@@ -156,4 +163,5 @@ function startWalletAlertEmailWorker() {
   return () => clearInterval(timer);
 }
 
-module.exports = { stagingConfig, sendTestEmail, createEmailWorker, startWalletAlertEmailWorker };
+module.exports = { stagingConfig, isIsolatedEmailStaging, sendTestEmail, createEmailWorker, startWalletAlertEmailWorker,
+  ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, TEST_RECIPIENT };

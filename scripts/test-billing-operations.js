@@ -50,7 +50,12 @@ const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
-service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
+service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: {
+  async rpc(name, args) {
+    assert.equal(name, 'wallet_alert_delivery_review');
+    assert.deepEqual(args, { p_brand: 'email-fixture' });
+    return { data: { alerts: [{ status: 'accepted', delivery_status: 'bounced' }], truncated: false } };
+  }, from(table) { return {
   select(columns) {
     if (table === 'ai_wallet_auto_topup_reservations') {
       assert.doesNotMatch(columns,/consent_id|provider_customer_id|provider_token_id|recovery_lease_id/);
@@ -304,6 +309,17 @@ service.reconcile = async () => {};
       SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY:'fixture',
       RAZORPAY_KEY_ID:'rzp_test_fixture', RAZORPAY_KEY_SECRET:'fixture' };
     try {
+      const alertsPath = new URL('/api/admin/billing/wallet-alert-delivery?brand=another-workspace', adminUrl);
+      assert.equal((await fetch(alertsPath,{headers:adminHeaders})).status,404);
+      process.env.BILLING_ALERT_EMAIL_STAGING_BRAND_ID = 'email-fixture';
+      process.env.CLERK_SECRET_KEY = 'sk_test_fixture';
+      assert.equal((await fetch(alertsPath)).status,403);
+      assert.equal((await fetch(alertsPath,{headers:{...adminHeaders,'x-test-demo':'true'}})).status,403);
+      const alerts = await fetch(alertsPath,{headers:adminHeaders});
+      assert.equal(alerts.status,200);
+      assert.equal(alerts.headers.get('cache-control'),'no-store');
+      assert.deepEqual(await alerts.json(),{alerts:[{status:'accepted',delivery_status:'bounced'}],truncated:false});
+
       const reviewResponse = await fetch(autoTopupPath,{headers:adminHeaders});
       assert.equal(reviewResponse.status,200);
       assert.equal(reviewResponse.headers.get('cache-control'),'no-store');
