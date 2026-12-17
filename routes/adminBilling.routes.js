@@ -3,6 +3,7 @@ const { asyncHandler } = require('../middleware/asyncHandler');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const service = require('../services/subscriptionBilling.service');
 const { listBillingIssues, recordBillingIssueAction, listBillingIssueActions } = require('../services/billingOperations.service');
+const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services/paidUpgradeRecoveryWorker.service');
 
 const router = express.Router();
 
@@ -21,6 +22,19 @@ router.use(asyncHandler(async (req, res, next) => {
 }));
 
 router.get('/issues', asyncHandler(async (req, res) => res.json(await listBillingIssues(service))));
+router.get('/upgrade-reviews', asyncHandler(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { db } = service.dependencies();
+  return res.json(await listRecoveryReviews(db));
+}));
+router.get('/upgrade-reviews/:quoteId', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const { quoteId } = req.params;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(quoteId)) return res.sendStatus(400);
+  const { db } = service.dependencies();
+  const evidence = await readRecoveryReviewEvidence(db, quoteId);
+  return evidence ? res.json(evidence) : res.sendStatus(404);
+}));
 router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
   const { db } = service.dependencies();
   const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');

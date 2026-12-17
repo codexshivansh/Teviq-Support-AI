@@ -8,6 +8,8 @@ const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const WORK_PER_TICK = 3;
 const OVERDUE_REVIEW_MS = 5 * 60 * 1000;
 const REVIEW_PAGE_SIZE = 50;
+const REVIEW_FILTER = 'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,' +
+  'proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null';
 
 function stagingEnabled(env) {
   return env.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
@@ -53,13 +55,38 @@ function createRecoveryWorker({ db, gateway, recover = upgrade.recover, now = Da
 
 async function listRecoveryReviews(db) {
   const rows = await billing.result(db.from('billing_paid_upgrade_intents')
-    .select('quote_id,subscription_id,proration_outcome,proration_financial_review_at,proration_financial_review_reason,proration_provider_refunded_paise,paid_handoff_hold_reason,paid_handoff_candidate_closed_at,recovery_review_at')
-    .or('recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null')
+    .select('quote_id,subscription_id,proration_outcome,proration_financial_review_at,proration_financial_review_reason,proration_provider_refunded_paise,proration_partial_review_at,paid_handoff_hold_reason,paid_handoff_candidate_closed_at,recovery_review_at')
+    .or(REVIEW_FILTER)
     .order('recovery_review_at', { ascending: true, nullsFirst: true })
     .order('paid_handoff_hold_at', { ascending: true })
     .order('quote_id', { ascending: true })
     .limit(REVIEW_PAGE_SIZE + 1));
   return { reviews: rows.slice(0, REVIEW_PAGE_SIZE), truncated: rows.length > REVIEW_PAGE_SIZE };
+}
+
+async function readRecoveryReviewEvidence(db, quoteId) {
+  const intent = await billing.result(db.from('billing_paid_upgrade_intents')
+    .select('quote_id,subscription_id,proration_link_id,proration_payment_id,proration_provider_refunded_paise,applied_at')
+    .eq('quote_id', quoteId).or(REVIEW_FILTER).maybeSingle());
+  if (!intent) return null;
+
+  const [quote, refunds, observations] = await Promise.all([
+    billing.result(db.from('billing_paid_upgrade_quotes')
+      .select('total_paise,currency,period_end').eq('id', quoteId).eq('subscription_id', intent.subscription_id).single()),
+    billing.result(db.from('billing_paid_upgrade_refunds')
+      .select('provider_refund_id,provider_payment_id,amount_paise,currency,recorded_at').eq('quote_id', quoteId)
+      .order('recorded_at', { ascending: false }).order('provider_refund_id').limit(REVIEW_PAGE_SIZE + 1)),
+    billing.result(db.from('billing_paid_upgrade_dispute_observations')
+      .select('id,provider_dispute_id,status,phase,amount_paise,amount_deducted_paise,observed_at,billing_paid_upgrade_disputes!inner(quote_id)')
+      .eq('billing_paid_upgrade_disputes.quote_id', quoteId)
+      .order('observed_at', { ascending: false }).order('id').limit(REVIEW_PAGE_SIZE + 1))
+  ]);
+  return {
+    intent, quote,
+    refunds: refunds.slice(0, REVIEW_PAGE_SIZE),
+    disputeObservations: observations.slice(0, REVIEW_PAGE_SIZE).map(({ billing_paid_upgrade_disputes, ...observation }) => observation),
+    truncated: refunds.length > REVIEW_PAGE_SIZE || observations.length > REVIEW_PAGE_SIZE
+  };
 }
 
 function startPaidUpgradeRecoveryWorker() {
@@ -79,4 +106,4 @@ function startPaidUpgradeRecoveryWorker() {
   };
 }
 
-module.exports = { stagingEnabled, createRecoveryWorker, listRecoveryReviews, startPaidUpgradeRecoveryWorker };
+module.exports = { stagingEnabled, createRecoveryWorker, listRecoveryReviews, readRecoveryReviewEvidence, startPaidUpgradeRecoveryWorker };

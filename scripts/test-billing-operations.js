@@ -30,10 +30,15 @@ assert.deepEqual(findBillingIssues(rows, now).map(issue => issue.reason), [
 ]);
 
 const recordedActions = [];
+const reviewQuote = '12345678-abcd-abcd-abcd-123456789012';
 const upgradeReviews = [{
-  quote_id:'upgrade-review',subscription_id:'own-fixture',proration_outcome:'captured',
+  quote_id:reviewQuote,subscription_id:'own-fixture',proration_outcome:'captured',
   paid_handoff_hold_reason:'customer_cancelled',paid_handoff_candidate_closed_at:null,recovery_review_at:null
 }];
+const dispute = { id:'observation-1',provider_dispute_id:'disp_fixture',status:'open',phase:'fraud',
+  amount_paise:900,amount_deducted_paise:null,observed_at:new Date(now).toISOString() };
+const upgradeRefund = { provider_refund_id:'rfnd_fixture',provider_payment_id:'pay_fixture',
+  amount_paise:100,currency:'INR',recorded_at:new Date(now).toISOString() };
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
@@ -41,18 +46,37 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   select() { return this; }, order() { return this; }, is() { return this; },
   or(filter) {
     if (table==='billing_paid_upgrade_intents') {
-      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null');
+      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null');
       return this;
     }
     assert.equal(filter, 'cancelled_at.is.null,review_required.eq.true,renewal_charge_review_required.eq.true,subscription_refund_review_required.eq.true');
     this.scanCandidates = true;
     return this;
   },
-  eq(_field, id) { this.id = id; return this; },
-  maybeSingle() { return Promise.resolve({ data: rows.find(row => row.id === this.id) || null, error: null }); },
+  eq(field, id) { (this.filters ||= {})[field] = id; this.id = id; return this; },
+  maybeSingle() {
+    const data = table === 'billing_paid_upgrade_intents' ? upgradeReviews.find(row => row.quote_id === this.id) :
+      rows.find(row => row.id === this.id);
+    return Promise.resolve({ data: data || null, error: null });
+  },
   insert(payload) { this.payload = payload; return this; },
-  single() { const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() }; recordedActions.push(action); return Promise.resolve({ data: action, error: null }); },
+  single() {
+    if (table === 'billing_paid_upgrade_quotes') {
+      assert.deepEqual(this.filters, { id:reviewQuote,subscription_id:'own-fixture' });
+      return Promise.resolve({ data:{ total_paise:1000,currency:'INR',period_end:new Date(now).toISOString() },error:null });
+    }
+    const action = { id: recordedActions.length + 1, ...this.payload, created_at: new Date(now).toISOString() };
+    recordedActions.push(action);
+    return Promise.resolve({ data: action, error: null });
+  },
   limit(count) {
+    if (table === 'billing_paid_upgrade_refunds' || table === 'billing_paid_upgrade_dispute_observations') {
+      assert.equal(count, 51);
+      const isRefund = table === 'billing_paid_upgrade_refunds';
+      assert.deepEqual(this.filters, { [isRefund ? 'quote_id' : 'billing_paid_upgrade_disputes.quote_id']: reviewQuote });
+      const data = isRefund ? [upgradeRefund] : [{ ...dispute,billing_paid_upgrade_disputes:{ quote_id:reviewQuote } }];
+      return Promise.resolve({ data, error:null });
+    }
     if (table==='billing_paid_upgrade_intents') {
       assert.equal(count,51);
       return Promise.resolve({data:upgradeReviews,error:null});
@@ -162,6 +186,23 @@ service.reconcile = async () => {};
     const adminResponse = await fetch(adminUrl, { headers: { 'x-test-user': 'admin' } });
     assert.equal(adminResponse.status, 200);
     assert.deepEqual(await adminResponse.json(), data);
+    const upgradePath = new URL('/api/admin/billing/upgrade-reviews', adminUrl);
+    const upgradeEvidencePath = new URL(`${upgradePath.pathname}/${reviewQuote}`, adminUrl);
+    const adminHeaders = { 'x-test-user': 'admin' };
+    assert.equal((await fetch(upgradePath)).status, 403);
+    assert.equal((await fetch(upgradeEvidencePath, { headers:{ ...adminHeaders,'x-test-demo':'true' } })).status, 403);
+    const adminUpgrades = await fetch(upgradePath, { headers:adminHeaders });
+    assert.equal(adminUpgrades.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await adminUpgrades.json(), { reviews:upgradeReviews,truncated:false });
+    const upgradeEvidence = await fetch(upgradeEvidencePath, { headers:adminHeaders });
+    assert.equal(upgradeEvidence.headers.get('cache-control'), 'no-store');
+    const snapshot = await upgradeEvidence.json();
+    assert.deepEqual(snapshot.refunds, [upgradeRefund]);
+    assert.deepEqual(snapshot.disputeObservations, [dispute]);
+    assert.equal(snapshot.truncated, false);
+    assert.equal((await fetch(new URL(`${upgradePath.pathname}/malformed`, adminUrl), { headers:adminHeaders })).status, 400);
+    assert.equal((await fetch(new URL(`${upgradePath.pathname}/12345678-abcd-abcd-abcd-123456789000`, adminUrl),
+      { headers:adminHeaders })).status, 404);
     const refundsPath=new URL(`/api/admin/billing/wallet-recharge-issues/${rows[0].id}/refunds`,adminUrl);
     assert.equal((await fetch(refundsPath)).status,403);
     const adminRefunds=await fetch(refundsPath,{headers:{'x-test-user':'admin'}});
