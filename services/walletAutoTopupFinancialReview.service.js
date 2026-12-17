@@ -1,6 +1,6 @@
 const { createClient } = require('@supabase/supabase-js');
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
-const { processedRefund, verifyRefundPayment, verifyProcessedRefund } = require('./razorpayRefundEvidence.service');
+const { processedRefund, verifyRefundPayment, verifyProcessedRefund, fullProcessedRefundArgs } = require('./razorpayRefundEvidence.service');
 const { disputeClaim, verifyDispute } = require('./paidUpgradeFinancialReview.service');
 const { enabled } = require('./walletAutoTopupCapture.service');
 const EVIDENCE_LIMIT = 50;
@@ -81,7 +81,7 @@ async function reverseFullRefund({ reservationId, operatorUserId }, { db, gatewa
     .select('id,brand_id,provider_order_id,provider_payment_id,dispatch_claimed_at,completed_at,currency,total_paise,financial_review_at')
     .eq('id', reservationId).maybeSingle());
   if (!row) return 'not_found';
-  if (!row.completed_at || !row.financial_review_at) return 'review_required';
+  if (!row.completed_at) return 'review_required';
   const payment = await gateway.payment(row.provider_payment_id);
   if (payment?.id !== row.provider_payment_id || payment.order_id !== row.provider_order_id) {
     throw new Error('wallet_auto_topup_adjustment_payment_mismatch');
@@ -90,10 +90,18 @@ async function reverseFullRefund({ reservationId, operatorUserId }, { db, gatewa
   if (payment.status !== 'refunded' || payment.refund_status !== 'full' || payment.amount_refunded !== payment.amount) {
     return 'provider_refund_not_full';
   }
-  const state = await result(db.rpc('reverse_verified_full_wallet_auto_topup_refund', {
+  const evidence = {
     p_id: row.id, p_brand: row.brand_id, p_order: order.id, p_payment: payment.id,
     p_currency: payment.currency, p_gross_refunded_paise: payment.amount_refunded, p_operator: operatorUserId
-  }));
+  };
+  let state = row.financial_review_at
+    ? await result(db.rpc('reverse_verified_full_wallet_auto_topup_refund', evidence))
+    : 'incomplete_processed_refunds';
+  if (state === 'incomplete_processed_refunds') {
+    const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
+    if (!refunds) return state;
+    state = await result(db.rpc('recover_and_reverse_posted_wallet_auto_topup_refund', { ...evidence, ...refunds }));
+  }
   if (!['reversed', 'already_reversed', 'review_required', 'dispute_requires_review',
     'incomplete_processed_refunds', 'insufficient_available_credit'].includes(state)) {
     throw new Error('wallet_auto_topup_refund_reversal_unconfirmed');
@@ -103,8 +111,8 @@ async function reverseFullRefund({ reservationId, operatorUserId }, { db, gatewa
 
 async function readReviewEvidence(db, reservationId) {
   const reservation = await result(db.from('ai_wallet_auto_topup_reservations')
-    .select('id,brand_id,provider_order_id,provider_payment_id,uncredited_refund_payment_id,currency,total_paise,financial_review_at,financial_review_reason,financial_resolved_at')
-    .eq('id', reservationId).not('financial_review_at', 'is', null).maybeSingle());
+    .select('id,brand_id,provider_order_id,provider_payment_id,uncredited_refund_payment_id,currency,total_paise,completed_at,financial_review_at,financial_review_reason,financial_resolved_at')
+    .eq('id', reservationId).maybeSingle());
   if (!reservation) return null;
 
   const [adjustments, disputes, reversal] = await Promise.all([

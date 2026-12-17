@@ -292,13 +292,22 @@ service.reconcile = async () => {};
       assert.equal((await fetch(reversePath,{method:'POST',headers:{...adminHeaders,'x-test-demo':'true'}})).status,403);
       const baseDependencies = service.dependencies;
       const fixture = autoTopupReviews[0];
-      let fullPaymentRefund = false, reversalWrites = 0, availableCredit = false;
+      let fullPaymentRefund = false, reversalWrites = 0, availableCredit = false, evidenceRecorded = true, refundReads = 0;
+      let refunds = [
+        {id:'rfnd_SplitOne',payment_id:fixture.provider_payment_id,status:'processed',currency:'INR',amount:25000},
+        {id:'rfnd_SplitTwo',payment_id:fixture.provider_payment_id,status:'processed',currency:'INR',amount:34000}
+      ];
       const fullRefundGateway = {
         async payment(id) {
           assert.equal(id,fixture.provider_payment_id);
           return { id,order_id:fixture.provider_order_id,amount:59000,currency:'INR',created_at:now/1000,
             status:fullPaymentRefund?'refunded':'captured',refund_status:fullPaymentRefund?'full':'partial',
             amount_refunded:fullPaymentRefund?59000:100 };
+        },
+        async refundsForPayment(id) {
+          assert.equal(id,fixture.provider_payment_id);
+          refundReads++;
+          return refunds;
         },
         async order(id) {
           assert.equal(id,fixture.provider_order_id);
@@ -309,9 +318,17 @@ service.reconcile = async () => {};
       service.dependencies = () => {
         const { db } = baseDependencies();
         return { gateway:fullRefundGateway,db:{ ...db, async rpc(name,args) {
-          assert.equal(name,'reverse_verified_full_wallet_auto_topup_refund');
-          assert.deepEqual(args,{p_id:fixture.id,p_brand:fixture.brand_id,p_order:'order_Topup',
+          const {p_refund_ids,p_refund_paise,...scope}=args;
+          assert.deepEqual(scope,{p_id:fixture.id,p_brand:fixture.brand_id,p_order:'order_Topup',
             p_payment:'pay_Topup',p_currency:'INR',p_gross_refunded_paise:59000,p_operator:'admin'});
+          if (name==='recover_and_reverse_posted_wallet_auto_topup_refund') {
+            assert.deepEqual(p_refund_ids,['rfnd_SplitOne','rfnd_SplitTwo']);
+            assert.deepEqual(p_refund_paise,[25000,34000]);
+            evidenceRecorded = true;
+          } else {
+            assert.equal(name,'reverse_verified_full_wallet_auto_topup_refund');
+            if (!evidenceRecorded) return {data:'incomplete_processed_refunds'};
+          }
           if (!availableCredit) return {data:'insufficient_available_credit'};
           return {data:reversalWrites++===0?'reversed':'already_reversed'};
         } } };
@@ -321,15 +338,27 @@ service.reconcile = async () => {};
         const partial = await execute();
         assert.equal(partial.status,409);
         assert.deepEqual(await partial.json(),{error:'provider_refund_not_full'});
+        assert.equal(refundReads,0);
         fullPaymentRefund = true;
+        evidenceRecorded = false;
+        const split = refunds.pop();
+        const incomplete = await execute();
+        assert.equal(incomplete.status,409);
+        assert.deepEqual(await incomplete.json(),{error:'incomplete_processed_refunds'});
+        refunds.push(split);
+        delete fixture.financial_review_at;
         const insufficient = await execute();
         assert.equal(insufficient.status,409);
         assert.deepEqual(await insufficient.json(),{error:'insufficient_available_credit'});
+        assert.equal(evidenceRecorded,true);
+        assert.equal(reversalWrites,0);
+        fixture.financial_review_at = new Date(now).toISOString();
         availableCredit = true;
         const applied = await execute();
         assert.equal(applied.status,200);
         assert.deepEqual(await applied.json(),{status:'reversed'});
         assert.deepEqual(await (await execute()).json(),{status:'already_reversed'});
+        assert.equal(refundReads,2);
       } finally {
         service.dependencies = baseDependencies;
       }

@@ -1,3 +1,5 @@
+const { fetchRefundsForPayment } = require('./razorpayRefundEvidence.service');
+
 function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  if (!/^rzp_test_/.test(keyId||'') || !keySecret) throw new Error('test_credentials_required');
  async function request(path, body) {
@@ -118,6 +120,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   order:id=>request(`orders/${encodeURIComponent(id)}`),
   dispute:id=>request(`disputes/${encodeURIComponent(id)}`),
   payment:id=>request(`payments/${encodeURIComponent(id)}`),
+  refundsForPayment:paymentId=>fetchRefundsForPayment(request,paymentId),
   refund:(paymentId,refundId)=>request(`payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`)
  };
 }

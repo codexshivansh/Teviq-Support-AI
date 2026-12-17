@@ -1,4 +1,5 @@
 const { verifyCapturedPayment } = require('./billingVerification.service');
+const { fetchRefundsForPayment } = require('./razorpayRefundEvidence.service');
 
 function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
   // This release intentionally supports test credentials only.
@@ -91,27 +92,7 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       if (!/^pay_[a-zA-Z0-9]+$/.test(paymentId || '')) throw new Error('invalid_payment_id');
       return request(`payments/${paymentId}`);
     },
-    async refundsForPayment(paymentId) {
-      if (!/^pay_[A-Za-z0-9]+$/.test(paymentId || '')) throw new Error('invalid_payment_id');
-      const refunds = [];
-      const ids = new Set();
-      for (let skip = 0; skip <= 500; skip += 100) {
-        const page = await request(`payments/${paymentId}/refunds?count=100&skip=${skip}`);
-        if (page?.entity !== 'collection' || !Array.isArray(page.items) || page.count !== page.items.length ||
-            page.items.length > 100 || refunds.length + page.items.length > 500) {
-          throw new Error('incomplete_refund_evidence');
-        }
-        for (const refund of page.items) {
-          if (!/^rfnd_[A-Za-z0-9]+$/.test(refund?.id || '') || refund.payment_id !== paymentId || ids.has(refund.id)) {
-            throw new Error('incomplete_refund_evidence');
-          }
-          ids.add(refund.id);
-          refunds.push(refund);
-        }
-        if (page.items.length < 100) return refunds;
-      }
-      throw new Error('incomplete_refund_evidence');
-    },
+    refundsForPayment: paymentId => fetchRefundsForPayment(request, paymentId),
     findOrdersByReceipt: async (receipt) => {
       if (!/^(?:[0-9a-f-]{36}|w[ar]_[0-9a-f]{32})$/i.test(receipt || '')) throw new Error('invalid_receipt');
       const matches = [];

@@ -1,3 +1,5 @@
+const { fullProcessedRefundArgs } = require('./razorpayRefundEvidence.service');
+
 const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
@@ -56,16 +58,9 @@ async function closeUncreditedRefund({ reservation, order, payments, consent, ex
   };
   let state = await result(db.rpc('close_verified_uncredited_wallet_auto_topup_refund', evidence));
   if (recoverRefundEvidence && ['incomplete_processed_refunds', 'review_required'].includes(state)) {
-    const refunds = await gateway.refundsForPayment(payment.id);
-    const processed = refunds.filter(refund => refund.status === 'processed');
-    if (refunds.some(refund => !['processed', 'failed'].includes(refund.status)) ||
-        processed.some(refund => refund.currency !== payment.currency || !Number.isSafeInteger(refund.amount) ||
-          refund.amount <= 0 || refund.amount > total) || processed.reduce((sum, refund) => sum + refund.amount, 0) !== total) {
-      throw new Error('wallet_auto_topup_refund_requires_review');
-    }
-    state = await result(db.rpc('recover_uncredited_wallet_auto_topup_refund', {
-      ...evidence, p_refund_ids: processed.map(refund => refund.id), p_refund_paise: processed.map(refund => refund.amount)
-    }));
+    const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
+    if (!refunds) throw new Error('wallet_auto_topup_refund_requires_review');
+    state = await result(db.rpc('recover_uncredited_wallet_auto_topup_refund', { ...evidence, ...refunds }));
   }
   if (!['closed', 'already_closed'].includes(state)) throw new Error('wallet_auto_topup_refund_requires_review');
   return 'closed_refunded';
