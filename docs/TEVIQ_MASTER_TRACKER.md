@@ -39,7 +39,7 @@ Manual wallet recharge recovery is deployed to isolated Render `df8c09c`, Supaba
 
 Render `809c18b` verified scheduled manual recharge recovery through GitHub Actions and isolated Supabase dispatch 7. No capture awaited settlement in the hosted run. Read-back of a real captured Test Mode payment into a disposable ledger proved exact credit and replay safety. [Staging workflow run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50156441407)
 
-Fully refunded manual checkouts can close before any wallet credit posts. The isolated migration, real Test Mode refund evidence and browser fixture verified the terminal outcome and subsequent checkout availability. The paid-capture race retains the existing operator reversal gate. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+Fully refunded manual checkouts can close before any wallet credit posts. A real Razorpay Test Mode capture and refund reached the hosted owner API, restored checkout availability and preserved the QA wallet's ₹100 balance with no ledger entries for that recharge. A separate non-terminal provider attempt remained outside the wallet. The paid-capture race retains the operator reversal gate, and conflicting payment records keep the checkout in review. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
 ## Shared acceptance and release gates
 

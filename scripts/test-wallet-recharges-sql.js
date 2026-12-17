@@ -13,7 +13,8 @@ const {PGlite}=require('@electric-sql/pglite');
    '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql',
    '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql',
    '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql','20261217100100_revoke_disabled_wallet_mandates.sql',
-   '20261217204234_recover_manual_wallet_refund_evidence.sql','20261217210314_close_uncredited_manual_wallet_refunds.sql'])
+   '20261217204234_recover_manual_wallet_refund_evidence.sql','20261217210314_close_uncredited_manual_wallet_refunds.sql',
+   '20261217211248_fence_uncredited_refund_payment_evidence.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -222,12 +223,23 @@ const {PGlite}=require('@electric-sql/pglite');
   assert.equal(await close({brand:'a'}),'not_found');
   await assert.rejects(close({amounts:[100,11699]}),/incomplete_recovered_refunds/);
   await db.exec('begin');
+  await db.query("select record_verified_wallet_refund($1,'order_Uncredited','pay_Other','rfnd_Other',11800,50,'INR',50)",[uncredited]);
+  assert.equal(await close(),'review_required');
+  assert.deepEqual((await db.query('select status,review_reason from ai_wallet_recharges where id=$1',[uncredited])).rows,
+   [{status:'order_created',review_reason:'wallet_refund_payment_conflict'}]);
+  await db.exec('rollback');
+  await db.exec('begin');
   await db.query("select post_verified_wallet_recharge($1,'before-credit','order_Uncredited','pay_Uncredited',11800,'INR')",[uncredited]);
   assert.equal(await close({ids:null,amounts:null}),'incomplete_processed_refunds');
   assert.deepEqual((await db.query('select status,review_required from ai_wallet_recharges where id=$1',[uncredited])).rows,
    [{status:'paid',review_required:true}]);
   assert.equal(await close(),'review_required','a raced capture keeps its original credit for operator review');
   assert.equal((await db.query("select count(*)::int as count from ai_credit_ledger where brand_id='before-credit'")).rows[0].count,1);
+  await db.query(`insert into ai_wallet_refund_events (provider_refund_id,recharge_id,provider_payment_id,amount_paise,currency)
+   values('rfnd_Other',$1,'pay_Other',50,'INR')`,[uncredited]);
+  const paidConflict=await db.query(`select reverse_verified_full_wallet_recharge_refund($1,'before-credit','order_Uncredited',
+   'pay_Uncredited','INR',11800,'stage-operator') as state`,[uncredited]);
+  assert.equal(paidConflict.rows[0].state,'review_required');
   await db.exec('rollback');
   assert.equal(await close({ids:null,amounts:null}),'incomplete_processed_refunds');
   assert.equal((await db.query("select record_verified_wallet_refund($1,'order_Uncredited','pay_Uncredited','rfnd_UncreditedA',11800,100,'INR',100) as state",[uncredited])).rows[0].state,'recorded');
