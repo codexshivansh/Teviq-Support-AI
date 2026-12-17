@@ -11,7 +11,8 @@ const EVIDENCE_CONFLICTS = new Set([
   'wallet_auto_topup_order_evidence_mismatch',
   'wallet_auto_topup_incomplete_payment_evidence',
   'wallet_auto_topup_duplicate_capture',
-  'wallet_auto_topup_capture_evidence_mismatch'
+  'wallet_auto_topup_capture_evidence_mismatch',
+  'wallet_review_hold'
 ]);
 
 async function result(query) {
@@ -59,8 +60,9 @@ function createRecoveryWorker({ db, gateway, reconcile = capture.reconcile, repo
 
 async function listRecoveryReviews(db) {
   const rows = await result(db.from('ai_wallet_auto_topup_reservations')
-    .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at')
-    .is('completed_at', null).not('recovery_review_at', 'is', null)
+    .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at,financial_review_at,financial_review_reason')
+    .or('financial_review_at.not.is.null,and(completed_at.is.null,recovery_review_at.not.is.null)')
+    .order('financial_review_at', { ascending: true, nullsFirst: false })
     .order('recovery_review_at', { ascending: true }).order('id', { ascending: true })
     .limit(REVIEW_PAGE_SIZE + 1));
   return { reviews: rows.slice(0, REVIEW_PAGE_SIZE), truncated: rows.length > REVIEW_PAGE_SIZE };

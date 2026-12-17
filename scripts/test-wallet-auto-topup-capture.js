@@ -38,6 +38,11 @@ const testEnv = {
   RAZORPAY_WEBHOOK_SECRET: 'fixture-webhook-secret', BILLING_TEST_ENABLED: 'true',
   WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true'
 };
+const refund = { id: 'rfnd_AutoTopup', payment_id: paymentId, amount: 1200, status: 'processed', currency: 'INR' };
+const dispute = {
+  id: 'disp_AutoTopup', payment_id: paymentId, amount: 3000, status: 'open', phase: 'chargeback',
+  currency: 'INR', amount_deducted: null
+};
 assert.equal(autoTopup.enabled(testEnv), true);
 assert.equal(autoTopup.enabled({ ...testEnv, NODE_ENV: 'production' }), false);
 assert.equal(autoTopup.enabled({ ...testEnv, NODE_ENV: 'development' }), false);
@@ -48,7 +53,8 @@ assert.equal(autoTopup.enabled({ ...testEnv, WALLET_AUTO_TOPUP_RECONCILIATION_TE
 function fixture() {
   const state = {
     reservation: { ...reservation }, consent: { ...consent }, order: { ...order }, payments: [{ ...capture }],
-    payment: { ...payment }, calls: [], posts: [], manualCalls: 0
+    payment: { ...payment }, refund: { ...refund }, dispute: { ...dispute }, calls: [], posts: [],
+    adjustments: [], manualCalls: 0
   };
   const db = {
     from(table) {
@@ -70,6 +76,14 @@ function fixture() {
       };
     },
     async rpc(name, input) {
+      if (name === 'record_verified_wallet_auto_topup_adjustment') {
+        assert.deepEqual({
+          brand: input.p_brand, id: input.p_id, order: input.p_order, payment: input.p_payment,
+          currency: input.p_currency, total: input.p_total
+        }, { brand: reservation.brand_id, id: reservation.id, order: orderId, payment: paymentId, currency: 'INR', total: 59000 });
+        state.adjustments.push(input);
+        return { data: 'recorded' };
+      }
       assert.equal(name, 'post_verified_wallet_auto_topup_capture');
       assert.deepEqual(input, expectedPost);
       state.posts.push(input);
@@ -162,7 +176,9 @@ async function verifyWebhook() {
     const response = {
       ['/v1/orders/' + orderId]: state.order,
       ['/v1/orders/' + orderId + '/payments']: { count: state.payments.length, items: state.payments },
-      ['/v1/payments/' + paymentId]: state.payment
+      ['/v1/payments/' + paymentId]: state.payment,
+      ['/v1/payments/' + paymentId + '/refunds/' + refund.id]: state.refund,
+      ['/v1/disputes/' + dispute.id]: state.dispute
     }[parsed.pathname];
     assert.ok(response);
     return Response.json(response);
@@ -174,16 +190,17 @@ async function verifyWebhook() {
   const server = await new Promise(resolve => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
   });
-  const send = async (event, id = orderId, hint = paymentId, signed = true) => {
-    const body = JSON.stringify({ event, payload: {
-      order: { entity: { id } },
-      ...(hint && { payment: { entity: { order_id: id, id: hint, amount: 1 } } })
-    } });
+  const sendEvent = async (event, payload, signed = true) => {
+    const body = JSON.stringify({ event, payload });
     const signature = createHmac('sha256', testEnv.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
     return (await fetch('http://127.0.0.1:' + server.address().port, {
       method: 'POST', body, headers: { 'content-type': 'application/json', 'x-razorpay-signature': signed ? signature : '0' }
     })).status;
   };
+  const send = (event, id = orderId, hint = paymentId, signed = true) => sendEvent(event, {
+    order: { entity: { id } },
+    ...(hint && { payment: { entity: { order_id: id, id: hint, amount: 1 } } })
+  }, signed);
   try {
     assert.equal(await send('payment.captured', orderId, paymentId, false), 401);
     assert.equal(await send('payment.captured', orderId, null), 400);
@@ -204,6 +221,24 @@ async function verifyWebhook() {
     assert.equal(state.posts.length, 2);
     assert.equal(state.reservation.provider_payment_id, paymentId);
     assert.ok(providerCalls.includes('/v1/payments/' + paymentId));
+    const sendRefund = (value = refund, signed = true) => sendEvent('refund.processed', { refund: { entity: value } }, signed);
+    const sendDispute = () => sendEvent('payment.dispute.created', { dispute: { entity: dispute } });
+    assert.equal(await sendRefund(refund, false), 401);
+    assert.equal(await sendRefund(), 503, 'a signed refund is not sufficient without a matching provider read');
+    state.payment.amount_refunded = 1200;
+    assert.equal(await sendRefund({ ...refund, amount: 1000 }), 503);
+    assert.deepEqual(state.adjustments, []);
+    assert.equal(await sendRefund(), 200);
+    assert.equal(state.adjustments[0].p_amount, 1200);
+    assert.equal(state.adjustments[0].p_cumulative_refunded, 1200);
+    state.dispute.currency = 'USD';
+    assert.equal(await sendDispute(), 503);
+    state.dispute.currency = 'INR';
+    assert.equal(await sendDispute(), 200);
+    assert.equal(state.adjustments[1].p_dispute_phase, 'chargeback');
+    assert.equal(state.adjustments[1].p_dispute_status, 'open');
+    assert.equal(state.adjustments[1].p_amount, 3000);
+    assert.equal(state.adjustments.length, 2);
     process.env.NODE_ENV = 'production';
     assert.equal(await send('payment.captured'), 503);
     assert.equal(state.posts.length, 2);
@@ -271,5 +306,5 @@ async function verifyRecoveryWorker() {
   await verifyService();
   await verifyRecoveryWorker();
   await verifyWebhook();
-  console.log('PASS Auto Top-up signed webhook, independent evidence, missed-webhook recovery and capture fencing');
+  console.log('PASS Auto Top-up signed capture, refund and dispute webhooks, independent evidence and recovery');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -63,21 +63,20 @@ async function recordRefund(event) {
   return true;
 }
 
-async function recordDispute(event) {
-  if (!upgrade.enabled() || !DISPUTE_EVENTS.has(event?.event)) return false;
+function disputeClaim(event) {
+  if (!DISPUTE_EVENTS.has(event?.event)) return null;
   const claim = event.payload?.dispute?.entity;
   if (!DISPUTE_ID.test(claim?.id || '') || !PAYMENT_ID.test(claim?.payment_id || '')) {
     throw new Error('invalid_paid_upgrade_dispute_identity');
   }
-  const deps = billing.dependencies();
-  const target = await resolveTarget(claim.payment_id, deps);
-  if (!target) return false;
-  const dispute = await deps.gateway.dispute(claim.id);
-  const { payment } = target;
+  return claim;
+}
+
+function verifyDispute(claim, payment, dispute) {
   const validPayment = (payment.status === 'captured' && payment.captured === true) ||
     (payment.status === 'refunded' && Number.isSafeInteger(payment.amount_refunded) &&
       payment.amount_refunded > 0 && payment.amount_refunded <= payment.amount);
-  if (dispute?.id !== claim.id || dispute.payment_id !== payment.id || dispute.currency !== payment.currency ||
+  if (dispute?.id !== claim.id || claim.payment_id !== payment.id || dispute.payment_id !== payment.id || dispute.currency !== payment.currency ||
       !validPayment ||
       !Number.isSafeInteger(dispute.amount) || dispute.amount <= 0 || dispute.amount > payment.amount ||
       !DISPUTE_STATUSES.has(dispute.status) || !DISPUTE_PHASES.has(dispute.phase) ||
@@ -85,6 +84,17 @@ async function recordDispute(event) {
         dispute.amount_deducted < 0 || dispute.amount_deducted > dispute.amount))) {
     throw new Error('paid_upgrade_dispute_evidence_mismatch');
   }
+}
+
+async function recordDispute(event) {
+  if (!upgrade.enabled()) return false;
+  const claim = disputeClaim(event);
+  if (!claim) return false;
+  const deps = billing.dependencies();
+  const target = await resolveTarget(claim.payment_id, deps);
+  if (!target) return false;
+  const dispute = await deps.gateway.dispute(claim.id);
+  verifyDispute(claim, target.payment, dispute);
   await billing.result(deps.db.rpc('record_verified_paid_upgrade_dispute', {
     ...adjustmentArgs(target),
     p_dispute: dispute.id, p_status: dispute.status, p_phase: dispute.phase, p_amount: dispute.amount,
@@ -93,4 +103,4 @@ async function recordDispute(event) {
   return true;
 }
 
-module.exports = { DISPUTE_EVENTS, recordRefund, recordDispute };
+module.exports = { DISPUTE_EVENTS, disputeClaim, verifyDispute, recordRefund, recordDispute };

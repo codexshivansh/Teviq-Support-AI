@@ -40,9 +40,10 @@ const dispute = { id:'observation-1',provider_dispute_id:'disp_fixture',status:'
 const upgradeRefund = { provider_refund_id:'rfnd_fixture',provider_payment_id:'pay_fixture',
   amount_paise:100,currency:'INR',recorded_at:new Date(now).toISOString() };
 const autoTopupReviews = [{
-  id: 'auto-topup', brand_id: 'owner-brand', currency: 'INR', total_paise: 59000,
-  provider_order_id: 'order_Topup', recovery_review_reason: 'capture_pending_over_24h'
+  id: '12345678-abcd-abcd-abcd-123456789111', brand_id: 'owner-brand', currency: 'INR', total_paise: 59000,
+  provider_order_id: 'order_Topup', financial_review_reason: 'processed_refund'
 }];
+const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:'pay_Topup', kind:'refund', amount_paise:100 };
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
@@ -53,8 +54,12 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     }
     return this;
   }, order() { return this; }, is() { return this; },
-  not(...filter) { assert.deepEqual(filter, ['recovery_review_at', 'is', null]); return this; },
+  not(...filter) { assert.deepEqual(filter, ['financial_review_at', 'is', null]); return this; },
   or(filter) {
+    if (table==='ai_wallet_auto_topup_reservations') {
+      assert.equal(filter,'financial_review_at.not.is.null,and(completed_at.is.null,recovery_review_at.not.is.null)');
+      return this;
+    }
     if (table==='billing_paid_upgrade_intents') {
       assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null');
       return this;
@@ -65,7 +70,8 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
   },
   eq(field, id) { (this.filters ||= {})[field] = id; this.id = id; return this; },
   maybeSingle() {
-    const data = table === 'billing_paid_upgrade_intents' ? upgradeReviews.find(row => row.quote_id === this.id) :
+    const data = table === 'ai_wallet_auto_topup_reservations' ? autoTopupReviews.find(row => row.id === this.id) :
+      table === 'billing_paid_upgrade_intents' ? upgradeReviews.find(row => row.quote_id === this.id) :
       rows.find(row => row.id === this.id);
     return Promise.resolve({ data: data || null, error: null });
   },
@@ -80,6 +86,11 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     return Promise.resolve({ data: action, error: null });
   },
   limit(count) {
+    if (table === 'ai_wallet_auto_topup_adjustments' || table === 'ai_wallet_auto_topup_dispute_observations') {
+      assert.equal(count,51);
+      assert.equal(this.id,autoTopupReviews[0].id);
+      return Promise.resolve({data:table === 'ai_wallet_auto_topup_adjustments' ? [topupAdjustment] : [],error:null});
+    }
     if (table === 'ai_wallet_auto_topup_reservations') {
       assert.equal(count,51);
       return Promise.resolve({data:autoTopupReviews,error:null});
@@ -230,6 +241,14 @@ service.reconcile = async () => {};
       assert.equal(reviewResponse.status,200);
       assert.equal(reviewResponse.headers.get('cache-control'),'no-store');
       assert.deepEqual(await reviewResponse.json(),{reviews:autoTopupReviews,truncated:false});
+      const detailPath = new URL(`${autoTopupPath.pathname}/${autoTopupReviews[0].id}`,adminUrl);
+      assert.equal((await fetch(detailPath)).status,403);
+      const detail = await fetch(detailPath,{headers:adminHeaders});
+      assert.equal(detail.status,200);
+      assert.equal(detail.headers.get('cache-control'),'no-store');
+      assert.deepEqual(await detail.json(),{
+        reservation:autoTopupReviews[0],adjustments:[topupAdjustment],disputes:[],truncated:false
+      });
     } finally {
       process.env = oldEnv;
     }

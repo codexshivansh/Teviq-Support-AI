@@ -10,6 +10,7 @@ const upgradeFinancialReview = require('../services/paidUpgradeFinancialReview.s
 const upgradeMandateHistory = require('../services/paidUpgradeMandateHistory.service');
 const paidUpgradeMandate = require('../services/paidUpgradeMandate.service');
 const walletAutoTopup = require('../services/walletAutoTopupCapture.service');
+const walletAutoTopupFinancialReview = require('../services/walletAutoTopupFinancialReview.service');
 
 async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, result) {
   const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
@@ -160,13 +161,15 @@ router.post('/', async (req, res) => {
   }
   if (upgradeFinancialReview.DISPUTE_EVENTS.has(req.body?.event)) {
     try {
-      await upgradeFinancialReview.recordDispute(req.body);
+      if (await upgradeFinancialReview.recordDispute(req.body)) return res.sendStatus(200);
+      await walletAutoTopupFinancialReview.reconcile(req.body);
       return res.sendStatus(200);
     } catch { return res.sendStatus(503); }
   }
   if (req.body.event === 'refund.processed') {
     try {
       if (await upgradeFinancialReview.recordRefund(req.body)) return res.sendStatus(200);
+      if (await walletAutoTopupFinancialReview.reconcile(req.body)) return res.sendStatus(200);
       const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
       const subscriptionHandled = await require('../services/subscriptionRefundReview.service')
         .recordProcessedRefund(req.body,db);
