@@ -82,6 +82,20 @@ router.get('/wallet-recharge-issues/:rechargeId/refunds', asyncHandler(async (re
   const { listWalletRefundEvidence } = require('../services/walletRechargeIssues.service');
   return res.json(await listWalletRefundEvidence(db, rechargeId));
 }));
+router.post('/wallet-recharge-issues/:rechargeId/reverse-full-refund', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (!require('../services/walletRecharge.service').enabled()) return res.status(503).json({ error: 'wallet_recharge_unavailable' });
+  const { rechargeId } = req.params;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(rechargeId)) return res.sendStatus(400);
+  const refundId = req.body?.refundId;
+  if (refundId != null && (typeof refundId !== 'string' || !/^rfnd_[A-Za-z0-9]+$/.test(refundId))) return res.sendStatus(400);
+  const { db } = service.dependencies();
+  const { reverseFullRefund } = require('../services/walletRefundReview.service');
+  const status = await reverseFullRefund({ rechargeId, refundId, operatorUserId: req.auth.userId }, { db });
+  if (status === 'not_found') return res.sendStatus(404);
+  if (!['reversed', 'already_reversed'].includes(status)) return res.status(409).json({ error: status });
+  return res.json({ status });
+}));
 router.post('/wallet-recharge-issues/:rechargeId/recover-order', asyncHandler(async (req, res) => {
   if (!require('../services/walletRecharge.service').enabled())
     return res.status(503).json({error:'wallet_recharge_unavailable'});

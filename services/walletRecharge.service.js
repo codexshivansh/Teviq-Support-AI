@@ -89,6 +89,10 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  if(!row)throw new Error('recharge_not_found');
  if(row.review_required)throw new Error('recharge_requires_review');
+ if(row.refund_reversed_at){
+  if(expectedPaymentId!=null&&expectedPaymentId!==row.provider_payment_id)throw new Error('recharge_payment_verification_pending');
+  return row;
+ }
  if(!['order_created','paid'].includes(row.status)||!row.provider_order_id)
   throw new Error('recharge_creation_requires_review');
  const [remote,payments]=await Promise.all([gateway.order(row.provider_order_id),

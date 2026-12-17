@@ -50,7 +50,7 @@ router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
    rechargeId:req.params.rechargeId},deps);
   return res.json({recharge:{id:row.id,status:row.status,netPaise:row.net_paise,
    taxPaise:row.tax_paise,totalPaise:row.total_paise,currency:row.currency,
-   paidAt:row.paid_at||null}});
+   paidAt:row.paid_at||null,refundedAt:row.refund_reversed_at||null}});
  }catch(error){
   if(error.message==='recharge_not_found')return res.sendStatus(404);
   return res.status(503).json({message:'Payment verification is pending. Do not pay again.'});

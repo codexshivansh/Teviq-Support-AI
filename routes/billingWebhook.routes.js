@@ -162,7 +162,9 @@ router.post('/', async (req, res) => {
   if (upgradeFinancialReview.DISPUTE_EVENTS.has(req.body?.event)) {
     try {
       if (await upgradeFinancialReview.recordDispute(req.body)) return res.sendStatus(200);
-      await walletAutoTopupFinancialReview.reconcile(req.body);
+      if (await walletAutoTopupFinancialReview.reconcile(req.body)) return res.sendStatus(200);
+      const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+      await require('../services/walletRefundReview.service').markDisputeForReview(req.body, db);
       return res.sendStatus(200);
     } catch { return res.sendStatus(503); }
   }

@@ -11,7 +11,8 @@ const {PGlite}=require('@electric-sql/pglite');
    create function billing_channel_allowed(text,text) returns boolean language sql as $$select true$$;`);
   for(const name of ['0064_wallet_usage_foundation.sql','0076_verified_wallet_recharges.sql',
    '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql',
-   '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql'])
+   '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql',
+   '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -122,5 +123,49 @@ const {PGlite}=require('@electric-sql/pglite');
   assert.equal((await db.query('select count(*)::integer as n from ai_credit_ledger')).rows[0].n,1,
    'consent and mandate evidence never create wallet credit');
   console.log('PASS wallet Auto Top-up: explicit consent, independent mandate, owner isolation, replay and disable');
+  const fullRefund=(refundId,amount,cumulative)=>db.query(`select record_verified_wallet_refund(
+   $1,'order_one','pay_one',$2,11800,$3,'INR',$4) as state`,[id,refundId,amount,cumulative]);
+  const reverse=async ({brand='a',payment='pay_one',gross=11800}={})=>(await db.query(
+   `select reverse_verified_full_wallet_recharge_refund($1,$2,'order_one',$3,'INR',$4,'stage-operator') as state`,
+   [id,brand,payment,gross])).rows[0].state;
+  const dispute=async ({dispute='disp_fixture',status='open',deducted=null,amount=11800,payment='pay_one'}={})=>(await db.query(
+   `select record_verified_wallet_recharge_dispute($1,'order_one',$2,$3,11800,$4,'INR',$5,'chargeback',$6) as state`,
+   [id,payment,dispute,amount,status,deducted])).rows[0].state;
+  assert.equal(await reverse(),'review_required');
+  assert.equal(await reverse({brand:'b'}),'not_found');
+  assert.equal((await fullRefund('rfnd_PartFirst',10000,10000)).rows[0].state,'recorded');
+  assert.equal(await reverse(),'incomplete_processed_refunds');
+  assert.equal((await fullRefund('rfnd_PartSecond',1800,11800)).rows[0].state,'recorded');
+  await assert.rejects(reverse({payment:'pay_wrong'}),/identity_mismatch/);
+  await assert.rejects(reverse({gross:10000}),/identity_mismatch/);
+  await db.exec('begin');
+  assert.equal(await dispute({payment:'pay_wrong'}),'not_applicable');
+  assert.equal(await dispute(),'recorded');
+  assert.equal(await dispute(),'already_recorded');
+  assert.equal(await dispute({status:'lost',deducted:10000}),'recorded');
+  assert.equal(await reverse(),'dispute_requires_review');
+  await db.exec('rollback');
+  await db.query("update ai_credit_accounts set available_subpaise=99999999 where brand_id='a'");
+  assert.equal(await reverse(),'insufficient_available_credit');
+  await db.query("update ai_credit_accounts set available_subpaise=100000000 where brand_id='a'");
+  await db.exec('set role authenticated');
+  await assert.rejects(reverse(),/permission denied/);
+  await assert.rejects(dispute(),/permission denied/);
+  await db.exec('set role service_role');
+  assert.equal(await reverse(),'reversed');
+  assert.equal(await reverse(),'already_reversed');
+  assert.equal((await fullRefund('rfnd_PartSecond',1800,11800)).rows[0].state,'already_recorded');
+  assert.deepEqual((await db.query('select review_required,provider_payment_id from ai_wallet_recharges where id=$1',[id])).rows,
+   [{review_required:false,provider_payment_id:'pay_one'}]);
+  await db.exec('reset role');
+  assert.equal((await db.query("select available_subpaise from ai_credit_accounts where brand_id='a'")).rows[0].available_subpaise,0);
+  assert.deepEqual((await db.query('select entry_type,amount_subpaise from ai_credit_ledger where brand_id=$1 order by amount_subpaise desc',['a'])).rows,
+   [{entry_type:'deposit',amount_subpaise:100000000},{entry_type:'refund',amount_subpaise:-100000000}]);
+  assert.equal(await dispute(),'recorded','a later dispute reopens review without a second debit');
+  assert.equal(await reverse(),'already_reversed');
+  assert.equal((await db.query('select review_required from ai_wallet_recharges where id=$1',[id])).rows[0].review_required,true);
+  assert.equal((await db.query('select count(*)::integer as n from ai_wallet_recharge_refund_reversals')).rows[0].n,1);
+  console.log('PASS wallet refunds and disputes: exact gross evidence, one net reversal, overlap and no negative balance');
+
  }finally{await db.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});

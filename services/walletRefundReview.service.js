@@ -1,34 +1,122 @@
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
 const { processedRefund, verifyRefundPayment, verifyProcessedRefund } = require('./razorpayRefundEvidence.service');
+const { disputeClaim, verifyDispute } = require('./paidUpgradeFinancialReview.service');
+const wallet = require('./walletRecharge.service');
+
+const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
+const ORDER_ID = /^order_[A-Za-z0-9]+$/;
+const REFUND_ID = /^rfnd_[A-Za-z0-9]+$/;
+
+function paymentGateway() {
+  return createSubscriptionGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
+}
+
+async function result(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data;
+}
+
+async function findRecharge(db, payment) {
+  if (!ORDER_ID.test(payment.order_id || '')) return null;
+  const row = await result(db.from('ai_wallet_recharges')
+    .select('id,provider_payment_id,total_paise,currency')
+    .eq('provider_order_id', payment.order_id).in('status', ['order_created', 'paid']).maybeSingle());
+  if (!row || (row.provider_payment_id && row.provider_payment_id !== payment.id)) return null;
+  if (Number(row.total_paise) !== payment.amount || row.currency !== payment.currency) {
+    throw new Error('wallet_refund_evidence_mismatch');
+  }
+  return row;
+}
+
+async function recordRefundEvidence(db, recharge, payment, refund) {
+  return result(db.rpc('record_verified_wallet_refund', {
+    p_recharge: recharge.id, p_order: payment.order_id, p_payment: payment.id, p_refund: refund.id,
+    p_payment_amount: payment.amount, p_refund_amount: refund.amount, p_currency: refund.currency,
+    p_cumulative_refunded: payment.amount_refunded
+  }));
+}
 
 async function markProcessedRefundForReview(event, db, gateway) {
   const claimed = processedRefund(event);
   if (!claimed) return false;
-  const provider = gateway || createSubscriptionGateway({
-    keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET
-  });
-  const payment = await provider.payment(claimed.payment_id);
+  gateway ??= paymentGateway();
+  const payment = await gateway.payment(claimed.payment_id);
   verifyRefundPayment(claimed, payment);
-  if (!/^order_[A-Za-z0-9]+$/.test(payment.order_id || '')) return false;
+  const recharge = await findRecharge(db, payment);
+  if (!recharge) return false;
 
-  const { data: recharge, error } = await db.from('ai_wallet_recharges')
-    .select('id,provider_payment_id,total_paise,currency')
-    .eq('provider_order_id', payment.order_id).in('status', ['order_created', 'paid']).maybeSingle();
-  if (error) throw error;
-  if (!recharge || (recharge.provider_payment_id && recharge.provider_payment_id !== payment.id)) return false;
-  if (recharge.total_paise !== payment.amount || recharge.currency !== payment.currency) {
-    throw new Error('wallet_refund_evidence_mismatch');
-  }
-  const refund = await provider.refund(payment.id, claimed.id);
+  const refund = await gateway.refund(payment.id, claimed.id);
   verifyProcessedRefund(claimed, refund);
-
-  const { data: recorded, error: recordError } = await db.rpc('record_verified_wallet_refund', {
-    p_recharge: recharge.id, p_order: payment.order_id, p_payment: payment.id, p_refund: refund.id,
-    p_payment_amount: payment.amount, p_refund_amount: refund.amount, p_currency: refund.currency,
-    p_cumulative_refunded: payment.amount_refunded
-  });
-  if (recordError) throw recordError;
+  const recorded = await recordRefundEvidence(db, recharge, payment, refund);
   return recorded === 'recorded' || recorded === 'already_recorded';
 }
 
-module.exports = { markProcessedRefundForReview };
+async function markDisputeForReview(event, db, gateway) {
+  const claimed = disputeClaim(event);
+  if (!claimed) return false;
+  gateway ??= paymentGateway();
+  const payment = await gateway.payment(claimed.payment_id);
+  if (payment?.id !== claimed.payment_id) throw new Error('wallet_dispute_payment_mismatch');
+  const recharge = await findRecharge(db, payment);
+  if (!recharge) return false;
+  const [order, dispute] = await Promise.all([gateway.order(payment.order_id), gateway.dispute(claimed.id)]);
+  verifyDispute(claimed, payment, dispute);
+  verifyPaidOrder(recharge, payment, order);
+  const state = await result(db.rpc('record_verified_wallet_recharge_dispute', {
+    p_recharge: recharge.id, p_order: order.id, p_payment: payment.id, p_dispute: dispute.id,
+    p_gross: payment.amount, p_amount: dispute.amount, p_currency: payment.currency,
+    p_status: dispute.status, p_phase: dispute.phase, p_deducted: dispute.amount_deducted ?? null
+  }));
+  return state === 'recorded' || state === 'already_recorded';
+}
+
+function verifyPaidOrder(row, payment, order) {
+  const total = Number(row.total_paise);
+  if (order?.id !== payment.order_id || order.receipt !== row.id || order.status !== 'paid' ||
+      order.amount !== total || order.amount_paid !== total || order.amount_due !== 0 ||
+      payment.amount !== total || payment.currency !== row.currency || order.currency !== row.currency) {
+    throw new Error('wallet_recharge_adjustment_order_mismatch');
+  }
+}
+
+async function reverseFullRefund({ rechargeId, operatorUserId, refundId }, { db, gateway = paymentGateway() }) {
+  if (refundId != null && (typeof refundId !== 'string' || !REFUND_ID.test(refundId))) {
+    throw new Error('invalid_wallet_refund_id');
+  }
+  const recharge = await result(db.from('ai_wallet_recharges')
+    .select('id,brand_id,currency,total_paise,provider_order_id,provider_payment_id,status,refund_reversed_at')
+    .eq('id', rechargeId).maybeSingle());
+  if (!recharge || !wallet.enabledForBrand(recharge.brand_id)) return 'not_found';
+  if (recharge.status !== 'paid' || !PAYMENT_ID.test(recharge.provider_payment_id || '')) return 'review_required';
+  if (recharge.refund_reversed_at) return 'already_reversed';
+
+  const [payment, order] = await Promise.all([
+    gateway.payment(recharge.provider_payment_id), gateway.order(recharge.provider_order_id)
+  ]);
+  if (payment?.id !== recharge.provider_payment_id || payment.order_id !== recharge.provider_order_id) {
+    throw new Error('wallet_recharge_adjustment_payment_mismatch');
+  }
+  verifyPaidOrder(recharge, payment, order);
+
+  if (refundId) {
+    // An operator can supply the reference when signed delivery was missed.
+    // The reference alone never authorizes a wallet adjustment.
+    const refund = await gateway.refund(payment.id, refundId);
+    const claimed = { id: refundId, payment_id: payment.id, currency: payment.currency, amount: refund?.amount };
+    verifyRefundPayment(claimed, payment);
+    verifyProcessedRefund(claimed, refund);
+    const recorded = await recordRefundEvidence(db, recharge, payment, refund);
+    if (!['recorded', 'already_recorded'].includes(recorded)) throw new Error('wallet_recharge_refund_write_unconfirmed');
+  }
+
+  if (payment.status !== 'refunded' || payment.refund_status !== 'full' || payment.amount_refunded !== payment.amount) {
+    return 'provider_refund_not_full';
+  }
+  return result(db.rpc('reverse_verified_full_wallet_recharge_refund', {
+    p_recharge: recharge.id, p_brand: recharge.brand_id, p_order: order.id, p_payment: payment.id,
+    p_currency: payment.currency, p_gross: payment.amount_refunded, p_operator: operatorUserId
+  }));
+}
+
+module.exports = { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund };

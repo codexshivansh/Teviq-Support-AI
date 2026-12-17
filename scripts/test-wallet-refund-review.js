@@ -1,10 +1,10 @@
 const assert = require('node:assert/strict');
-const { markProcessedRefundForReview } = require('../services/walletRefundReview.service');
+const { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund } = require('../services/walletRefundReview.service');
 
 const refund = { id: 'rfnd_fixture', status: 'processed', payment_id: 'pay_fixture', amount: 100, currency: 'INR' };
 const event = { event: 'refund.processed', payload: { refund: { entity: refund } } };
 const recordedRecharge = {
-  id: 'recharge-a', provider_order_id: 'order_fixture', provider_payment_id: 'pay_fixture',
+  id: 'recharge-a', brand_id: 'stage-recharge', provider_order_id: 'order_fixture', provider_payment_id: 'pay_fixture',
   status: 'paid', total_paise: 11800, currency: 'INR', review_required: false
 };
 let row = recordedRecharge;
@@ -15,9 +15,18 @@ let payment = {
 let reportedRefund = refund;
 let writes = 0;
 let beforeUpdate;
+let dispute={id:'disp_fixture',payment_id:'pay_fixture',amount:11800,currency:'INR',status:'open',phase:'chargeback'};
+const disputeEvent={event:'payment.dispute.created',payload:{dispute:{entity:dispute}}};
+let disputeWrites=0;
+let reversals=0;
 
 const gateway = {
   async payment(id) { assert.equal(id, refund.payment_id); return payment; },
+  async order(id) {
+    assert.equal(id, 'order_fixture');
+    return { id, receipt: recordedRecharge.id, status: 'paid', amount: 11800, amount_paid: 11800, amount_due: 0, currency: 'INR' };
+  },
+  async dispute(id) { assert.equal(id, 'disp_fixture'); return dispute; },
   async refund(paymentId, refundId) {
     assert.equal(paymentId, refund.payment_id);
     assert.equal(refundId, refund.id);
@@ -41,6 +50,27 @@ const db = {
     return query;
   },
   async rpc(name, args) {
+    if (name === 'record_verified_wallet_recharge_dispute') {
+      assert.deepEqual(args, {
+        p_recharge:recordedRecharge.id,p_order:'order_fixture',p_payment:'pay_fixture',p_dispute:'disp_fixture',
+        p_gross:11800,p_amount:11800,p_currency:'INR',p_status:'open',p_phase:'chargeback',p_deducted:null
+      });
+      disputeWrites++;
+      return {data:'recorded'};
+    }
+    if (name === 'reverse_verified_full_wallet_recharge_refund') {
+      assert.deepEqual(args,{
+        p_recharge:recordedRecharge.id,p_brand:'stage-recharge',p_order:'order_fixture',p_payment:'pay_fixture',
+        p_currency:'INR',p_gross:11800,p_operator:'stage-admin'
+      });
+      reversals++;
+      return {data:reversals===1?'reversed':'already_reversed'};
+    }
+    if (payment.refund_status === 'full') {
+      assert.equal(name, 'record_verified_wallet_refund');
+      assert.equal(args.p_refund_amount,11800);
+      return {data:'recorded'};
+    }
     assert.equal(name, 'record_verified_wallet_refund');
     assert.deepEqual(args, {
       p_recharge: recordedRecharge.id, p_order: 'order_fixture', p_payment: 'pay_fixture', p_refund: 'rfnd_fixture',
@@ -85,5 +115,30 @@ const db = {
   payment = { ...payment, amount_refunded: 100, order_id: 'order_other' };
   assert.equal(await mark(), false, 'a payment from another order cannot freeze the recharge');
   await assert.rejects(mark({ ...event, payload: { refund: { entity: { ...refund, payment_id: 'bad' } } } }), /invalid_refund_payment/);
-  console.log('PASS verified wallet refunds, unposted order linkage, replay and concurrent different payment');
+  payment={...payment,order_id:'order_fixture',captured:true};
+  assert.equal(await markDisputeForReview(disputeEvent,db,gateway),true);
+  assert.equal(disputeWrites,1);
+  dispute={...dispute,currency:'USD'};
+  await assert.rejects(markDisputeForReview(disputeEvent,db,gateway),/dispute_evidence_mismatch/);
+  assert.equal(disputeWrites,1);
+
+  Object.assign(process.env,{NODE_ENV:'staging',SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY:'fixture',BILLING_TEST_ENABLED:'true',WALLET_RECHARGE_TEST_ENABLED:'true',
+    WALLET_RECHARGE_TEST_BRAND:'stage-recharge',RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'});
+  const reverse=(update={})=>reverseFullRefund({rechargeId:recordedRecharge.id,operatorUserId:'stage-admin',...update},{db,gateway});
+  await assert.rejects(reverse({refundId:'another'}),/invalid_wallet_refund_id/);
+  assert.equal(await reverse(),'provider_refund_not_full');
+  assert.equal(reversals,0);
+  payment={...payment,status:'refunded',refund_status:'full',amount_refunded:11800};
+  reportedRefund={...refund,amount:11800,status:'pending'};
+  await assert.rejects(reverse({refundId:refund.id}),/processed_refund_evidence_mismatch/);
+  assert.equal(reversals,0);
+  reportedRefund={...reportedRefund,status:'processed'};
+  assert.equal(await reverse({refundId:refund.id}),'reversed');
+  assert.equal(await reverse(),'already_reversed');
+  process.env.WALLET_RECHARGE_TEST_BRAND='another';
+  assert.equal(await reverse(),'not_found');
+  assert.equal(reversals,2);
+  console.log('PASS verified wallet refunds, dispute identity, isolation and full refund reconciliation');
+
 })().catch(error => { console.error(error); process.exitCode = 1; });
