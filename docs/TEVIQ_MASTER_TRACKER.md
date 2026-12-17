@@ -21,6 +21,8 @@ The verified-business trial checkpoint is on isolated Supabase, Render `a887899`
 
 Same-plan grace now requires a verified post-due Razorpay read for the paid boundary and current mandate. Isolated Supabase tests and the hosted active QA billing check passed at `9878a37`. The provider-originated failure and retention policy decisions remain pending. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Owner-scoped retention preview is deployed on isolated Render `1776ba1` and Vercel `d8a469b`. Confirmed expiry, revocation and paid-reactivation checks passed. Deletion scope and uncertain grace history remain open under G1-05.
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

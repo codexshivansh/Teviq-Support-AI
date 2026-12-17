@@ -1,19 +1,29 @@
 name: Billing test reconciliation
 on:
   workflow_dispatch:
-  schedule:
-    - cron: '*/5 * * * *'
 concurrency:
   group: billing-test-reconciliation
   cancel-in-progress: false
 jobs:
   reconcile:
-    if: vars.BILLING_TEST_RECONCILIATION_ENABLED == 'true'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'
+    environment: billing-staging
     runs-on: ubuntu-latest
     timeout-minutes: 7
     permissions:
       contents: read
     steps:
+      - name: Verify the isolated billing configuration
+        id: staging_config
+        env:
+          BILLING_TEST_RECONCILIATION_ENABLED: ${{ vars.BILLING_TEST_RECONCILIATION_ENABLED }}
+          BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
+          BILLING_TEST_INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
+        run: |
+          set -euo pipefail
+          test "$BILLING_TEST_RECONCILIATION_ENABLED" = 'true'
+          test "$BILLING_TEST_BASE_URL" = 'https://teviq-support-ai-staging.onrender.com'
+          [[ "$BILLING_TEST_INTERNAL_CRON_SECRET" =~ ^[a-f0-9]{64}$ ]]
       - name: Retry test subscription verification and cancellations
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
@@ -42,7 +52,7 @@ jobs:
           }
           NODE
       - name: Recover pending test wallet payments and mandates
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.staging_config.outcome == 'success' }}
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
           BILLING_TEST_INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
@@ -77,7 +87,7 @@ jobs:
           }
           NODE
       - name: Check billing exceptions
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.staging_config.outcome == 'success' }}
         env:
           BILLING_TEST_BASE_URL: ${{ vars.BILLING_TEST_BASE_URL }}
           BILLING_TEST_INTERNAL_CRON_SECRET: ${{ secrets.BILLING_TEST_INTERNAL_CRON_SECRET }}
