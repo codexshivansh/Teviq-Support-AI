@@ -24,6 +24,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216202319_recover_paid_upgrades_in_background.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216203439_reconcile_paid_upgrade_financial_reviews.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216204714_resolve_paid_upgrade_mandate_history.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217050100_apply_subscription_payment_with_usage_cycle.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -327,6 +328,49 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(switched.cancelled_at,null);
  assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','whatsapp') as allowed")).rows[0].allowed,true);
  assert.equal(Number((await db.query('select count(*) as n from billing_subscription_payments where subscription_id=$1',[upgradeSubscription])).rows[0].n),1);
+ await db.exec('savepoint first_upgrade_renewal');
+ const nextStart=secondQuote.period_end;
+ const nextEnd=new Date(nextStart.getTime()+31*86400*1000);
+ const renewalTerms=[upgradeSubscription,'sub_StandardQA','pay_FirstStandardQA','inv_FirstStandardQA',
+   249900,'INR',nextStart,nextEnd,ended];
+ const applyUpgradeRenewal=async (terms=renewalTerms)=>(await db.query(
+   'select apply_subscription_payment_with_usage_cycle($1,$2,$3,$4,$5,$6,$7,$8,$9) as state',terms)).rows[0].state;
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await applyUpgradeRenewal();
+ },/permission denied/);
+ const incorrectMandate=[...renewalTerms];
+ incorrectMandate[1]='sub_S';
+ await expectUpgradeRejection(()=>applyUpgradeRenewal(incorrectMandate),/subscription_mandate_changed/);
+ const wrongAmount=[...renewalTerms];
+ wrongAmount[4]=99900;
+ await expectUpgradeRejection(()=>applyUpgradeRenewal(wrongAmount),/Invalid invoice/);
+ const wrongStart=[...renewalTerms];
+ wrongStart[6]=new Date(nextStart.getTime()+1000);
+ await expectUpgradeRejection(()=>applyUpgradeRenewal(wrongStart),/Paid periods must be contiguous/);
+ await db.query(`insert into ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,included_allowance)
+   values($1,'upgrade-qa',$2,$3,$4,1)`,[randomUUID(),upgradeSubscription,nextStart,nextEnd]);
+ await expectUpgradeRejection(applyUpgradeRenewal,/Conflicting cycle/);
+ assert.deepEqual((await db.query('select paid_until from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].paid_until,nextStart);
+ assert.equal((await db.query('select 1 from billing_subscription_payments where payment_id=$1',[renewalTerms[2]])).rows.length,0);
+ await db.query('delete from ai_usage_cycles where subscription_id=$1 and period_start=$2',[upgradeSubscription,nextStart]);
+ await db.exec('set local role service_role');
+ assert.equal(await applyUpgradeRenewal(),'paid');
+ assert.equal(await applyUpgradeRenewal(),'already_applied');
+ await db.exec('reset role');
+ const nextCycle=(await db.query(`select included_allowance,included_used,included_reserved,source_payment_id,period_start,period_end
+   from ai_usage_cycles where subscription_id=$1 and period_start=$2`,[upgradeSubscription,nextStart])).rows[0];
+ assert.deepEqual([Number(nextCycle.included_allowance),Number(nextCycle.included_used),Number(nextCycle.included_reserved)],[3000000,0,0]);
+ assert.deepEqual([nextCycle.source_payment_id,nextCycle.period_start,nextCycle.period_end],[renewalTerms[2],nextStart,nextEnd]);
+ assert.deepEqual(await expectedCycle(),after,'the prior cycle and its reservations remain intact');
+ assert.deepEqual((await db.query('select paid_until from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0].paid_until,nextEnd);
+ assert.equal((await db.query('select 1 from billing_subscription_payments where payment_id=$1',[renewalTerms[2]])).rows.length,1);
+ // A verified payment posted before the atomic RPC was deployed can recover a missing cycle.
+ await db.query('delete from ai_usage_cycles where source_payment_id=$1',[renewalTerms[2]]);
+ assert.equal(await applyUpgradeRenewal(),'already_applied');
+ assert.equal((await db.query('select 1 from ai_usage_cycles where source_payment_id=$1',[renewalTerms[2]])).rows.length,1);
+ await db.exec('rollback to savepoint first_upgrade_renewal; release savepoint first_upgrade_renewal');
+ console.log('PASS first upgraded renewal posts the exact invoice and a single fresh allowance atomically');
  assert.equal(await refund('rfnd_AfterApplyQA',100,100),'recorded');
  assert.deepEqual(await expectedCycle(),after,'refund review preserves reserved and consumed allowances');
  assert.equal((await readUpgrade()).proration_financial_review_reason,'refund');

@@ -226,7 +226,9 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
    ? new Date(paidAtMs).toISOString() : null;
   let paymentState;
   try {
-   paymentState = await result(db.rpc('apply_verified_subscription_payment',{
+   const applyPayment = process.env.AI_WALLET_FOUNDATION_ENABLED === 'true'
+    ? 'apply_subscription_payment_with_usage_cycle' : 'apply_verified_subscription_payment';
+   paymentState = await result(db.rpc(applyPayment,{
     ...verified,p_provider:s.provider_subscription_id,p_provider_paid_at:providerPaidAt
    }));
   } catch(error) {
@@ -238,9 +240,6 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
    throw error;
   }
   if(paymentState==='renewal_review_required')throw new Error('renewal_charge_after_cancellation_requires_review');
-  if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true'){
-   await result(db.rpc('record_subscription_usage_cycle',{p_subscription:s.id,p_payment:payment.id}));
-  }
  }
  if(requireSettledMandate && invoices.items.some(invoice=>renewalInvoiceUnresolved(invoice,s.amount_paise))){
   throw new Error('old_mandate_has_unresolved_invoice');
