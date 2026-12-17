@@ -320,34 +320,41 @@ async function prepareProration(owner, { consent, totalPaise, currency }, deps) 
   return bindProrationLink(context, identity, intent, candidate);
 }
 
+function checkoutClosed(quote, intent, current) {
+  return intent.applied_at || intent.closed_unstarted_at || intent.closed_aborted_at ||
+    intent.abort_requested_at || intent.recovery_review_at || intent.paid_handoff_hold_at ||
+    intent.proration_partial_review_at || intent.proration_financial_review_at || intent.proration_outcome ||
+    current.cancel_requested_at || current.cancelled_at || current.review_required ||
+    current.renewal_charge_review_required || current.subscription_refund_review_required ||
+    current.provider_subscription_id !== quote.provider_subscription_id;
+}
+
 async function authorizationSession(owner, deps) {
   const context = await loadUpgrade(owner, deps);
-  const { gateway, quote, readIntent, readSubscription } = context;
+  const { gateway, quote, subscription, readIntent, readSubscription } = context;
   const intent = await readIntent();
-  if (!intent.predecessor_pause_verified_at || intent.mandate_authorization_verified_at ||
-      intent.abort_requested_at || Date.parse(quote.expires_at) <= Date.now()) return null;
-  const [remote, current] = await Promise.all([readBoundMandate(context, intent), readSubscription()]);
-  if (current.cancel_requested_at || current.cancelled_at || current.review_required ||
-      current.renewal_charge_review_required || current.subscription_refund_review_required ||
-      current.provider_subscription_id !== quote.provider_subscription_id) return null;
-  if (remote.status !== 'created' || (await readIntent()).abort_requested_at) return null;
+  if (checkoutClosed(quote, intent, subscription) || !intent.predecessor_pause_verified_at ||
+      intent.mandate_authorization_verified_at || Date.parse(quote.expires_at) <= Date.now()) return null;
+  const remote = await readBoundMandate(context, intent);
+  // Read both local records after the provider responds. Cancellation or a
+  // financial review can arrive while the provider request is in flight.
+  const [latest, current] = await Promise.all([readIntent(), readSubscription()]);
+  if (remote.status !== 'created' || checkoutClosed(quote, latest, current) ||
+      latest.provider_subscription_id !== remote.id || latest.mandate_authorization_verified_at ||
+      Date.parse(quote.expires_at) <= Date.now()) return null;
   return { keyId: gateway.keyId, providerSubscriptionId: remote.id };
 }
 
 async function prorationCheckoutUrl(owner, deps) {
   const context = await loadUpgrade(owner, deps);
-  const { gateway, quote, readIntent, readSubscription } = context;
+  const { gateway, quote, subscription, readIntent, readSubscription } = context;
   const intent = await readIntent();
-  if (!intent.proration_link_id || intent.proration_outcome || intent.abort_requested_at ||
-      intent.proration_partial_review_at || intent.proration_financial_review_at ||
-      intent.paid_handoff_hold_at || Date.parse(intent.proration_expires_at) <= Date.now()) return null;
+  if (!intent.proration_link_id || checkoutClosed(quote, intent, subscription) ||
+      Date.parse(intent.proration_expires_at) <= Date.now()) return null;
   const id = intent.proration_link_id;
   const link = requireProrationLink(await gateway.paymentLink(id), id, prorationTerms(quote, intent), intent);
   const [latest, current] = await Promise.all([readIntent(), readSubscription()]);
-  if (latest.proration_outcome || latest.abort_requested_at || latest.proration_partial_review_at ||
-      latest.proration_financial_review_at || latest.paid_handoff_hold_at || current.cancel_requested_at ||
-      current.cancelled_at || current.review_required || current.renewal_charge_review_required ||
-      current.subscription_refund_review_required || current.provider_subscription_id !== quote.provider_subscription_id ||
+  if (checkoutClosed(quote, latest, current) || latest.proration_link_id !== id ||
       link.status !== 'created' || link.amount_paid !== 0 || link.expire_by * 1000 <= Date.now()) return null;
   const url = new URL(link.short_url);
   if (url.origin !== 'https://rzp.io' || !/^\/(?:i|rzp)\/[A-Za-z0-9]+$/.test(url.pathname) ||

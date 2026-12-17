@@ -7,7 +7,7 @@ const webhooks = require('../services/paidUpgradeWebhook.service');
 const { stagingEnabled, createRecoveryWorker } = require('../services/paidUpgradeRecoveryWorker.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
-  abort, applyVerifiedUpgrade, recover } = require('../services/paidUpgradeMandate.service');
+  authorizationSession, prorationCheckoutUrl, abort, applyVerifiedUpgrade, recover } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -510,6 +510,29 @@ function fixture() {
     await verifyAuthorization(owner,upgrade.deps);
     return upgrade;
   }
+
+  const authRace = fixture();
+  await authRace.run();
+  await preparePredecessorHold(owner, authRace.deps);
+  const getMandate = authRace.deps.gateway.get;
+  authRace.deps.gateway.get = async id => {
+    const result = await getMandate(id);
+    authRace.state.localStatus.renewal_charge_review_required = true;
+    return result;
+  };
+  assert.equal(await authorizationSession(owner, authRace.deps), null,
+    'A review opened during provider read must withhold the authorization session');
+
+  const linkRace = await pausedUpgrade();
+  await prepareProration(owner, paymentTerms, linkRace.deps);
+  const getLink = linkRace.deps.gateway.paymentLink;
+  linkRace.deps.gateway.paymentLink = async id => {
+    const result = await getLink(id);
+    linkRace.state.intent.recovery_review_at = new Date().toISOString();
+    return result;
+  };
+  assert.equal(await prorationCheckoutUrl(owner, linkRace.deps), null,
+    'A recovery review opened during link verification must withhold the hosted payment URL');
 
   const resumeTimeout=await pausedUpgrade();
   resumeTimeout.state.resumeTimeout=true;

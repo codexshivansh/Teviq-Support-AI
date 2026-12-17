@@ -183,8 +183,11 @@ async function confirm(owner, input) {
   await mandate.preparePredecessorHold(owner, dependencies);
   const authorization = await mandate.authorizationSession(owner, dependencies);
   if (!authorization) await mandate.verifyAuthorization(owner, dependencies);
-  const upgraded = await readIntent(db, subscription, quote.id);
-  return { upgrade: intentView(quote, upgraded, subscription), authorization };
+  const [upgraded, currentSubscription] = await Promise.all([
+    readIntent(db, subscription, quote.id), ownedSubscription(owner, db)
+  ]);
+  const upgrade = intentView(quote, upgraded, currentSubscription);
+  return { upgrade, authorization: upgrade.stage === 'authorize' ? authorization : null };
 }
 
 async function action(owner, operation, input) {
@@ -213,7 +216,8 @@ async function action(owner, operation, input) {
   }
   const current = await ownedSubscription(owner, db);
   const latest = await readIntent(db, current, quote.id);
-  return { upgrade: intentView(quote, latest, current), checkoutUrl };
+  const upgrade = intentView(quote, latest, current);
+  return { upgrade, checkoutUrl: upgrade.stage === 'checkout' ? checkoutUrl : null };
 }
 
 module.exports = { activeStatus, issueQuote, confirm, action };
