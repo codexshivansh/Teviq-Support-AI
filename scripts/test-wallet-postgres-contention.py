@@ -298,6 +298,103 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             assert sql(f"select e.status||':'||e.total_tokens||':'||r.actual_tokens "
                        f"from ai_usage_events e join ai_wallet_reservations r on r.id=e.id where e.id='{identity}'") == 'completed:5:5'
             assert sql(f"select count(*) from ai_groq_request_receipts where reservation_id='{identity}'") == '1'
+        migration('20261217213507_reconcile_concurrent_included_usage.sql')
+
+        def correction_fixture(brand):
+            sql(f"""insert into brands(id) values('{brand}');
+              insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
+                max_calls_per_day,max_tokens_per_day)
+              values('{brand}',true,'paid',now()-interval '2 hours',now()+interval '1 day',100,10000);
+              insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance)
+              values(gen_random_uuid(),'{brand}',now()-interval '2 hours',now()+interval '1 day',100);
+              select post_wallet_credit(gen_random_uuid(),'{brand}','test-funding',1000000);
+              select set_ai_spending_caps('{brand}',20000,20000,'Asia/Kolkata');""")
+
+        def hold(brand, channel, ceiling):
+            request = uuid.uuid4()
+            assert sql(f"select reserve_funded_ai_usage('{request}','{brand}',"
+                       f"'{channel}','model',{ceiling},100000,199000000)") == 'allowed'
+            return request
+
+        def complete(request, actual):
+            return sql(f"select settle_funded_ai_usage('{request}',{actual},0,{actual})")
+
+        def split(request):
+            return sql("select included_tokens_used||':'||prepaid_tokens_used||':'||credit_spent_subpaise "
+                       f"from ai_wallet_reservations where id='{request}'")
+
+        def capacity(brand):
+            return sql("select c.daily_remaining||':'||c.cycle_remaining from ai_usage_cycles u "
+                       f"cross join lateral wallet_spending_capacity('{brand}',u.id) c where u.brand_id='{brand}'")
+
+        correction_fixture('releases-first')
+        first = hold('releases-first', 'widget', 100)
+        second = hold('releases-first', 'whatsapp', 100)
+        assert complete(first, 10) == 'settled'
+        assert complete(second, 40) == 'settled'
+        assert split(second) == '40:0:0'
+        assert capacity('releases-first') == '20000:20000'
+
+        correction_fixture('paid-first')
+        first = hold('paid-first', 'widget', 100)
+        second = hold('paid-first', 'whatsapp', 100)
+        assert complete(second, 40) == 'settled'
+        assert split(second) == '0:40:7960'
+        assert capacity('paid-first') == '12040:12040'
+        assert sql(f"select settle_funded_ai_usage('{first}',null,null,null)") == 'unknown'
+        assert split(second) == '0:40:7960'
+        assert sql(f"select reconcile_funded_ai_usage('{first}','paid-first',10,0,10,"
+                   "'provider-confirmed-release','test-operator')") == 'settled'
+        assert sql(f"select reconcile_funded_ai_usage('{first}','paid-first',10,0,10,"
+                   "'provider-confirmed-release','test-operator')") == 'already_reconciled'
+        assert complete(second, 40) == 'already_settled'
+        assert split(second) == '40:0:0'
+        assert capacity('paid-first') == '20000:20000'
+        assert sql(f"select count(*)||':'||sum(amount_subpaise) from ai_credit_ledger "
+                   f"where reservation_id='{second}'") == '2:0'
+        assert sql("select included_used||':'||included_reserved from ai_usage_cycles "
+                   "where brand_id='paid-first'") == '50:0'
+        assert sql("select available_subpaise||':'||reserved_subpaise from ai_credit_accounts "
+                   "where brand_id='paid-first'") == '1000000:0'
+
+        correction_fixture('simultaneous-release')
+        first = hold('simultaneous-release', 'widget', 60)
+        second = hold('simultaneous-release', 'whatsapp', 40)
+        charged = hold('simultaneous-release', 'instagram', 100)
+        assert complete(charged, 70) == 'settled'
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            outcomes = list(pool.map(lambda request: complete(request, 20), [first, second] * 6))
+        assert outcomes.count('settled') == 2 and outcomes.count('already_settled') == 10
+        assert split(charged) == '60:10:1990'
+        assert capacity('simultaneous-release') == '18010:18010'
+        assert sql("select count(*)||':'||sum(included_tokens)||':'||sum(returned_subpaise) "
+                   "from ai_usage_funding_corrections where brand_id='simultaneous-release'") == '2:60:11940'
+        assert sql("select available_subpaise||':'||reserved_subpaise from ai_credit_accounts "
+                   "where brand_id='simultaneous-release'") == '998010:0'
+
+        correction_fixture('upgrade-boundary')
+        first = hold('upgrade-boundary', 'widget', 100)
+        charged = hold('upgrade-boundary', 'instagram', 100)
+        assert complete(first, 100) == 'settled'
+        assert complete(charged, 40) == 'settled'
+        sql("update ai_usage_cycles set included_allowance=200 where brand_id='upgrade-boundary'")
+        after_upgrade = hold('upgrade-boundary', 'whatsapp', 100)
+        assert complete(after_upgrade, 10) == 'settled'
+        assert split(charged) == '0:40:7960'
+        assert sql("select count(*) from ai_usage_funding_corrections where brand_id='upgrade-boundary'") == '0'
+
+        correction_fixture('grace-boundary')
+        first = hold('grace-boundary', 'widget', 100)
+        charged = hold('grace-boundary', 'instagram', 100)
+        sql(f"update ai_wallet_reservations set grace_reservation=true where id='{charged}'")
+        assert complete(charged, 40) == 'settled'
+        assert complete(first, 10) == 'settled'
+        assert split(charged) == '0:40:7960'
+        assert sql("select count(*) from ai_usage_funding_corrections where brand_id='grace-boundary'") == '0'
+        assert sql("select has_table_privilege('authenticated', 'ai_usage_funding_corrections','select')") == 'f'
+        assert sql("select has_table_privilege('service_role', 'ai_usage_funding_corrections','update')") == 'f'
+        print('PASS concurrent included-first correction, both response orders, recovery, caps, replay and isolation')
+
         print('PASS live Groq settlement races operator recovery with one debit and consistent evidence')
         print('PASS wallet email outbox: concurrent single claims, tenant owner fence, stable retries, '
               'stale lease rejection and ambiguous expiry review')

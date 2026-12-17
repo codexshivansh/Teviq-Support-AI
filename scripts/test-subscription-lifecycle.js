@@ -40,7 +40,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217090310_reconcile_cancelled_wallet_mandate_checkouts.sql',
    '20261217100100_revoke_disabled_wallet_mandates.sql',
    '20261217110500_bind_wallet_standard_checkout.sql',
-   '20261217113000_reconcile_late_wallet_mandate_tokens.sql']) {
+   '20261217113000_reconcile_late_wallet_mandate_tokens.sql',
+   '20261217150815_close_uncaptured_wallet_credit_after_verified_refund.sql',
+   '20261217213507_reconcile_concurrent_included_usage.sql',
+   '20261217213732_fence_topup_during_included_funding_correction.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -494,6 +497,33 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    [upgradeSubscription,secondQuote.period_end]);
  assert.equal(await reserveTopup(),'paid_cycle_required','financial review blocks automatic debit');
  await db.query('update billing_subscriptions set renewal_charge_review_required=false where id=$1',[upgradeSubscription]);
+ const pendingIncludedCorrection = async () => {
+   const slow=randomUUID(), fast=randomUUID();
+   await db.exec("savepoint included_correction_topup");
+   // Other fixtures keep older holds open. Isolate this pair's overlap evidence.
+   await db.query(`update ai_wallet_reservations set funding_held_at=null
+     where brand_id='upgrade-qa' and status in ('reserved','unknown')`);
+   await db.query("update ai_credit_accounts set available_subpaise=100001000,reserved_subpaise=0 where brand_id='upgrade-qa'");
+   await db.query(`update ai_usage_cycles set included_allowance=included_used+included_reserved+100
+     where subscription_id=$1 and period_end=$2`,[upgradeSubscription,secondQuote.period_end]);
+   for (const [id,channel] of [[slow,'widget'],[fast,'whatsapp']]) {
+     const {rows:[reservation]}=await db.query(`select reserve_funded_ai_usage(
+       $1,'upgrade-qa',$2,'model',100,100000,199000000) as state`,[id,channel]);
+     assert.equal(reservation.state,'allowed');
+   }
+   const {rows:[charge]}=await db.query('select settle_wallet_usage($1,40) as state',[fast]);
+   assert.equal(charge.state,'settled');
+   return {
+     finish: actual => db.query('select settle_wallet_usage($1,$2) as state',[slow,actual]),
+     restore: () => db.exec('rollback to savepoint included_correction_topup; release savepoint included_correction_topup')
+   };
+ };
+ const reserveCorrection=await pendingIncludedCorrection();
+ assert.equal(await reserveTopup(),'funding_pending');
+ await reserveCorrection.finish(10);
+ assert.equal(await reserveTopup(),'threshold_not_reached');
+ await reserveCorrection.restore();
+
  await db.query("update ai_credit_accounts set available_subpaise=1000,reserved_subpaise=150000000 where brand_id='upgrade-qa'");
  assert.equal(await reserveTopup(),'threshold_not_reached','temporary holds are not settled spending');
  await db.query("update ai_credit_accounts set available_subpaise=0,reserved_subpaise=0 where brand_id='upgrade-qa'");
@@ -553,6 +583,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("update billing_subscriptions set paid_until=clock_timestamp()+interval '24 hours' where id=$1",[upgradeSubscription]);
  assert.equal((await noticeClaim()).status,'paid_cycle_required');
  await db.query('update billing_subscriptions set paid_until=$2 where id=$1',[upgradeSubscription,secondQuote.period_end]);
+ const noticeCorrection=await pendingIncludedCorrection();
+ assert.deepEqual(await noticeClaim(),{status:'funding_pending',payment_after:null});
+ await noticeCorrection.restore();
  const pdn = await noticeClaim();
  assert.equal(pdn.status,'claimed');
  assert.deepEqual(await noticeClaim(),{status:'reconciliation_required',payment_after:pdn.payment_after});
@@ -616,6 +649,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("update billing_subscriptions set paid_until=clock_timestamp()+interval '15 seconds' where id=$1",[upgradeSubscription]);
  assert.equal(await claimRecurring(),'paid_cycle_required');
  await db.query('update billing_subscriptions set paid_until=$2 where id=$1',[upgradeSubscription,secondQuote.period_end]);
+ const dispatchCorrection=await pendingIncludedCorrection();
+ assert.equal(await claimRecurring(),'funding_pending');
+ await dispatchCorrection.finish(100);
+ assert.equal(await claimRecurring(),'claimed','a settled debit below threshold can proceed');
+ await dispatchCorrection.restore();
  assert.equal(await claimRecurring(),'claimed');
  assert.equal(await prepareDispatch(),null,'the scheduler never sends a prior claim again');
  assert.equal(await claimRecurring(),'reconciliation_required');
