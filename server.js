@@ -362,5 +362,7 @@ app.locals.walletAutoTopupRecovery = walletAutoTopupRecovery;
 if (walletAutoTopupRecovery) server.on('close', walletAutoTopupRecovery.stop);
 const { startWalletAutoTopupDispatchWorker } = require('./services/walletAutoTopupDispatch.service');
 server.on('close', startWalletAutoTopupDispatchWorker());
+const { startBillingTestScheduler } = require('./services/billingTestScheduler.service');
+server.once('listening', () => server.on('close', startBillingTestScheduler(server.address().port)));
 
 module.exports = { app, server };

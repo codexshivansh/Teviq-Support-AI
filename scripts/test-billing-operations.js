@@ -3,6 +3,7 @@ const express = require('express');
 const { findBillingIssues } = require('../services/billingOperations.service');
 const { requireInternalCronSecret } = require('../middleware/internalCron.middleware');
 const service = require('../services/subscriptionBilling.service');
+const scheduler = require('../services/billingTestScheduler.service');
 const metadata = require('../services/clerkMetadata.service');
 metadata.getUserPublicMetadata = async userId => ({ role: userId === 'admin' ? 'teviq_admin' : 'client' });
 
@@ -49,16 +50,7 @@ const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:
 let providerHistory = {items:[],complete:true};
 let providerPayment;
 let providerRecord = { id: 'sub_fixture', plan_id: 'plan_fixture', quantity: 1, status: 'active', start_at: Date.parse(rows[0].trial_ends_at)/1000 };
-const dispatchProof = 'b'.repeat(64);
-let claimCalls = 0;
-let dispatchClaimed = false;
-service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { async rpc(name, input) {
-  assert.equal(name, 'claim_billing_test_scheduler_dispatch');
-  claimCalls++;
-  if (input.p_route !== '/billing-issues' || input.p_proof !== dispatchProof || dispatchClaimed) return { data: false };
-  dispatchClaimed = true;
-  return { data: true };
-}, from(table) { return {
+service.dependencies = () => ({ gateway: { get: async () => providerRecord, invoices: async () => providerHistory, payment: async () => providerPayment }, db: { from(table) { return {
   select(columns) {
     if (table === 'ai_wallet_auto_topup_reservations') {
       assert.doesNotMatch(columns,/consent_id|provider_customer_id|provider_token_id|recovery_lease_id/);
@@ -168,7 +160,6 @@ service.reconcile = async () => {};
     assert.equal(data.truncated, false);
     const schedulerSecret = 'a'.repeat(64);
     const schedulerHeaders = { Authorization: `Bearer ${schedulerSecret}` };
-    const proofHeaders = { 'x-teviq-cron-proof': dispatchProof };
     const reconciliationUrl = new URL('/internal/reconcile-billing', url);
     const walletReconciliationUrl = new URL('/internal/reconcile-wallet', url);
     const schedulerPost = { method: 'POST', headers: schedulerHeaders };
@@ -177,24 +168,13 @@ service.reconcile = async () => {};
       process.env.NODE_ENV = runtime;
       assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
       assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
-      assert.equal((await fetch(url, { headers: proofHeaders })).status, 401);
     }
     process.env.NODE_ENV = 'staging';
     process.env.SUPABASE_URL = 'https://unrelated-fixture.supabase.co';
     assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
     assert.equal((await fetch(reconciliationUrl, schedulerPost)).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
-    assert.equal((await fetch(url, { headers: proofHeaders })).status, 401);
     process.env.SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
-    assert.equal((await fetch(new URL('/internal/run-delay-check', url), { method: 'POST', headers: proofHeaders })).status, 401);
-    assert.equal(claimCalls, 0);
-    assert.equal((await fetch(walletReconciliationUrl, { method: 'POST', headers: proofHeaders })).status, 401);
-    assert.equal(claimCalls, 1);
-    const automaticScan = await fetch(url, { headers: proofHeaders });
-    assert.equal(automaticScan.status, 200);
-    assert.equal(automaticScan.headers.get('cache-control'), 'no-store');
-    assert.deepEqual((await automaticScan.json()).issues, data.issues.map(({ severity }) => ({ severity })));
-    assert.equal((await fetch(url, { headers: proofHeaders })).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, { method: 'POST' })).status, 401);
     assert.equal((await fetch(walletReconciliationUrl, {
       method: 'POST', headers: { Authorization: 'Bearer synthetic-test-secret' }
@@ -222,6 +202,29 @@ service.reconcile = async () => {};
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
     assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
+    assert.equal(scheduler.enabled({ ...process.env, NODE_ENV: 'production' }), false);
+    assert.equal(scheduler.enabled({ ...process.env, SUPABASE_URL: 'https://another-project.supabase.co' }), false);
+    assert.equal(scheduler.enabled(process.env), true);
+    let leased;
+    const worker = scheduler.createWorker({
+      port: server.address().port, secret: schedulerSecret,
+      db: { async rpc(name, args) {
+        if (name === 'claim_billing_test_scheduled_job') {
+          assert.equal(leased, undefined);
+          leased = args.p_lease;
+          return { data: [{ request_id:'123', route:'/billing-issues' }] };
+        }
+        assert.equal(name, 'finish_billing_test_scheduled_job');
+        assert.equal(args.p_lease, leased);
+        assert.equal(args.p_request, '123');
+        assert.deepEqual(args.p_result, { status:'completed', httpStatus:200, scanned:data.scanned, truncated:data.truncated,
+          critical:data.issues.filter(issue=>issue.severity==='critical').length,
+          warnings:data.issues.filter(issue=>issue.severity==='warning').length });
+        assert.doesNotMatch(JSON.stringify(args.p_result), /subscriptionId|brandId/);
+        return { data: true };
+      } }, report() {}
+    });
+    await Promise.all([worker(),worker()]);
     let drainCalls = 0;
     const recoverySummary = { debits: { recovered: 1, pending: 0, errors: 0 },
       lateMandates: { recovered: 0, pending: 1, errors: 0 } };

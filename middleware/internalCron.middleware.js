@@ -1,26 +1,4 @@
 const crypto = require("crypto");
-const rateLimit = require("express-rate-limit");
-
-const schedulerProofLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: true, legacyHeaders: false });
-
-function schedulerAccess(res, next) {
-  res.locals.billingScheduler = true;
-  res.set("Cache-Control", "no-store");
-  return next();
-}
-
-async function claimSchedulerProof(req, res, next, proof) {
-  try {
-    const { db } = require("../services/subscriptionBilling.service").dependencies();
-    const { data, error } = await db.rpc("claim_billing_test_scheduler_dispatch", { p_route: req.path, p_proof: proof });
-    if (error) throw error;
-    if (data === true) return schedulerAccess(res, next);
-  } catch {
-    res.set("Cache-Control", "no-store");
-    return res.status(503).json({ message: "Billing scheduler could not verify the request." });
-  }
-  return res.sendStatus(401);
-}
 
 function matchesSecret(provided, expected) {
   const expectedBuffer = Buffer.from(expected);
@@ -41,16 +19,14 @@ function requireInternalCronSecret(req, res, next) {
   const billingEndpoint = (req.method === "POST" && ["/reconcile-billing", "/reconcile-wallet"].includes(req.path)) ||
     (req.method === "GET" && req.path === "/billing-issues");
   const billingSecret = process.env.BILLING_TEST_INTERNAL_CRON_SECRET || "";
-  const isolatedBilling = billingEndpoint && process.env.NODE_ENV === "staging" &&
+  if (billingEndpoint && process.env.NODE_ENV === "staging" &&
       process.env.BILLING_TEST_ENABLED === "true" && process.env.AI_TRIAL_METERING_ENABLED === "true" &&
-      process.env.SUPABASE_URL?.replace(/\/$/, "") === "https://eqhuiejxacgjmgrbubgw.supabase.co";
-  if (isolatedBilling && /^[a-f0-9]{64}$/.test(billingSecret) && billingSecret !== expected &&
+      process.env.SUPABASE_URL?.replace(/\/$/, "") === "https://eqhuiejxacgjmgrbubgw.supabase.co" &&
+      /^[a-f0-9]{64}$/.test(billingSecret) && billingSecret !== expected &&
       matchesSecret(provided, billingSecret)) {
-    return schedulerAccess(res, next);
-  }
-  const proof = req.get("x-teviq-cron-proof") || "";
-  if (isolatedBilling && !authHeader && /^[a-f0-9]{64}$/.test(proof)) {
-    return schedulerProofLimit(req, res, () => claimSchedulerProof(req, res, next, proof));
+    res.locals.billingScheduler = true;
+    res.set("Cache-Control", "no-store");
+    return next();
   }
 
   if (!expected) {
