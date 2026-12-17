@@ -112,14 +112,22 @@ async function ensureNotice({ brandId, reservationId }, { env = process.env, db,
     orderId = orders[0].id;
   }
 
-  const order = await gateway.order(orderId);
-  const { noticeId, deliveredAt } = readEvidence(order, {
-    orderId, receipt, total, token: consent.provider_token_id, paymentAfter, claimEpoch: paymentAfter - NOTICE_SCHEDULE_LEAD_SECONDS
+  const evidence = await readAndRecordNotice({
+    db, gateway, reservationId, brandId, orderId, receipt, total, token: consent.provider_token_id, paymentAfter
   });
-  return result(db.rpc('record_wallet_auto_topup_notice', {
-    p_id: reservationId, p_brand: brandId, p_order: orderId, p_total: total, p_currency: 'INR', p_receipt: receipt,
-    p_token: consent.provider_token_id, p_notice: noticeId, p_payment_after: paymentAfter, p_delivered_at: deliveredAt
-  }));
+  return evidence.status;
 }
 
-module.exports = { ensureNotice };
+async function readAndRecordNotice({ db, gateway, reservationId, brandId, orderId, receipt, total, token, paymentAfter }) {
+  const order = await gateway.order(orderId);
+  const { noticeId, deliveredAt } = readEvidence(order, {
+    orderId, receipt, total, token, paymentAfter, claimEpoch: paymentAfter - NOTICE_SCHEDULE_LEAD_SECONDS
+  });
+  const status = await result(db.rpc('record_wallet_auto_topup_notice', {
+    p_id: reservationId, p_brand: brandId, p_order: orderId, p_total: total, p_currency: 'INR', p_receipt: receipt,
+    p_token: token, p_notice: noticeId, p_payment_after: paymentAfter, p_delivered_at: deliveredAt
+  }));
+  return { status, noticeId, deliveredAt };
+}
+
+module.exports = { enabled, hasEligibleMandate, ensureNotice, readAndRecordNotice };

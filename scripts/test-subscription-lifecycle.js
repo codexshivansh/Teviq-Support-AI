@@ -33,7 +33,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217080443_record_wallet_auto_topup_financial_reviews.sql',
    '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql',
    '20261217082232_bind_wallet_auto_topup_registration_links.sql',
-   '20261217084200_verify_wallet_auto_topup_predebit_notices.sql']) {
+   '20261217084200_verify_wallet_auto_topup_predebit_notices.sql',
+   '20261217085110_dispatch_wallet_auto_topup_recurring_payments.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -515,8 +516,30 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await recordNotice({paymentAfter:early}),'delivery_pending');
  assert.equal(await claimTopup(),'notice_read_required','pending read must not refresh delivered evidence');
  assert.equal(await recordNotice({paymentAfter:early,deliveredAt:maturedDelivery}),'delivered');
- assert.equal(await claimTopup(),'claimed');
- assert.equal(await claimTopup(),'reconciliation_required');
+ const prepareDispatch=async (id=randomUUID())=>(await db.query(
+    "select prepare_wallet_auto_topup_tick('upgrade-qa',$1) as id",[id])).rows[0].id;
+ const claimRecurring=async (notice='notification_TopupSecond', delivery=maturedDelivery)=>(await db.query(
+   "select claim_wallet_auto_topup_recurring_payment($1,'upgrade-qa',$2,'cust_Topup','token_Topup$First',$3,$4) as status",
+   [secondDebitId,topupOrder,notice,delivery])).rows[0].status;
+ await expectUpgradeRejection(async()=>{await db.exec('set local role authenticated');await prepareDispatch()},/permission denied/);
+ await expectUpgradeRejection(async()=>{await db.exec('set local role service_role');await claimTopup()},/permission denied/);
+ assert.equal(await claimRecurring(),'authorization_required','a locally recorded token needs a bound registration');
+ await db.query(`insert into ai_wallet_auto_topup_registrations
+   (consent_id,created_at,checkout_expires_at,mandate_expires_at,provider_invoice_id,provider_order_id,provider_customer_id,bound_at)
+   values($1, now()-interval '2 days', now()-interval '1 day', now()+interval '30 days',
+   'inv_RecurringQa','order_RecurringRegistration','cust_Topup',now()-interval '1 day')`,[topupConsent]);
+ assert.equal(await prepareDispatch(),secondDebitId,'the scheduler resumes the existing reservation');
+ assert.equal(await claimRecurring('notification_Other'),'notice_required');
+ assert.equal(await claimRecurring('notification_TopupSecond',maturedDelivery+1),'notice_required');
+ await db.query("update billing_subscriptions set paid_until=clock_timestamp()+interval '15 seconds' where id=$1",[upgradeSubscription]);
+ assert.equal(await claimRecurring(),'paid_cycle_required');
+ await db.query('update billing_subscriptions set paid_until=$2 where id=$1',[upgradeSubscription,secondQuote.period_end]);
+ assert.equal(await claimRecurring(),'claimed');
+ assert.equal(await prepareDispatch(),null,'the scheduler never sends a prior claim again');
+ assert.equal(await claimRecurring(),'reconciliation_required');
+ assert.equal((await db.query("select release_wallet_auto_topup_before_dispatch($1,'upgrade-qa','notice_expired') as status",
+    [secondDebitId])).rows[0].status,'reconciliation_required','ambiguous dispatch retains gross reservation');
+
  const recoveryLease=randomUUID(), nextRecoveryLease=randomUUID();
  const claimTopupRecovery=async lease=>(await db.query(
    'select * from claim_wallet_auto_topup_recovery($1)',[lease])).rows;

@@ -25,7 +25,7 @@ const order = {
 };
 const capture = { id: paymentId, order_id: orderId, amount: 59000, currency: 'INR', status: 'captured', amount_refunded: 0 };
 const payment = {
-  ...capture, captured: true, refund_status: null, created_at: dispatch,
+  ...capture, method: 'upi', captured: true, refund_status: null, created_at: dispatch,
   customer_id: consent.provider_customer_id, token_id: consent.provider_token_id
 };
 const expectedPost = {
@@ -53,7 +53,7 @@ assert.equal(autoTopup.enabled({ ...testEnv, WALLET_AUTO_TOPUP_RECONCILIATION_TE
 function fixture() {
   const state = {
     reservation: { ...reservation }, consent: { ...consent }, order: { ...order }, payments: [{ ...capture }],
-    payment: { ...payment }, refund: { ...refund }, dispute: { ...dispute }, calls: [], posts: [],
+    payment: { ...payment }, tokens: [{ id: consent.provider_token_id, method: 'upi' }], refund: { ...refund }, dispute: { ...dispute }, calls: [], posts: [],
     adjustments: [], manualCalls: 0
   };
   const db = {
@@ -95,6 +95,7 @@ function fixture() {
   const gateway = {
     async order(id) { assert.equal(id, orderId); state.calls.push('order'); return state.order; },
     async paymentsForOrder(id) { assert.equal(id, orderId); state.calls.push('attempts'); return state.payments; },
+    async customerTokens(id) { assert.equal(id, consent.provider_customer_id); state.calls.push('tokens'); return state.tokens; },
     async payment(id) { assert.equal(id, paymentId); state.calls.push('payment'); return state.payment; }
   };
   return { state, db, gateway };
@@ -106,6 +107,19 @@ async function verifyService() {
   assert.equal(await reconcile(valid), 'posted');
   assert.equal(await reconcile(valid), 'already_posted');
   assert.deepEqual(valid.state.calls, ['order', 'attempts', 'payment', 'order', 'attempts', 'payment']);
+
+  const missingCustomer = fixture();
+  delete missingCustomer.state.payment.customer_id;
+  assert.equal(await reconcile(missingCustomer), 'posted');
+  assert.equal(missingCustomer.state.calls.at(-1), 'tokens');
+  for (const tokens of [[], [{ id: consent.provider_token_id, method: 'card' }],
+    [{ id: consent.provider_token_id, method: 'upi' }, { id: consent.provider_token_id, method: 'upi' }]]) {
+    const wrongScope = fixture();
+    delete wrongScope.state.payment.customer_id;
+    wrongScope.state.tokens = tokens;
+    await assert.rejects(reconcile(wrongScope), /capture_evidence_mismatch/);
+    assert.deepEqual(wrongScope.state.posts, []);
+  }
 
   const unknown = fixture();
   assert.equal(await reconcile(unknown, null, 'order_Unknown'), 'unmatched');

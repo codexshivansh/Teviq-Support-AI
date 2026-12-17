@@ -72,16 +72,25 @@ async function reconcile(providerOrderId, expectedPaymentId, { db, gateway }) {
     throw new Error('wallet_auto_topup_capture_evidence_mismatch');
   }
 
-  // The individual payment includes customer and token identity even when the
-  // order's collection does not include those fields.
+  // The individual payment must identify the token. Some Razorpay responses
+  // omit the customer, so require independent customer-scoped token evidence in that case.
   const payment = await gateway.payment(capture.id);
   if (payment?.id !== capture.id || payment.order_id !== providerOrderId || payment.status !== 'captured' ||
       payment.captured !== true || payment.amount !== total || payment.currency !== reservation.currency ||
       payment.amount_refunded !== 0 || payment.refund_status !== null ||
       !Number.isSafeInteger(payment.created_at) || payment.created_at < dispatchedAt ||
       !consent?.verified_at || !consent.provider_customer_id || !consent.provider_token_id ||
-      payment.customer_id !== consent.provider_customer_id || payment.token_id !== consent.provider_token_id) {
+      payment.method !== 'upi' || payment.token_id !== consent.provider_token_id ||
+      (payment.customer_id != null && payment.customer_id !== consent.provider_customer_id)) {
     throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+  }
+
+  if (payment.customer_id == null) {
+    const tokens = await gateway.customerTokens(consent.provider_customer_id);
+    const matches = tokens.filter(token => token?.id === consent.provider_token_id);
+    if (matches.length !== 1 || matches[0].method !== 'upi') {
+      throw new Error('wallet_auto_topup_capture_evidence_mismatch');
+    }
   }
 
   const state = await result(db.rpc('post_verified_wallet_auto_topup_capture', {

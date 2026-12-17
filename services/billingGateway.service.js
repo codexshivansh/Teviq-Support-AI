@@ -38,6 +38,18 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
         notification: { token_id: token, payment_after: paymentAfter }
       });
     },
+    createWalletAutoTopupPayment({ orderId, customerId, token, total, email, contact }) {
+      if (!/^order_[A-Za-z0-9]+$/.test(orderId || '') || !/^cust_[A-Za-z0-9]+$/.test(customerId || '') ||
+          !/^token_[A-Za-z0-9$]+$/.test(token || '') || !Number.isSafeInteger(total) || total <= 0 ||
+          typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+          typeof contact !== 'string' || !/^[6-9][0-9]{9}$/.test(contact)) {
+        throw new Error('invalid_wallet_auto_topup_payment');
+      }
+      return request('payments/create/recurring', {
+        email, contact, amount: total, currency: 'INR', order_id: orderId, customer_id: customerId, token,
+        recurring: true, method: 'upi', description: 'Teviq prepaid wallet Auto Top-up'
+      });
+    },
     createRegistrationLink: payload => request('subscription_registration/auth_links', payload),
     invoice: (invoiceId) => {
       if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');

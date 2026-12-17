@@ -358,5 +358,7 @@ const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecove
 server.on('close', startPaidUpgradeRecoveryWorker());
 const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');
 server.on('close', startWalletAutoTopupRecoveryWorker());
+const { startWalletAutoTopupDispatchWorker } = require('./services/walletAutoTopupDispatch.service');
+server.on('close', startWalletAutoTopupDispatchWorker());
 
 module.exports = { app, server };
