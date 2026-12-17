@@ -26,6 +26,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216204714_resolve_paid_upgrade_mandate_history.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217050100_apply_subscription_payment_with_usage_cycle.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261217072703_recover_paid_upgrade_authorization.sql','utf8'));
+ for (const name of ['0076_verified_wallet_recharges.sql','20261217073300_wallet_auto_topup_consent.sql',
+   '20261217073845_reserve_wallet_auto_topup_budget.sql']) {
+   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -339,6 +343,73 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(switched.cancelled_at,null);
  assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','whatsapp') as allowed")).rows[0].allowed,true);
  assert.equal(Number((await db.query('select count(*) as n from billing_subscription_payments where subscription_id=$1',[upgradeSubscription])).rows[0].n),1);
+ await db.exec('savepoint automatic_recharge');
+ const topupConsent=randomUUID(), updatedConsent=randomUUID();
+ const configureTopup=(consent, cap=118000)=>db.query(`select record_wallet_auto_topup_consent(
+    $1,'upgrade-qa','upgrade-owner','INR',10000,50000,'qa-tax-v1',1800,59000,$2,'wallet-auto-topup-v1')`,[consent,cap]);
+ const reserveTopup=async (id=randomUUID(), consent=topupConsent, brand='upgrade-qa')=>(await db.query(
+    'select reserve_wallet_auto_topup_budget($1,$2,$3) as status',[id,brand,consent])).rows[0].status;
+ const releaseTopup=async id=>(await db.query(
+    "select release_unsubmitted_wallet_auto_topup_budget($1,'upgrade-qa') as status",[id])).rows[0].status;
+ const authorizeTopup=(consent, suffix)=>db.query(`select bind_verified_wallet_auto_topup_authorization(
+    $1,'upgrade-qa','upgrade-owner','INR','cust_Topup',$2,$3,59000,clock_timestamp(),clock_timestamp()+interval '30 days')`,
+    [consent,'token_Topup'+suffix,'pay_TopupAuth'+suffix]);
+ const disableTopup=consent=>db.query("select disable_wallet_auto_topup($1,'upgrade-qa','upgrade-owner')",[consent]);
+ const manualId=randomUUID();
+ const manualTopup=()=>db.query(`insert into ai_wallet_recharges
+    (id,brand_id,owner_user_id,net_paise,tax_paise,total_paise) values($1,'upgrade-qa','upgrade-owner',10000,1800,11800)`,[manualId]);
+ await configureTopup(topupConsent);
+ assert.equal(await reserveTopup(),'authorization_required');
+ await authorizeTopup(topupConsent,'First');
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await reserveTopup();
+ },/permission denied/);
+ await db.query('update billing_subscriptions set paid_until=null where id=$1',[upgradeSubscription]);
+ assert.equal(await reserveTopup(),'paid_cycle_required','a trial cannot reserve an automatic debit');
+ await db.query("update billing_subscriptions set paid_until=clock_timestamp()-interval '1 hour' where id=$1",[upgradeSubscription]);
+ assert.equal(await reserveTopup(),'paid_cycle_required','even the first hour of grace cannot start an automatic debit');
+ await db.query('update billing_subscriptions set paid_until=$2, renewal_charge_review_required=true where id=$1',
+   [upgradeSubscription,secondQuote.period_end]);
+ assert.equal(await reserveTopup(),'paid_cycle_required','financial review blocks automatic debit');
+ await db.query('update billing_subscriptions set renewal_charge_review_required=false where id=$1',[upgradeSubscription]);
+ await db.query("update ai_credit_accounts set available_subpaise=1000,reserved_subpaise=150000000 where brand_id='upgrade-qa'");
+ assert.equal(await reserveTopup(),'threshold_not_reached','temporary holds are not settled spending');
+ await db.query("update ai_credit_accounts set available_subpaise=0,reserved_subpaise=0 where brand_id='upgrade-qa'");
+ await db.query("insert into ai_spending_policies(brand_id,daily_cap_subpaise) values('upgrade-qa',0)");
+ assert.equal(await reserveTopup(),'spending_cap_reached');
+ await db.query("delete from ai_spending_policies where brand_id='upgrade-qa'");
+ await manualTopup();
+ assert.equal(await reserveTopup(),'recharge_pending');
+ await db.query('delete from ai_wallet_recharges where id=$1',[manualId]);
+ const debitId=randomUUID(), secondDebitId=randomUUID();
+ assert.equal(await reserveTopup(debitId),'reserved');
+ assert.equal(await reserveTopup(debitId),'already_reserved');
+ await expectUpgradeRejection(manualTopup,/pending_recharge_exists/);
+ assert.equal(await reserveTopup(),'recharge_pending');
+ assert.equal(await releaseTopup(debitId),'released');
+ assert.equal(await releaseTopup(debitId),'already_released');
+ assert.equal(await reserveTopup(debitId),'closed');
+ assert.equal(await reserveTopup(secondDebitId),'reserved');
+ await db.query('update ai_wallet_auto_topup_reservations set dispatch_claimed_at=clock_timestamp() where id=$1',[secondDebitId]);
+ assert.equal(await releaseTopup(secondDebitId),'reconciliation_required');
+ await disableTopup(topupConsent);
+ assert.equal((await db.query('select released_at from ai_wallet_auto_topup_reservations where id=$1',[secondDebitId])).rows[0].released_at,null);
+ await expectUpgradeRejection(manualTopup,/pending_recharge_exists/);
+ await db.query('update ai_wallet_auto_topup_reservations set completed_at=clock_timestamp() where id=$1',[secondDebitId]);
+ await configureTopup(updatedConsent,117999);
+ await authorizeTopup(updatedConsent,'Second');
+ assert.equal(await reserveTopup(randomUUID(),updatedConsent),'topup_cap_reached','a new consent cannot reset gross cycle spend');
+ const finalConsent=randomUUID(), finalDebit=randomUUID();
+ await disableTopup(updatedConsent);
+ await configureTopup(finalConsent);
+ await authorizeTopup(finalConsent,'Third');
+ assert.equal(await reserveTopup(finalDebit,finalConsent),'reserved','exact cap has room for one additional debit');
+ await disableTopup(finalConsent);
+ assert.ok((await db.query('select released_at from ai_wallet_auto_topup_reservations where id=$1',[finalDebit])).rows[0].released_at);
+ await manualTopup();
+ await db.exec('rollback to savepoint automatic_recharge; release savepoint automatic_recharge');
+ console.log('PASS Auto Top-up budget, paid-cycle and cap gates, manual exclusion and safe release');
  await db.exec('savepoint first_upgrade_renewal');
  const nextStart=secondQuote.period_end;
  const nextEnd=new Date(nextStart.getTime()+31*86400*1000);
