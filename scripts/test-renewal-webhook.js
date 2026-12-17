@@ -3,6 +3,7 @@ const { createHmac } = require('node:crypto');
 const express = require('express');
 const billing = require('../services/subscriptionBilling.service');
 const renewal = require('../services/renewalMandate.service');
+const { inspectSubscriptionMandates } = require('../services/billingFinancialEvidence.service');
 
 let refreshed = 0;
 const receipts = new Map();
@@ -118,8 +119,8 @@ renewal.refresh = async ({ brandId, userId }) => {
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = 'http://127.0.0.1:' + server.address().port + '/billing-webhook';
-  const post = (id, signed, eventId) => {
-    const body = JSON.stringify({ event: 'subscription.authenticated', payload: { subscription: { entity: { id } } } });
+  const post = (id, signed, eventId, event = 'subscription.authenticated') => {
+    const body = JSON.stringify({ event, payload: { subscription: { entity: { id } } } });
     const headers = { 'Content-Type': 'application/json' };
     if (eventId) headers['x-razorpay-event-id'] = eventId;
     if (signed) headers['x-razorpay-signature'] = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
@@ -190,6 +191,122 @@ renewal.refresh = async ({ brandId, userId }) => {
     assert.equal(reviewRequired, true, 'a recurring charge on a closed replacement must enter review');
     assert.equal(refreshed, 2, 'closed mandates must not run renewal activation');
     console.log('PASS signed replacement and historical mandate webhook checks');
+
+    process.env.NODE_ENV = 'staging';
+    process.env.AI_TRIAL_METERING_ENABLED = 'true';
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED = 'true';
+    const predecessor = {
+      kind:'paid_upgrade_predecessor', provider_id:'sub_StarterQA', subscription_id:'local',
+      plan_id:'plan_Starter', start_at:archivedEnd, ended_at:'2026-11-25T00:00:00Z',
+      period_start:archivedEnd, period_end:oldPeriodEnd, source_payment_id:'pay_SourceQA',
+      amount_paise:99900, currency:'INR'
+    };
+    const candidate = {
+      kind:'paid_upgrade_closed_candidate', provider_id:'sub_CandidateQA', subscription_id:'local',
+      quote_id:'quote-fixture', plan_id:'plan_Growth', amount_paise:319900, currency:'INR',
+      start_at:oldPeriodEnd, created_at:'2026-11-24T00:00:00Z', expires_at:'2026-11-24T00:10:00Z'
+    };
+    const current = {
+      id:'local',provider_subscription_id:'sub_StandardQA',provider_plan_id:'plan_Standard',
+      amount_paise:249900,currency:'INR',provider_start_at:oldPeriodEnd
+    };
+    const source = {...oldInvoice,id:'inv_SourceQA',subscription_id:predecessor.provider_id,
+      payment_id:predecessor.source_payment_id,order_id:'order_SourceQA',amount_due:0};
+    const late = {...source,id:'inv_LateQA',payment_id:'pay_LateQA',order_id:'order_LateQA',
+      billing_start:source.billing_end,billing_end:Date.parse('2027-01-20T00:00:00Z')/1000};
+    const nominal = {...authorizationInvoice(candidate.provider_id,500,'NominalQA'),amount_paid:500,amount_due:0};
+    const oldLedger = [{invoice_id:source.id,payment_id:source.payment_id,provider_subscription_id:predecessor.provider_id,
+      amount_paise:source.amount,period_start:archivedEnd,period_end:oldPeriodEnd}];
+    const toSeconds = date => Date.parse(date)/1000;
+    const oldRemote = {
+      id:predecessor.provider_id,plan_id:predecessor.plan_id,status:'cancelled',quantity:1,charge_at:null,
+      paid_count:1,start_at:toSeconds(archivedEnd),ended_at:toSeconds(predecessor.ended_at),
+      current_start:source.billing_start,current_end:source.billing_end
+    };
+    const candidateRemote = {
+      id:candidate.provider_id,plan_id:candidate.plan_id,status:'expired',quantity:1,charge_at:null,paid_count:0,
+      start_at:toSeconds(candidate.start_at),created_at:toSeconds(candidate.created_at),expire_by:toSeconds(candidate.expires_at),
+      current_start:null,current_end:null,notes:{teviq_upgrade_quote_id:candidate.quote_id,teviq_subscription_id:'local'}
+    };
+    const snapshots = new Map([[oldRemote.id,oldRemote],[candidateRemote.id,candidateRemote],
+      [current.provider_subscription_id,{id:current.provider_subscription_id,plan_id:current.provider_plan_id,
+        status:'authenticated',quantity:1,start_at:toSeconds(oldPeriodEnd)}]]);
+    const invoicesByMandate = new Map([[oldRemote.id,[source]],[candidateRemote.id,[nominal]]]);
+    const patches = [];
+    const stageDb = {
+      rpc: async (name,args) => {
+        assert.equal(name,'list_paid_upgrade_mandates');
+        return {data:[predecessor,candidate].filter(row =>
+          args.p_provider ? args.p_provider===row.provider_id : args.p_subscription===row.subscription_id)};
+      },
+      from(table) {
+        if (table==='billing_subscription_webhook_receipts') return db.from(table);
+        const filters = {};
+        let patch;
+        return {
+          select(){return this;}, eq(key,value){filters[key]=value;return this;}, order(){return this;},
+          single(){return this;},maybeSingle(){return this;},limit(){return this;},in(){return this;},
+          update(changes){patch=changes;return this;},
+          then(resolve) {
+            let data = [];
+            if(table==='billing_subscriptions'){
+              if (patch) { assert.equal(filters.id,'local'); patches.push(patch); }
+              data=filters.id==='local' ? current : null;
+            }
+            if(table==='billing_subscription_payments'){
+              assert.equal(filters.subscription_id,'local');
+              data=filters.provider_subscription_id ? oldLedger.filter(row=>row.provider_subscription_id===filters.provider_subscription_id) : oldLedger;
+            }
+            if(table==='billing_unposted_subscription_refunds'){
+              assert.equal(filters.subscription_id,'local');
+              data=[{provider_refund_id:'rfnd_LateQA',provider_subscription_id:oldRemote.id,invoice_id:late.id,
+                payment_id:late.payment_id,amount_paise:75,currency:'INR',recorded_at:oldPeriodEnd}];
+            }
+            return Promise.resolve({data}).then(resolve);
+          }
+        };
+      }
+    };
+    let refunded=0;
+    const stageGateway = {
+      get: async id => snapshots.get(id),
+      invoices: async id => ({items:invoicesByMandate.get(id)||[],complete:true}),
+      payment: async id => {
+        const invoice=[source,late,nominal].find(row=>row.payment_id===id);
+        return {id,invoice_id:invoice.id,order_id:invoice.order_id,amount:invoice.amount,currency:'INR',status:'captured',
+          amount_refunded:id===source.payment_id ? refunded : id===late.payment_id ? 75 : 0};
+      }
+    };
+    billing.dependencies=()=>({db:stageDb,gateway:stageGateway});
+    assert.equal((await post(oldRemote.id,false)).status,401);
+    assert.equal((await post(oldRemote.id,true,'old-event')).status,200);
+    assert.equal((await post(candidateRemote.id,true,'closed-event')).status,200);
+    assert.deepEqual(patches,[]);
+    oldRemote.plan_id=current.provider_plan_id;
+    assert.equal((await post(oldRemote.id,true)).status,503);
+    oldRemote.plan_id=predecessor.plan_id;
+    refunded=100;
+    invoicesByMandate.get(oldRemote.id).push(late);
+    oldRemote.current_start=late.billing_start;
+    oldRemote.current_end=late.billing_end;
+    const beforeLate=receipts.size;
+    for (const eventId of ['first-late','replay-late']) {
+      assert.equal((await post(oldRemote.id,true,eventId,'subscription.charged')).status,200);
+    }
+    assert.equal(receipts.size,beforeLate+1,'the signed body is the replay key');
+    assert.deepEqual(patches,Array(2).fill({renewal_charge_review_required:true,subscription_refund_review_required:true}));
+    const report=await inspectSubscriptionMandates({subscription:current,gateway:stageGateway,db:stageDb,result:billing.result});
+    const oldReport=report.mandates.find(row=>row.kind==='paid_upgrade_predecessor');
+    assert.equal(report.mandates[0].subscriptionId,current.provider_subscription_id);
+    assert.equal(oldReport.chargeReviewRequired,true);
+    assert.equal(oldReport.refundReviewRequired,true);
+    assert.deepEqual(oldReport.paidInvoices.map(row=>[row.paymentId,row.ledgerStatus]),
+      [[source.payment_id,'matches'],[late.payment_id,'not_recorded']]);
+    assert.equal(oldReport.paidInvoices[1].unpostedRefundAudit.status,'matches');
+    assert.equal(oldReport.paidInvoices[1].unpostedRefundAudit.recordedPaise,75);
+    assert.equal(report.mandates.find(row=>row.kind==='paid_upgrade_closed_candidate').chargeReviewRequired,false);
+    assert.equal(refreshed,2,'retired and closed mandates never invoke entitlement reconciliation');
+    console.log('PASS signed paid upgrade mandate history, old price, late debit, partial refund, and operator evidence');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

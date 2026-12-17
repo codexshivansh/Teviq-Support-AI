@@ -14,13 +14,17 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   let invoice=providerInvoice;
   let current=null;
   let replacement=null;
+  let historical=[];
   let pendingOutcome='recorded';
   let pendingWrites=0;
   let row = ledger;
   let refund = claimed;
   let payment = expectedPayment;
   let writes = 0;
+  const startAt = '2026-11-21T00:00:00Z';
+  let remotePlan = 'plan_old';
   const gateway = {
+    get: async id => ({id,plan_id:remotePlan,quantity:1,start_at:Date.parse(startAt)/1000}),
     invoice: async id => { assert.equal(id, ledger.invoice_id); return invoice; },
     refund: async (paymentId, refundId) => {
       assert.equal(paymentId, claimed.payment_id);
@@ -47,6 +51,10 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
       };
     },
     async rpc(name, args) {
+      if (name==='list_paid_upgrade_mandates') {
+        assert.deepEqual(args,{p_subscription:null,p_provider:'sub_fixture'});
+        return {data:historical};
+      }
       if (name==='record_unposted_subscription_refund') {
         assert.deepEqual(args,{p_id:'local',p_provider:'sub_fixture',p_invoice:ledger.invoice_id,
           p_payment:claimed.payment_id,p_refund:claimed.id,p_payment_amount:99900,p_refund_amount:100,
@@ -91,5 +99,19 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   assert.equal(await recordProcessedRefund(event,db,gateway),true);
   assert.equal(writes,2,'a concurrent payment write reuses the posted refund ledger path');
   assert.equal(pendingWrites,2);
+  process.env.NODE_ENV='staging';
+  process.env.BILLING_TEST_ENABLED='true';
+  process.env.AI_TRIAL_METERING_ENABLED='true';
+  process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='true';
+  row=null;
+  replacement=null;
+  pendingOutcome='recorded';
+  historical=[{kind:'paid_upgrade_predecessor',provider_id:'sub_fixture',subscription_id:'local',
+    plan_id:'plan_old',start_at:startAt}];
+  remotePlan='plan_other';
+  await assert.rejects(recordProcessedRefund(event,db,gateway),/did not match the paid upgrade history/);
+  remotePlan='plan_old';
+  assert.equal(await recordProcessedRefund(event,db,gateway),true);
+  assert.equal(pendingWrites,3);
   console.log('PASS subscription refunds verify provider evidence before and after payment posting');
 })().catch(error => { console.error(error); process.exitCode = 1; });

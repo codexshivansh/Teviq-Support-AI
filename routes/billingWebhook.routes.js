@@ -7,6 +7,41 @@ const { inspectCurrentMandate } = require('../services/billingFinancialEvidence.
 const { recordSubscriptionWebhookReceipt } = require('../services/subscriptionWebhookReceipt.service');
 const paidUpgradeWebhook = require('../services/paidUpgradeWebhook.service');
 const upgradeFinancialReview = require('../services/paidUpgradeFinancialReview.service');
+const upgradeMandateHistory = require('../services/paidUpgradeMandateHistory.service');
+
+async function reconcileUpgradeMandateHistory(id, { db, gateway }, result) {
+  const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
+  if (mandates.length === 0) return false;
+  const mandate = mandates[0];
+  if (mandates.length !== 1 || mandate.kind === upgradeMandateHistory.PENDING_CANDIDATE) {
+    throw new Error('paid_upgrade_history_not_ready');
+  }
+  const [current, remote, ledger] = await Promise.all([
+    result(db.from('billing_subscriptions').select('id,provider_subscription_id,currency')
+      .eq('id', mandate.subscription_id).single()),
+    gateway.get(id),
+    result(db.from('billing_subscription_payments')
+      .select('invoice_id,payment_id,provider_subscription_id,amount_paise,period_start,period_end')
+      .eq('subscription_id', mandate.subscription_id).eq('provider_subscription_id', id).limit(101))
+  ]);
+  if (!current || current.provider_subscription_id === id || current.currency !== mandate.currency) {
+    throw new Error('paid_upgrade_history_subscription_changed');
+  }
+  upgradeMandateHistory.verifyIdentity(remote, mandate);
+  const financial = await inspectCurrentMandate({
+    subscription: { provider_subscription_id: id, amount_paise: mandate.amount_paise, currency: mandate.currency },
+    gateway, ledger, upgradeMandate: true
+  });
+  const review = upgradeMandateHistory.reviewState({ remote, mandate, financial, ledger });
+  const changes = {};
+  if (review.charge) changes.renewal_charge_review_required = true;
+  if (review.refund) changes.subscription_refund_review_required = true;
+  if (Object.keys(changes).length) {
+    await result(db.from('billing_subscriptions').update(changes).eq('id', mandate.subscription_id));
+  }
+  return true;
+}
+
 router.post('/', async (req, res) => {
   if (process.env.BILLING_TEST_ENABLED !== 'true' || process.env.NODE_ENV === 'production') return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), process.env.RAZORPAY_WEBHOOK_SECRET)) return res.sendStatus(401);
@@ -35,6 +70,7 @@ router.post('/', async (req, res) => {
       }
       const subscription = await service.result(deps.db.from('billing_subscriptions').select('*').eq('provider_subscription_id', id).maybeSingle());
       if (!subscription) {
+        if (await reconcileUpgradeMandateHistory(id, deps, service.result)) return await acknowledge();
         const renewal = require('../services/renewalMandate.service');
         const replacement = await service.result(deps.db.from('billing_mandate_replacements').select('subscription_id')
           .eq('provider_subscription_id',id).is('activated_at',null).is('closed_at',null).maybeSingle());

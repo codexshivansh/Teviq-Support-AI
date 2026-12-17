@@ -23,6 +23,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261216201454_apply_verified_paid_upgrade_atomically.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216202319_recover_paid_upgrades_in_background.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261216203439_reconcile_paid_upgrade_financial_reviews.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261216204714_resolve_paid_upgrade_mandate_history.sql','utf8'));
  await db.exec("insert into brands values('upgrade-qa')");
  const upgradeSubscription = randomUUID(), quoteId = randomUUID();
  const { rows: [upgradePeriod] } = await db.query(`insert into billing_subscriptions (
@@ -292,6 +293,24 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.ok(applied.applied_at);
  assert.equal(applied.applied_cycle_id,upgradeCycle.cycle);
  assert.deepEqual((await applyUpgrade(ended)).rows[0],applied);
+ const mandateHistory=(id,provider)=>db.query('select * from list_paid_upgrade_mandates($1,$2)',[id,provider]).then(r=>r.rows);
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await mandateHistory(upgradeSubscription,null);
+ },/permission denied/);
+ await db.exec('set local role service_role');
+ const [historical]=await mandateHistory(null,'sub_S');
+ assert.deepEqual(await mandateHistory(upgradeSubscription,null),[historical]);
+ assert.equal(historical.kind,'paid_upgrade_predecessor');
+ assert.equal(historical.subscription_id,upgradeSubscription);
+ assert.equal(historical.plan_id,'plan_S');
+ assert.equal(historical.amount_paise,99900);
+ assert.equal(historical.source_payment_id,'pay_UpgradeSource');
+ assert.deepEqual(historical.ended_at,ended);
+ assert.deepEqual(await mandateHistory(null,'sub_StandardQA'),[],'an activated candidate is now current');
+ assert.deepEqual(await mandateHistory(randomUUID(),'sub_S'),[],'ambiguous lookup input must not expose another tenant');
+ assert.deepEqual(await mandateHistory(randomUUID(),null),[]);
+ await db.exec('reset role');
  const after=await expectedCycle();
  assert.equal(Number(after.included_allowance)-Number(before.included_allowance),Number(secondQuote.included_token_increment));
  assert.equal(after.included_used,before.included_used);
@@ -312,6 +331,19 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.deepEqual(await expectedCycle(),after,'refund review preserves reserved and consumed allowances');
  assert.equal((await readUpgrade()).proration_financial_review_reason,'refund');
  assert.ok(await openReplacement(),'an applied upgrade releases the plan-change fence');
+ const oldDebitRefund=(amount,subscriptionId=upgradeSubscription)=>db.query(
+   'select record_unposted_subscription_refund($1,$2,$3,$4,$5,$6,$7,$8,$9) as result',
+   [subscriptionId,'sub_S','pay_LateDebit','inv_LateDebit','rfnd_LateDebit',amount,100,'INR',100]
+ ).then(r=>r.rows[0].result);
+ await expectUpgradeRejection(()=>oldDebitRefund(249900),/unposted_subscription_refund_evidence_mismatch/);
+ await expectUpgradeRejection(()=>oldDebitRefund(99900,randomUUID()),/query returned no rows/);
+ assert.equal(await oldDebitRefund(99900),'recorded');
+ assert.equal(await oldDebitRefund(99900),'already_recorded');
+ assert.deepEqual(await expectedCycle(),after);
+ const afterOldDebitRefund=(await db.query('select provider_subscription_id,paid_until,subscription_refund_review_required from billing_subscriptions where id=$1',[upgradeSubscription])).rows[0];
+ assert.equal(afterOldDebitRefund.provider_subscription_id,'sub_StandardQA');
+ assert.deepEqual(afterOldDebitRefund.paid_until,secondQuote.period_end);
+ assert.equal(afterOldDebitRefund.subscription_refund_review_required,true);
  await db.exec('rollback');
  console.log('PASS atomic paid upgrade preserves paid-through date, settled usage, reservations and invoice history');
  console.log('PASS proration adjustment targets, refund totals, dispute observations and application fencing');
@@ -334,6 +366,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.deepEqual((await capture()).rows[0],captureProof);
  assert.equal((await holdHandoff()).paid_handoff_hold_reason,'paid_abort');
  assert.ok((await closeHeld()).paid_handoff_candidate_closed_at);
+ const [closedMandate]=await mandateHistory(null,'sub_StandardQA');
+ assert.equal(closedMandate.kind,'paid_upgrade_closed_candidate');
+ assert.equal(closedMandate.amount_paise,249900);
+ assert.deepEqual(closedMandate.start_at,secondQuote.period_end);
  assert.equal((await closeHeld()).abort_candidate_closed_at,null);
  await receipt('payment_link.paid','captured');
  await receipt('payment_link.paid','captured','evt_DifferentHeader');

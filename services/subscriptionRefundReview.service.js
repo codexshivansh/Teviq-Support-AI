@@ -1,6 +1,7 @@
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
 const { result } = require('./subscriptionBilling.service');
 const { processedRefund, verifyRefundPayment, verifyProcessedRefund } = require('./razorpayRefundEvidence.service');
+const upgradeHistory = require('./paidUpgradeMandateHistory.service');
 
 function paymentLedger(db,paymentId) {
   return result(db.from('billing_subscription_payments').select('invoice_id,amount_paise')
@@ -16,13 +17,17 @@ async function recordBeforePosting(db, provider, claimed, payment) {
     .eq('provider_subscription_id',invoice.subscription_id).maybeSingle());
   const replacement = current ? null : await result(db.from('billing_mandate_replacements').select('subscription_id')
     .eq('provider_subscription_id',invoice.subscription_id).is('activated_at',null).is('closed_at',null).maybeSingle());
-  const subscriptionId = current?.id ?? replacement?.subscription_id;
+  const historical = current || replacement ? [] : await upgradeHistory.listMandates({db,result,providerId:invoice.subscription_id});
+  if (historical.length > 1) throw new Error('unposted_subscription_refund_mandate_ambiguous');
+  const mandate = historical[0];
+  const subscriptionId = current?.id ?? replacement?.subscription_id ?? mandate?.subscription_id;
   if (!subscriptionId) return null;
   if (invoice.id !== payment.invoice_id || invoice.payment_id !== payment.id || !invoice.order_id ||
       invoice.order_id !== payment.order_id || invoice.status !== 'paid' || invoice.amount_paid !== payment.amount ||
       invoice.amount !== payment.amount || invoice.currency !== payment.currency || invoice.billing_end <= invoice.billing_start) {
     throw new Error('unposted_subscription_refund_evidence_mismatch');
   }
+  if (mandate) upgradeHistory.verifyIdentity(await provider.get(mandate.provider_id),mandate);
   const refund = await provider.refund(payment.id, claimed.id);
   verifyProcessedRefund(claimed, refund);
   const state = await result(db.rpc('record_unposted_subscription_refund', {
