@@ -31,7 +31,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217073845_reserve_wallet_auto_topup_budget.sql','20261217074359_reconcile_wallet_auto_topup_debit.sql',
    '20261217075245_accept_razorpay_recurring_token_format.sql','20261217075811_recover_pending_wallet_auto_topup_debits.sql',
    '20261217080443_record_wallet_auto_topup_financial_reviews.sql',
-   '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql']) {
+   '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql',
+   '20261217082232_bind_wallet_auto_topup_registration_links.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -347,6 +348,38 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(switched.cancelled_at,null);
  assert.equal((await db.query("select billing_channel_allowed('upgrade-qa','whatsapp') as allowed")).rows[0].allowed,true);
  assert.equal(Number((await db.query('select count(*) as n from billing_subscription_payments where subscription_id=$1',[upgradeSubscription])).rows[0].n),1);
+ await db.exec('savepoint automatic_registration');
+ const registrationId=randomUUID();
+ const claimRegistration=async (owner='upgrade-owner',cap=118000,id=registrationId)=>(await db.query(
+   `select claim_wallet_auto_topup_registration($1,'upgrade-qa',$2,10000,50000,'qa-tax-v1',1800,59000,$3,'wallet-auto-topup-v1') as state`,
+   [id,owner,cap])).rows[0].state;
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await claimRegistration();
+ },/permission denied/);
+ await expectUpgradeRejection(()=>claimRegistration('another-owner'),/query returned no rows/);
+ await expectUpgradeRejection(()=>claimRegistration('upgrade-owner',58000),/cap_below_recharge/);
+ await db.query("update billing_subscriptions set paid_until=clock_timestamp()-interval '1 second' where id=$1",[upgradeSubscription]);
+ assert.equal(await claimRegistration(),'paid_cycle_required');
+ await db.query('update billing_subscriptions set paid_until=$2 where id=$1',[upgradeSubscription,secondQuote.period_end]);
+ assert.equal(await claimRegistration(),'claimed');
+ assert.equal(await claimRegistration(),'already_claimed');
+ const registration=(await db.query('select * from ai_wallet_auto_topup_registrations where consent_id=$1',[registrationId])).rows[0];
+ assert.equal(registration.checkout_expires_at-registration.created_at,3600000);
+ assert.equal(registration.mandate_expires_at-registration.created_at,90*86400000);
+ const registrationBinding=async (cap=59000,order='order_Registration')=>(await db.query(
+   `select bind_wallet_auto_topup_registration_link($1,'upgrade-qa','upgrade-owner','inv_Registration',$2,'cust_Registration',$3,$4,$5) as state`,
+   [registrationId,order,registration.checkout_expires_at,registration.mandate_expires_at,cap])).rows[0].state;
+ await expectUpgradeRejection(()=>registrationBinding(60000),/registration_evidence_mismatch/);
+ assert.equal(await registrationBinding(),'bound');
+ assert.equal(await registrationBinding(),'already_bound');
+ await expectUpgradeRejection(()=>registrationBinding(59000,'order_Other'),/registration_conflict/);
+ assert.equal((await db.query("select reserve_wallet_auto_topup_budget($1,'upgrade-qa',$2) as state",[randomUUID(),registrationId]))
+   .rows[0].state,'authorization_required','a bound registration link alone does not enable debits');
+ await db.query("select disable_wallet_auto_topup($1,'upgrade-qa','upgrade-owner')",[registrationId]);
+ assert.equal(await claimRegistration(),'closed');
+ assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'earlier_registration_unresolved');
+ await db.exec('rollback to savepoint automatic_registration; release savepoint automatic_registration');
  await db.exec('savepoint automatic_recharge');
  const topupConsent=randomUUID(), updatedConsent=randomUUID();
  const configureTopup=(consent, cap=118000)=>db.query(`select record_wallet_auto_topup_consent(

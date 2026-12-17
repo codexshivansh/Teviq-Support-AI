@@ -1,0 +1,228 @@
+const assert = require('node:assert/strict');
+const express = require('express');
+const registration = require('../services/walletAutoTopupRegistration.service');
+const { createBillingGateway } = require('../services/billingGateway.service');
+
+const now = Math.floor(Date.now()/1000) - 2;
+const iso = seconds => new Date(seconds * 1000).toISOString();
+const owner = { brandId: 'wallet-qa', userId: 'qa-owner', consentId: 'a82b0000-0000-4000-8000-000000000001' };
+const request = {
+  ...owner, netPaise: 50000, thresholdPaise: 10000, cycleCapPaise: 118000,
+  name: 'QA fixture', contact: '9000090000', email: 'sandbox@example.com',
+  consentVersion: 'wallet-auto-topup-v1', taxPolicyVersion: 'qa-v1', expectedTaxBps: 1800,
+  expectedTotalPaise: 59000, registrationAmountPaise: 100
+};
+const customerId = 'cust_RegistrationQA';
+const invoiceId = 'inv_RegistrationQA';
+const orderId = 'order_RegistrationQA';
+const paymentId = 'pay_RegistrationQA';
+const tokenId = 'token_Registration$QA';
+const receipt = 'wr_' + owner.consentId.replaceAll('-', '');
+const expiry = now + 90*86400;
+const testEnv = {
+  NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true',
+  WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: owner.brandId,
+  SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+  RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fixture',
+  WALLET_RECHARGE_TAX_BPS: '1800', WALLET_RECHARGE_TAX_POLICY_VERSION: 'qa-v1'
+};
+assert.equal(registration.enabled(owner.brandId,testEnv),true);
+assert.equal(registration.enabled('somewhere-else',testEnv),false);
+assert.equal(registration.enabled(owner.brandId,{...testEnv,NODE_ENV:'production'}),false);
+assert.equal(registration.enabled(owner.brandId,{...testEnv,WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED:'false'}),false);
+Object.assign(process.env,testEnv);
+
+function fixture() {
+  const state = {
+    consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [],
+    invoice: {
+      id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
+      expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
+      short_url: 'https://rzp.io/rzp/TeviqQA'
+    },
+    order: { id: orderId, receipt, amount: 100, currency: 'INR', status: 'created', amount_paid: 0, amount_due: 100, token: {
+      method: 'upi', max_amount: 59000, frequency: 'as_presented', expire_at: expiry
+    } },
+    payment: { id: paymentId, invoice_id: invoiceId, order_id: orderId, customer_id: null,
+      method: 'upi', amount: 100, currency: 'INR', status: 'captured', captured: true, amount_refunded: 0, token_id: tokenId },
+    tokens: [{ id: tokenId, method: 'upi', recurring: true, recurring_details: { status: 'confirmed' }, created_at: now, expired_at: expiry }]
+  };
+  const db = {
+    from(table) {
+      const filters = {};
+      return {
+        select() { return this; },
+        eq(key, value) { filters[key] = value; return this; },
+        async maybeSingle() {
+          const row = {
+            ai_wallet_auto_topup_consents: state.consent,
+            ai_wallet_auto_topup_registrations: state.registration,
+            billing_subscriptions: state.currentlyOwned ? { id: 'paid-subscription', brand_id: owner.brandId, owner_user_id: owner.userId } : null
+          }[table];
+          return { data: row && Object.entries(filters).every(([key,value]) => row[key] === value) ? row : null };
+        }
+      };
+    },
+    async rpc(name, args) {
+      assert.equal(args.p_id,owner.consentId);
+      assert.equal(args.p_brand,owner.brandId);
+      assert.equal(args.p_owner,owner.userId);
+      if (name === 'claim_wallet_auto_topup_registration') {
+        assert.equal(args.p_total,59000);
+        assert.equal(args.p_cycle_cap,118000);
+        if (state.registration) return { data: 'already_claimed' };
+        state.consent = { id: owner.consentId, brand_id: owner.brandId, owner_user_id: owner.userId,
+          total_paise: 59000, currency: 'INR', disabled_at: null, provider_expires_at: null };
+        state.registration = { consent_id: owner.consentId, created_at: iso(now), checkout_expires_at: iso(now+3600),
+          mandate_expires_at: iso(expiry), provider_invoice_id: null, provider_order_id: null, provider_customer_id: null };
+        return { data: 'claimed' };
+      }
+      if (name === 'bind_wallet_auto_topup_registration_link') {
+        assert.equal(args.p_max_amount,59000);
+        Object.assign(state.registration,{provider_invoice_id:args.p_invoice,provider_order_id:args.p_order,provider_customer_id:args.p_customer});
+        return { data: 'bound' };
+      }
+      assert.equal(name,'bind_verified_wallet_auto_topup_authorization');
+      state.verified.push(args);
+      return { data: 'verified' };
+    }
+  };
+  const gateway = {
+    async createRegistrationLink(body) {
+      state.createCalls.push(body);
+      return { ...state.invoice };
+    },
+    async invoice(id) { assert.equal(id,invoiceId); return { ...state.invoice }; },
+    async order(id) { assert.equal(id,orderId); return state.order; },
+    async payment(id) { assert.equal(id,paymentId); return state.payment; },
+    async customerTokens(id) { assert.equal(id,customerId); return state.tokens; }
+  };
+  return { state, db, gateway };
+}
+
+async function verifyRegistration() {
+  const deps = fixture();
+  await assert.rejects(registration.create({...request,expectedTotalPaise:1},deps),/quote_changed/);
+  await assert.rejects(registration.create({...request,cycleCapPaise:50000},deps),/cap_below_recharge/);
+  await assert.rejects(registration.create({...request,contact:'invalid'},deps),/input_invalid/);
+  assert.equal(deps.state.createCalls.length,0);
+  const link = await registration.create(request,deps);
+  assert.equal(link.status,'awaiting_authorization');
+  assert.equal(link.checkoutUrl,'https://rzp.io/rzp/TeviqQA');
+  assert.deepEqual(deps.state.createCalls[0],{
+    customer:{name:request.name,email:request.email,contact:request.contact},
+    type:'link',amount:100,currency:'INR',description:'Teviq prepaid wallet Auto Top-up',receipt,expire_by:now+3600,
+    subscription_registration:{ method:'upi',max_amount:59000,frequency:'as_presented',expire_at:expiry },
+    email_notify:false,sms_notify:false
+  });
+  assert.deepEqual(await registration.create(request,deps),link);
+  assert.equal(deps.state.createCalls.length,1);
+  await assert.rejects(registration.refresh({...owner,userId:'other'},deps),/not_found/);
+  deps.state.currentlyOwned = false;
+  await assert.rejects(registration.refresh(owner,deps),/not_found/);
+  deps.state.currentlyOwned = true;
+  deps.state.invoice.short_url = 'https://rzp.io.evil.example/rzp/TeviqQA';
+  await assert.rejects(registration.refresh(owner,deps),/provider_evidence_mismatch/);
+  Object.assign(deps.state.invoice,{status:'paid',amount_paid:100,amount_due:0,paid_at:now+1,payment_id:paymentId});
+  assert.equal((await registration.refresh(owner,deps)).status,'authorization_pending');
+  Object.assign(deps.state.order,{status:'paid',amount_paid:100,amount_due:0});
+  deps.state.order.token.frequency = 'monthly';
+  await assert.rejects(registration.refresh(owner,deps),/provider_evidence_mismatch/);
+  deps.state.order.token.frequency = 'as_presented';
+  deps.state.payment.customer_id = 'cust_NotBound';
+  await assert.rejects(registration.refresh(owner,deps),/provider_evidence_mismatch/);
+  deps.state.payment.customer_id = null;
+  delete deps.state.payment.token_id;
+  await assert.rejects(registration.refresh(owner,deps),/provider_evidence_mismatch/);
+  deps.state.payment.token_id = tokenId;
+  deps.state.tokens[0].recurring_details.status = 'initiated';
+  assert.equal((await registration.refresh(owner,deps)).status,'authorization_pending');
+  deps.state.tokens[0].recurring_details.status = 'paused';
+  assert.equal((await registration.refresh(owner,deps)).status,'paused');
+  deps.state.tokens[0].recurring_details.status = 'confirmed';
+  assert.deepEqual(deps.state.verified,[]);
+  const result = await registration.refresh(owner,deps);
+  assert.equal(result.status,'authorized');
+  assert.equal(result.verifiedExpiresAt,iso(expiry));
+  assert.equal(result.checkoutUrl,undefined);
+  assert.deepEqual(deps.state.verified,[{
+    p_id:owner.consentId,p_brand:owner.brandId,p_owner:owner.userId,p_currency:'INR',
+    p_customer:customerId,p_token:tokenId,p_registration_payment:paymentId,p_max_debit:59000,
+    p_authorized_at:iso(now+1),p_expires_at:iso(expiry)
+  }]);
+  deps.state.consent.disabled_at = iso(now+1);
+  assert.equal((await registration.refresh(owner,deps)).status,'disabled');
+
+  const timedOut = fixture();
+  timedOut.gateway.createRegistrationLink = async body => {
+    timedOut.state.createCalls.push(body);
+    throw Error('provider_timeout');
+  };
+  await assert.rejects(registration.create(request,timedOut),/provider_timeout/);
+  assert.equal((await registration.create(request,timedOut)).status,'creation_unconfirmed');
+  assert.equal(timedOut.state.createCalls.length,1);
+}
+
+async function verifyGateway() {
+  const calls = [];
+  const gateway = createBillingGateway({keyId:'rzp_test_fixture',keySecret:'fixture',fetchImpl:async(url,options)=>{
+    const path = new URL(url).pathname;
+    calls.push([path,options.method]);
+    return Response.json(path.endsWith('/tokens') ? {count:1,items:[{id:tokenId}]} : {});
+  }});
+  await gateway.createRegistrationLink({type:'link'});
+  await gateway.invoice(invoiceId);
+  assert.deepEqual(await gateway.customerTokens(customerId),[{id:tokenId}]);
+  assert.deepEqual(calls,[['/v1/subscription_registration/auth_links','POST'],['/v1/invoices/'+invoiceId,'GET'],
+    ['/v1/customers/'+customerId+'/tokens','GET']]);
+  assert.throws(()=>createBillingGateway({keyId:'rzp_live_fixture',keySecret:'fixture'}),/billing_test_credentials_required/);
+}
+
+async function verifyRoutes() {
+  const ownerRoutes = require('../middleware/brandAccess.middleware');
+  ownerRoutes.requireBrandAccess = (req,res,next) => req.auth.userId === owner.userId ? next() : res.sendStatus(403);
+  const create = registration.create;
+  const refresh = registration.refresh;
+  const deps = fixture();
+  registration.create = input => create(input,deps);
+  registration.refresh = input => refresh(input,deps);
+  const app = express();
+  app.use(express.json(), (req,res,next) => {
+    req.auth = { userId:req.get('x-fixture-actor'), sessionType:req.get('x-fixture-demo') ? 'demo' : 'clerk' };
+    next();
+  }, require('../routes/walletAutoTopupRegistration.routes'));
+  const server = await new Promise(resolve => {
+    const listener = app.listen(0,'127.0.0.1',()=>resolve(listener));
+  });
+  const base = 'http://127.0.0.1:' + server.address().port + '/';
+  const submit = (brand, user, demo) => fetch(base + brand + '/registrations', {
+    method:'POST',headers:{'content-type':'application/json',...(user && {'x-fixture-actor':user}),
+      ...(demo && {'x-fixture-demo':'yes'})},
+    body:JSON.stringify({...request,userId:'body-spoof',brandId:'body-spoof'})
+  });
+  try {
+    assert.equal((await submit(owner.brandId)).status,403);
+    assert.equal((await submit(owner.brandId,owner.userId,true)).status,403);
+    assert.equal((await submit(owner.brandId,'unauthorized')).status,403);
+    assert.equal((await submit('wrong-brand',owner.userId)).status,503);
+    const created = await submit(owner.brandId,owner.userId);
+    assert.equal(created.status,200);
+    assert.equal(created.headers.get('cache-control'),'no-store');
+    assert.equal((await created.json()).status,'awaiting_authorization');
+    assert.equal(deps.state.createCalls.length,1);
+    const refreshPath = base + owner.brandId + '/registrations/' + owner.consentId + '/refresh';
+    assert.equal((await fetch(refreshPath,{headers:{'x-fixture-actor':owner.userId}})).status,404);
+    assert.equal((await fetch(refreshPath,{method:'POST',headers:{'x-fixture-actor':owner.userId}})).status,200);
+  } finally {
+    registration.create = create;
+    registration.refresh = refresh;
+    await new Promise(resolve=>server.close(resolve));
+  }
+}
+
+(async()=>{
+  await verifyRegistration();
+  await verifyGateway();
+  await verifyRoutes();
+  console.log('PASS Auto Top-up registration link, exact order terms, owner and scoped token verification, safe creation retry');
+})().catch(error=>{console.error(error);process.exitCode=1;});

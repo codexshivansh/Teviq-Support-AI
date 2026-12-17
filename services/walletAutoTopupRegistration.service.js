@@ -1,0 +1,216 @@
+const { createClient } = require('@supabase/supabase-js');
+const { createBillingGateway } = require('./billingGateway.service');
+const { quote: rechargeQuote } = require('./walletRecharge.service');
+const { enabled: reconciliationEnabled } = require('./walletAutoTopupCapture.service');
+
+const CONSENT_VERSION = 'wallet-auto-topup-v1';
+const REGISTRATION_AMOUNT_PAISE = 100;
+const PROVIDER_FREQUENCY = 'as_presented';
+const ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
+const INVOICE_ID = /^inv_[A-Za-z0-9]+$/;
+const ORDER_ID = /^order_[A-Za-z0-9]+$/;
+const CUSTOMER_ID = /^cust_[A-Za-z0-9]+$/;
+const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
+const TOKEN_ID = /^token_[A-Za-z0-9$]+$/;
+
+function enabled(brandId, env = process.env) {
+  return reconciliationEnabled(env) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED === 'true' &&
+    Boolean(brandId) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND === brandId;
+}
+
+function dependencies(brandId) {
+  if (!enabled(brandId)) throw problem('wallet_mandate_unavailable', 503);
+  return {
+    db: createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY),
+    gateway: createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET })
+  };
+}
+
+function problem(code, statusCode = 409) {
+  return Object.assign(new Error(code), { statusCode });
+}
+
+async function result(query) {
+  const { data, error } = await query;
+  if (error) throw error;
+  return data;
+}
+
+function quote(netPaise) {
+  const taxPolicyVersion = process.env.WALLET_RECHARGE_TAX_POLICY_VERSION;
+  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(taxPolicyVersion || '')) throw problem('wallet_tax_unconfigured', 503);
+  return {
+    ...rechargeQuote(netPaise), taxPolicyVersion, consentVersion: CONSENT_VERSION, registrationAmountPaise: REGISTRATION_AMOUNT_PAISE,
+    method: 'upi', frequency: PROVIDER_FREQUENCY, mandateDurationDays: 90, checkoutDurationMinutes: 60
+  };
+}
+
+function unix(iso) {
+  return Date.parse(iso) / 1000;
+}
+
+function receipt(consentId) {
+  return 'wr_' + consentId.toLowerCase().replaceAll('-', '');
+}
+
+async function readRegistration(db, { brandId, userId, consentId }) {
+  const consent = await result(db.from('ai_wallet_auto_topup_consents')
+    .select('id,brand_id,owner_user_id,threshold_paise,total_paise,cycle_cap_paise,currency,disabled_at,verified_at,provider_expires_at')
+    .eq('id', consentId).eq('brand_id', brandId).eq('owner_user_id', userId).maybeSingle());
+  if (!consent) throw problem('wallet_mandate_not_found', 404);
+
+  // Revalidate current ownership as well as the immutable consent owner.
+  const subscription = await result(db.from('billing_subscriptions').select('id').eq('brand_id', brandId)
+    .eq('owner_user_id', userId).maybeSingle());
+  if (!subscription) throw problem('wallet_mandate_not_found', 404);
+  const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('*')
+    .eq('consent_id', consentId).maybeSingle());
+  if (!registration) throw problem('wallet_mandate_not_found', 404);
+  return { consent, registration };
+}
+
+function verifyProviderDetails(consent, registration, invoice, order) {
+  const expectedReceipt = receipt(consent.id);
+  if (!INVOICE_ID.test(invoice?.id || '') || !ORDER_ID.test(invoice.order_id || '') || !CUSTOMER_ID.test(invoice.customer_id || '') ||
+    (registration.provider_invoice_id && invoice.id !== registration.provider_invoice_id) ||
+    (registration.provider_order_id && invoice.order_id !== registration.provider_order_id) ||
+    (registration.provider_customer_id && invoice.customer_id !== registration.provider_customer_id) ||
+    invoice.type !== 'link' || invoice.receipt !== expectedReceipt || invoice.currency !== consent.currency ||
+    invoice.amount !== REGISTRATION_AMOUNT_PAISE || invoice.expire_by !== unix(registration.checkout_expires_at) ||
+    order?.id !== invoice.order_id || order.receipt !== expectedReceipt || order.amount !== REGISTRATION_AMOUNT_PAISE ||
+    order.currency !== consent.currency || order.token?.method !== 'upi' ||
+    order.token.max_amount !== Number(consent.total_paise) || order.token.frequency !== PROVIDER_FREQUENCY ||
+    order.token.expire_at !== unix(registration.mandate_expires_at)) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+}
+
+function checkoutUrl(invoice) {
+  let url;
+  try { url = new URL(invoice.short_url); } catch { throw problem('wallet_mandate_provider_evidence_mismatch'); }
+  if (url.origin !== 'https://rzp.io' || url.username || url.password || !/^\/(?:rzp|i)\/[A-Za-z0-9_-]+\/?$/.test(url.pathname)) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  return url.href;
+}
+
+async function refresh(input, deps = dependencies(input.brandId)) {
+  const { db, gateway } = deps;
+  const { consent, registration } = await readRegistration(db, input);
+  const base = { consentId: consent.id, checkoutExpiresAt: registration.checkout_expires_at, verifiedExpiresAt: consent.provider_expires_at };
+  if (consent.disabled_at) return { ...base, status: 'disabled' };
+  if (!registration.provider_invoice_id) return { ...base, status: 'creation_unconfirmed' };
+
+  const [invoice, order] = await Promise.all([
+    gateway.invoice(registration.provider_invoice_id), gateway.order(registration.provider_order_id)
+  ]);
+  verifyProviderDetails(consent, registration, invoice, order);
+  if (['expired','cancelled'].includes(invoice.status)) return { ...base, status: invoice.status };
+  if (invoice.status === 'issued' && invoice.payment_id === null && invoice.amount_paid === 0) {
+    if (Date.now() >= Date.parse(registration.checkout_expires_at)) return { ...base, status: 'expired' };
+    if (!['created','attempted'].includes(order.status) || order.amount_paid !== 0 || order.amount_due !== REGISTRATION_AMOUNT_PAISE) {
+      return { ...base, status: 'authorization_pending' };
+    }
+    return { ...base, status: 'awaiting_authorization', checkoutUrl: checkoutUrl(invoice) };
+  }
+  if (invoice.status !== 'paid' || invoice.amount_paid !== REGISTRATION_AMOUNT_PAISE || invoice.amount_due !== 0 ||
+    !PAYMENT_ID.test(invoice.payment_id || '') || !Number.isSafeInteger(invoice.paid_at) ||
+    invoice.paid_at < unix(registration.created_at) || invoice.paid_at > unix(registration.checkout_expires_at)) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  if (order.status !== 'paid' || order.amount_paid !== REGISTRATION_AMOUNT_PAISE || order.amount_due !== 0) {
+    return { ...base, status: 'authorization_pending' };
+  }
+
+  const payment = await gateway.payment(invoice.payment_id);
+  if (payment?.id !== invoice.payment_id || payment.invoice_id !== invoice.id || payment.order_id !== order.id ||
+    payment.method !== 'upi' || payment.amount !== REGISTRATION_AMOUNT_PAISE || payment.currency !== consent.currency ||
+    (payment.customer_id != null && payment.customer_id !== invoice.customer_id)) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  if (['created','authorized'].includes(payment.status)) return { ...base, status: 'authorization_pending' };
+  if (payment.status !== 'captured' || payment.captured !== true || payment.amount_refunded !== 0 ||
+    !TOKEN_ID.test(payment.token_id || '')) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+
+  const tokens = await gateway.customerTokens(invoice.customer_id);
+  const matches = tokens.filter(token => token?.id === payment.token_id);
+  if (matches.length === 0) return { ...base, status: 'authorization_pending' };
+  if (matches.length !== 1 || matches[0].method !== 'upi') throw problem('wallet_mandate_provider_evidence_mismatch');
+  const token = matches[0];
+  const tokenState = token.recurring_details?.status;
+  if (['paused','rejected','cancelled','cancellation_initiated'].includes(tokenState)) {
+    return { ...base, status: tokenState };
+  }
+  if (tokenState !== 'confirmed') return { ...base, status: 'authorization_pending' };
+  const expiry = token.expired_at ?? unix(registration.mandate_expires_at);
+  if (token.recurring !== true || !Number.isSafeInteger(token.created_at) || token.created_at < unix(registration.created_at) ||
+    !Number.isSafeInteger(expiry) || expiry > unix(registration.mandate_expires_at) ||
+    (token.max_amount != null && token.max_amount !== order.token.max_amount) ||
+    (token.frequency != null && token.frequency !== PROVIDER_FREQUENCY)) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  if (expiry <= Date.now() / 1000) return { ...base, status: 'expired' };
+  const expiresAt = new Date(expiry * 1000).toISOString();
+  const outcome = await result(db.rpc('bind_verified_wallet_auto_topup_authorization', {
+    p_id: consent.id, p_brand: input.brandId, p_owner: input.userId, p_currency: consent.currency,
+    p_customer: invoice.customer_id, p_token: token.id, p_registration_payment: payment.id, p_max_debit: order.token.max_amount,
+    p_authorized_at: new Date(invoice.paid_at * 1000).toISOString(), p_expires_at: expiresAt
+  }));
+  if (outcome !== 'verified' && outcome !== 'already_verified') throw problem('wallet_mandate_write_unconfirmed', 503);
+  return { ...base, status: 'authorized', verifiedExpiresAt: expiresAt };
+}
+
+async function create(input, deps = dependencies(input.brandId)) {
+  const { db, gateway } = deps;
+  const { consentId, userId, brandId, netPaise, thresholdPaise, cycleCapPaise, name, email, contact } = input;
+  if (!ID.test(consentId || '') || !Number.isSafeInteger(netPaise) || netPaise < 10000 ||
+    !Number.isSafeInteger(thresholdPaise) || thresholdPaise < 0 || !Number.isSafeInteger(cycleCapPaise) || cycleCapPaise <= 0 ||
+    typeof name !== 'string' || name.trim().length === 0 || name.length > 80 ||
+    typeof email !== 'string' || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) ||
+    typeof contact !== 'string' || !/^[6-9][0-9]{9}$/.test(contact)) throw problem('wallet_mandate_input_invalid', 400);
+  const price = quote(netPaise);
+  if (input.consentVersion !== price.consentVersion || input.taxPolicyVersion !== price.taxPolicyVersion ||
+    input.expectedTotalPaise !== price.totalPaise || input.expectedTaxBps !== price.taxBps ||
+    input.registrationAmountPaise !== REGISTRATION_AMOUNT_PAISE) throw problem('wallet_mandate_quote_changed');
+  if (cycleCapPaise < price.totalPaise) throw problem('wallet_mandate_cap_below_recharge', 400);
+
+  const claim = await result(db.rpc('claim_wallet_auto_topup_registration', {
+    p_id: consentId, p_brand: brandId, p_owner: userId, p_threshold: thresholdPaise, p_net: price.netPaise,
+    p_tax_policy: price.taxPolicyVersion, p_tax_bps: price.taxBps, p_total: price.totalPaise, p_cycle_cap: cycleCapPaise,
+    p_consent: CONSENT_VERSION
+  }));
+  if (claim === 'paid_cycle_required') throw problem('wallet_mandate_paid_cycle_required');
+  if (claim === 'earlier_registration_unresolved') throw problem('wallet_mandate_earlier_registration_unresolved');
+  if (claim === 'already_claimed' || claim === 'closed') return refresh(input, deps);
+  if (claim !== 'claimed') throw problem('wallet_mandate_claim_unconfirmed', 503);
+
+  const { consent, registration } = await readRegistration(db, input);
+  if (consent.disabled_at) return { consentId, status: 'disabled' };
+  const response = await gateway.createRegistrationLink({
+    customer: { name: name.trim(), email, contact }, type: 'link', amount: REGISTRATION_AMOUNT_PAISE, currency: consent.currency,
+    description: 'Teviq prepaid wallet Auto Top-up', receipt: receipt(consentId), expire_by: unix(registration.checkout_expires_at),
+    subscription_registration: {
+      method: 'upi', max_amount: price.totalPaise, frequency: PROVIDER_FREQUENCY, expire_at: unix(registration.mandate_expires_at)
+    },
+    email_notify: false, sms_notify: false
+  });
+  if (!INVOICE_ID.test(response?.id || '') || !ORDER_ID.test(response.order_id || '')) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  const [invoice, order] = await Promise.all([gateway.invoice(response.id), gateway.order(response.order_id)]);
+  verifyProviderDetails(consent, registration, invoice, order);
+  if (invoice.id !== response.id || invoice.order_id !== response.order_id || invoice.customer_id !== response.customer_id) {
+    throw problem('wallet_mandate_provider_evidence_mismatch');
+  }
+  const bound = await result(db.rpc('bind_wallet_auto_topup_registration_link', {
+    p_id: consentId, p_brand: brandId, p_owner: userId, p_invoice: invoice.id, p_order: order.id, p_customer: invoice.customer_id,
+    p_checkout_expires_at: registration.checkout_expires_at, p_mandate_expires_at: registration.mandate_expires_at,
+    p_max_amount: order.token.max_amount
+  }));
+  if (bound !== 'bound' && bound !== 'already_bound') throw problem('wallet_mandate_write_unconfirmed', 503);
+  return refresh(input, deps);
+}
+
+module.exports = { enabled, dependencies, quote, create, refresh };

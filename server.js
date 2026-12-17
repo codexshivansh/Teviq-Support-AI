@@ -205,6 +205,7 @@ app.use("/api", require("./routes/checkout.routes"));
 app.use("/api/subscriptions", requireClerkAuth, require("./routes/subscriptions.routes"));
 app.use("/api/wallet", requireClerkAuth, require("./routes/walletRead.routes"));
 app.use("/api/wallet", requireClerkAuth, require("./routes/walletRecharge.routes"));
+app.use("/api/wallet-auto-top-up", requireClerkAuth, require("./routes/walletAutoTopupRegistration.routes"));
 app.use("/api/admin/billing", requireClerkAuth, require("./routes/adminBilling.routes"));
 app.use("/api/billing", requireClerkAuth, require("./routes/billing.routes"));
 app.use("/api/me", requireClerkAuth, meRoutes);

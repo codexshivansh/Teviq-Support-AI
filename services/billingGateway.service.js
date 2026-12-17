@@ -28,6 +28,19 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return { status: 'cancelled' };
     },
     createOrder: ({ id, amount_paise, currency }) => request('orders', { amount: amount_paise, currency, receipt: id, partial_payment: false }),
+    createRegistrationLink: payload => request('subscription_registration/auth_links', payload),
+    invoice: (invoiceId) => {
+      if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
+      return request(`invoices/${invoiceId}`);
+    },
+    customerTokens: async (customerId) => {
+      if (!/^cust_[a-zA-Z0-9]+$/.test(customerId || '')) throw new Error('invalid_customer_id');
+      const result = await request(`customers/${customerId}/tokens`);
+      if (!Array.isArray(result?.items) || !Number.isSafeInteger(result.count) || result.count !== result.items.length) {
+        throw new Error('incomplete_mandate_token_evidence');
+      }
+      return result.items;
+    },
     order: (orderId) => {
       if (!/^order_[a-zA-Z0-9]+$/.test(orderId || '')) throw new Error('invalid_order_id');
       return request(`orders/${orderId}`);
