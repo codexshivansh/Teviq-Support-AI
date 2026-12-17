@@ -47,6 +47,8 @@ Included-first settlement now corrects prepaid usage when an overlapping hold re
 
 Durable Groq receipt recovery is deployed on isolated Render `b22e0ba` and Supabase migration `20261217214936`. Staging scheduler jobs 11 and 12 settled a synthetic 128-token receipt once and confirmed replay did not post another debit. A separate real 594-token completion matched both provider identifiers and the normal settlement records. Reservations lacking exact evidence remain held for review. [AI usage recovery](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
+The signed-in Standard QA owner verified the next-cycle Starter estimate on isolated Render `31194c9` and Vercel dashboard `339244b`. It showed ₹999 monthly base, 10,00,000 included tokens and 17 January 2027 at 12:00 am IST from the original verified paid invoice. The eligibility check accepted the authenticated replacement with current paid access. Checkout remains disabled for this estimate. [Scheduled downgrade evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-next-cycle-estimate)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
