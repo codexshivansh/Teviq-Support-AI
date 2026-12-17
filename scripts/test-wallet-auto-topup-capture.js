@@ -442,7 +442,7 @@ async function verifyRecoveryWorker() {
 async function verifyLateMandateRecovery() {
   const env = {
     ...testEnv,
-    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true',
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'false',
     WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: 'qa-wallet-mandate',
     WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED: 'false'
   };
@@ -515,7 +515,7 @@ async function verifyLateMandateRecovery() {
     { NODE_ENV: 'production' },
     { SUPABASE_URL: 'https://another.supabase.co' },
     { RAZORPAY_KEY_ID: 'rzp_live_fixture' },
-    { WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'false' },
+    { WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'false' },
     { WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: '' }
   ]) {
     await createRecoveryWorker({ db, gateway, env: { ...env, ...overrides }, reconcileLateMandate, report }).drain();

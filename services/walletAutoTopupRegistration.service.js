@@ -15,9 +15,13 @@ const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
 const TOKEN_ID = /^token_[A-Za-z0-9$]+$/;
 const CONSENT_SUMMARY = 'id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at';
 
-function enabled(brandId, env = process.env) {
-  return reconciliationEnabled(env) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED === 'true' &&
+function managementEnabled(brandId, env = process.env) {
+  return reconciliationEnabled(env) &&
     Boolean(brandId) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND === brandId;
+}
+
+function enabled(brandId, env = process.env) {
+  return managementEnabled(brandId, env) && env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED === 'true';
 }
 
 function standardEnabled(brandId, env = process.env) {
@@ -25,7 +29,7 @@ function standardEnabled(brandId, env = process.env) {
 }
 
 function dependencies(brandId) {
-  if (!enabled(brandId)) throw problem('wallet_mandate_unavailable', 503);
+  if (!managementEnabled(brandId)) throw problem('wallet_mandate_unavailable', 503);
   return {
     db: createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY),
     gateway: createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET })
@@ -113,6 +117,7 @@ async function current(input, { db } = dependencies(input.brandId)) {
   }
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
     .select('checkout_expires_at,provider_order_id,checkout_kind,checkout_opened_at,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
+  const enrollmentEnabled = enabled(brandId);
   const now = Date.now();
   let status = 'off';
   if (consent) {
@@ -124,13 +129,16 @@ async function current(input, { db } = dependencies(input.brandId)) {
     else status = registration?.provider_order_id ? 'awaiting_authorization' : 'creation_unconfirmed';
   }
   return {
-    canRegister: setupBlock === null,
+    canRegister: enrollmentEnabled && setupBlock === null,
+    ...(!enrollmentEnabled ? { enrollmentPaused: true } : {}),
     ...(setupBlock ? { setupBlock } : {}),
     consent: consent ? {
       consentId: consent.id, status, thresholdPaise: Number(consent.threshold_paise), netPaise: Number(consent.net_paise),
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
       checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
       ...(registration?.checkout_kind === 'standard_checkout' ? { checkoutKind: registration.checkout_kind } : {}),
+      ...(status === 'awaiting_authorization' && registration?.checkout_kind === 'standard_checkout' &&
+        !standardEnabled(brandId) ? { checkoutPaused: true } : {}),
       ...(consent.disabled_at && !consent.verified_at && registration?.checkout_kind === 'standard_checkout' &&
         !registration.late_payment_id ? { registrationCheckout: registration.checkout_opened_at ? 'unconfirmed' : 'closed' } : {}),
       ...(registration?.late_token_closed_at ? { registrationCheckout: 'closed', lateMandateClosed: true } : {}),
@@ -266,7 +274,7 @@ async function revokeVerifiedMandate(input, { db, gateway }, consent, registrati
 async function reconcileCancelledToken(tokenId, env = process.env, scopedDependencies = dependencies) {
   if (!TOKEN_ID.test(tokenId || '')) throw problem('wallet_mandate_provider_evidence_mismatch', 400);
   const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
-  if (!enabled(brandId, env)) return 'unmatched';
+  if (!managementEnabled(brandId, env)) return 'unmatched';
   const { db, gateway } = scopedDependencies(brandId);
   const match = await result(db.from('ai_wallet_auto_topup_consents')
     .select('id,owner_user_id').eq('brand_id', brandId).eq('provider_token_id', tokenId).maybeSingle());
@@ -336,12 +344,14 @@ async function refresh(input, deps = dependencies(input.brandId)) {
     return { ...base, status: 'disabled', mandateCancellation: await confirmMandateRevocation(db, input, consent) };
   }
   if (registration.checkout_kind === 'standard_checkout') {
-    if (!standardEnabled(input.brandId)) throw problem('wallet_mandate_unavailable', 503);
-    if (!registration.provider_order_id && await standard.recover(input, consent, registration, deps)) {
+    const checkoutEnabled = standardEnabled(input.brandId);
+    if (checkoutEnabled && !registration.provider_order_id && await standard.recover(input, consent, registration, deps)) {
       ({ consent, registration } = await readRegistration(db, input));
       if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
     }
-    return { ...base, checkoutKind: registration.checkout_kind, ...await standard.inspect(input, consent, registration, deps) };
+    const state = await standard.inspect(input, consent, registration, deps);
+    return { ...base, checkoutKind: registration.checkout_kind, ...state,
+      ...(state.status === 'awaiting_authorization' ? { checkoutPaused: !checkoutEnabled } : {}) };
   }
   if (!registration.provider_invoice_id) return { ...base, status: 'creation_unconfirmed' };
 
@@ -364,13 +374,13 @@ async function openStandardCheckout(input, deps = dependencies(input.brandId)) {
 async function reconcileStandardCapture(orderId, paymentId, { db, gateway, deferLateRevocation, recoverLateCheckout },
   env = process.env) {
   const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
-  if (!enabled(brandId, env)) return 'unmatched';
+  if (!managementEnabled(brandId, env)) return 'unmatched';
   const registration = await result(db.from('ai_wallet_auto_topup_registrations').select('consent_id')
     .eq('checkout_kind', 'standard_checkout').eq('provider_order_id', orderId).maybeSingle());
   if (!registration) return 'unmatched';
   const consent = await result(db.from('ai_wallet_auto_topup_consents').select('owner_user_id,disabled_at,verified_at')
     .eq('id', registration.consent_id).eq('brand_id', brandId).maybeSingle());
-  if (!consent) throw problem('wallet_mandate_not_found', 404);
+  if (!consent) return 'unmatched';
   const input = { brandId, userId: consent.owner_user_id, consentId: registration.consent_id, expectedPaymentId: paymentId };
   if (consent.disabled_at && consent.verified_at && !recoverLateCheckout) return 'closed';
   const scoped = await readRegistration(db, input);
@@ -392,7 +402,8 @@ async function verifiedRegistrationState(input, { db, gateway }, consent, regist
     if (!['created','attempted'].includes(order.status) || order.amount_paid !== 0 || order.amount_due !== REGISTRATION_AMOUNT_PAISE) {
       return { ...base, status: 'authorization_pending' };
     }
-    return { ...base, status: 'awaiting_authorization', checkoutUrl: checkoutUrl(invoice) };
+    return { ...base, status: 'awaiting_authorization',
+      ...(enabled(input.brandId) ? { checkoutUrl: checkoutUrl(invoice), checkoutPaused: false } : { checkoutPaused: true }) };
   }
   if (invoice.status !== 'paid' || invoice.amount_paid !== REGISTRATION_AMOUNT_PAISE || invoice.amount_due !== 0 ||
     !PAYMENT_ID.test(invoice.payment_id || '') || !Number.isSafeInteger(invoice.paid_at) ||
@@ -446,6 +457,7 @@ async function verifiedRegistrationState(input, { db, gateway }, consent, regist
 async function create(input, deps = dependencies(input.brandId)) {
   const { db, gateway } = deps;
   const { consentId, userId, brandId, netPaise, thresholdPaise, cycleCapPaise, name, email, contact } = input;
+  if (!enabled(brandId)) throw problem('wallet_mandate_unavailable', 503);
   if (!ID.test(consentId || '') || !Number.isSafeInteger(netPaise) || netPaise < 10000 ||
     !Number.isSafeInteger(thresholdPaise) || thresholdPaise < 0 || !Number.isSafeInteger(cycleCapPaise) || cycleCapPaise <= 0 ||
     typeof name !== 'string' || name.trim().length === 0 || name.length > 80 ||
@@ -505,5 +517,5 @@ async function create(input, deps = dependencies(input.brandId)) {
   return verifiedRegistrationState(input, deps, latest.consent, latest.registration, invoice, order);
 }
 
-module.exports = { enabled, standardEnabled, dependencies, ownerSubscription, quote, current, create, refresh, disable,
+module.exports = { enabled, managementEnabled, standardEnabled, dependencies, ownerSubscription, quote, current, create, refresh, disable,
   openStandardCheckout, reconcileStandardCapture, reconcileCancelledToken, reconcileVerifiedMandate };

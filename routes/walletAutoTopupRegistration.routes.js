@@ -21,13 +21,14 @@ function respondError(res, error) {
 router.use('/:brandId', (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   if (!req.auth?.userId || req.auth.sessionType === 'demo') return res.sendStatus(403);
-  if (!service.enabled(req.params.brandId)) return res.sendStatus(503);
+  if (!service.managementEnabled(req.params.brandId)) return res.sendStatus(503);
   next();
 });
 router.use(rateLimit({ windowMs: 60000, limit: 20, standardHeaders: true, legacyHeaders: false }));
 router.use('/:brandId', requireBrandAccess);
 
 router.get('/:brandId/quote', async (req, res) => {
+  if (!service.enabled(req.params.brandId)) return res.status(503).json({ error: 'wallet_mandate_unavailable' });
   const amount = req.query.netPaise;
   if (typeof amount !== 'string' || !/^\d+$/.test(amount) || !Number.isSafeInteger(Number(amount)) || Number(amount) < 10000) {
     return res.sendStatus(400);

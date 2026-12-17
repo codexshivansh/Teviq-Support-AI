@@ -201,7 +201,7 @@ router.post('/', async (req, res) => {
     if (error) return res.sendStatus(503);
     if (!order) {
       if (await paidUpgradeWebhook.matchesVerifiedOrder(db, req.body, providerId)) return res.sendStatus(200);
-      if (walletMandate.standardEnabled(process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND)) {
+      if (walletMandate.managementEnabled(process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND)) {
         const eventPayment = req.body.payload?.payment?.entity;
         const eventOrderId = req.body.payload?.order?.entity?.id;
         if (!/^order_[A-Za-z0-9]+$/.test(providerId) || (eventOrderId && eventOrderId !== providerId) ||

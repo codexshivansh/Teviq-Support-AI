@@ -63,7 +63,8 @@ async function verifyMissedCapture() {
   const ownerConsent = { ...consent, brand_id: input.brandId, owner_user_id: input.userId };
   Object.assign(f.record, { consent_id: consent.id, checkout_opened_at: iso(now - 3) });
   const env = { NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED: 'true',
-    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'true', WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: input.brandId,
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED: 'false', WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED: 'false',
+    WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND: input.brandId,
     SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
     RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fixture' };
   const reads = { ai_wallet_auto_topup_consents: ownerConsent, ai_wallet_auto_topup_registrations: f.record,

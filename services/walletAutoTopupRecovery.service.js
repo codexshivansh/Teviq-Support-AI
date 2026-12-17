@@ -31,7 +31,7 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
   const deps = { db, gateway };
 
   async function recoverMandates(queue, label, reconcileJob) {
-    if (!walletMandate.enabled(brandId, env)) return null;
+    if (!walletMandate.managementEnabled(brandId, env)) return null;
 
     const summary = { recovered: 0, pending: 0, errors: 0 };
     try {

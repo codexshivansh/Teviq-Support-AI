@@ -89,6 +89,8 @@ Durable Groq receipt recovery is deployed on isolated Render `b22e0ba` and Supab
 
 The signed-in Standard QA owner verified the next-cycle Starter estimate on isolated Render `31194c9` and Vercel dashboard `339244b`. It showed ₹999 monthly base, 10,00,000 included tokens and 17 January 2027 at 12:00 am IST from the original verified paid invoice. The eligibility check accepted the authenticated replacement with current paid access. Checkout remains disabled for this estimate. [Scheduled downgrade evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-next-cycle-estimate)
 
+The scoped staging reconciliation gate now keeps an existing wallet mandate inspectable and cancellable when enrollment or Standard Checkout is paused. Signed capture and cancellation events and the recovery worker can still resolve previously issued checkouts. New checkout, notice and debit remain separately gated. Full backend billing regression, 16 dashboard unit tests, 15 browser cases and the guarded dashboard build passed. Provider authorization and revocation remain open under G1-08. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

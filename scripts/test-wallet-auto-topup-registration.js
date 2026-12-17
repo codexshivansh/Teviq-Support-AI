@@ -378,10 +378,13 @@ async function verifyRoutes() {
   const ownerRoutes = require('../middleware/brandAccess.middleware');
   ownerRoutes.requireBrandAccess = (req,res,next) => req.auth.userId === owner.userId ? next() : res.sendStatus(403);
   const create = registration.create;
-  const refresh = registration.refresh;
+  const { current, refresh, openStandardCheckout, disable } = registration;
   const deps = fixture();
   registration.create = input => create(input,deps);
+  registration.current = input => current(input,deps);
   registration.refresh = input => refresh(input,deps);
+  registration.openStandardCheckout = input => openStandardCheckout(input,deps);
+  registration.disable = input => disable(input,deps);
   const app = express();
   app.use(express.json(), (req,res,next) => {
     req.auth = { userId:req.get('x-fixture-actor'), sessionType:req.get('x-fixture-demo') ? 'demo' : 'clerk' };
@@ -408,10 +411,32 @@ async function verifyRoutes() {
     assert.equal(deps.state.createCalls.length,1);
     const refreshPath = base + owner.brandId + '/registrations/' + owner.consentId + '/refresh';
     assert.equal((await fetch(refreshPath,{headers:{'x-fixture-actor':owner.userId}})).status,404);
-    assert.equal((await fetch(refreshPath,{method:'POST',headers:{'x-fixture-actor':owner.userId}})).status,200);
+    const headers = {'x-fixture-actor':owner.userId};
+    const post = { method:'POST', headers };
+    assert.equal((await fetch(refreshPath,post)).status,200);
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED = 'false';
+    const snapshot = await fetch(base + owner.brandId + '/current',{headers});
+    assert.equal(snapshot.status,200);
+    const status = await snapshot.json();
+    assert.equal(status.canRegister,false);
+    assert.equal(status.enrollmentPaused,true);
+    assert.equal(status.consent.status,'awaiting_authorization');
+    assert.equal((await fetch(base + owner.brandId + '/quote?netPaise=50000',{headers})).status,503);
+    assert.equal((await submit(owner.brandId,owner.userId)).status,503);
+    const registrationPath = base + owner.brandId + '/registrations/' + owner.consentId;
+    assert.equal((await fetch(registrationPath + '/checkout',post)).status,503);
+    const paused = await fetch(refreshPath,post);
+    assert.equal(paused.status,200);
+    const pausedStatus = await paused.json();
+    assert.equal(pausedStatus.checkoutPaused,true);
+    assert.equal(pausedStatus.checkoutUrl,undefined);
+    const disabled = await fetch(registrationPath + '/disable',post);
+    assert.equal(disabled.status,200);
+    assert.equal((await disabled.json()).status,'disabled');
+    assert.equal(deps.state.createCalls.length,1);
   } finally {
-    registration.create = create;
-    registration.refresh = refresh;
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED = testEnv.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED;
+    Object.assign(registration,{create,current,refresh,openStandardCheckout,disable});
     await new Promise(resolve=>server.close(resolve));
   }
 }
@@ -509,6 +534,7 @@ async function verifyProviderCancellation() {
     assert.equal(await event(payload),503,'ownership changed before applying evidence');
     assert.equal(deps.state.consent.disabled_at,null);
     deps.state.currentlyOwned=true;
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED='false';
     assert.equal(await event(payload),200);
     assert.equal((await registration.current(owner,deps)).consent.mandateCancellation,'confirmed');
     const reads=deps.state.tokenReads;
@@ -516,8 +542,6 @@ async function verifyProviderCancellation() {
     assert.equal(deps.state.tokenReads,reads,'confirmed replay needs no provider call');
     assert.equal(deps.state.revokeCalls,0);
     assert.equal(deps.state.consent.provider_revocation_requested_at,undefined);
-    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED='false';
-    assert.equal(await event(payload),200);
     assert.equal(deps.state.tokenReads,reads);
   } finally {
     process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED=testEnv.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED;
