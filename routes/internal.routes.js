@@ -56,16 +56,23 @@ router.post('/reconcile-billing', asyncHandler(async (req, res) => {
   res.json(summary);
 }));
 
-router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
-  if (!res.locals.billingScheduler) return res.sendStatus(403);
+async function reconcileAutomaticWallet(req) {
   const { enabled } = require('../services/walletAutoTopupCapture.service');
-  if (!enabled()) return res.json({ status: 'disabled' });
-
+  if (!enabled()) return null;
   const worker = req.app.locals.walletAutoTopupRecovery;
   const summary = await worker?.drain();
   if (!summary) throw new Error('Wallet recovery worker unavailable');
   const { debits, lateMandates } = summary;
-  res.json({ status: 'completed', debits, lateMandates });
+  return { debits, lateMandates };
+}
+
+router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
+  if (!res.locals.billingScheduler) return res.sendStatus(403);
+  const { reconcileOpenRecharge } = require('../services/walletRecharge.service');
+  const [auto, manualRecharges] = await Promise.all([reconcileAutomaticWallet(req), reconcileOpenRecharge()]);
+  if (!auto && !manualRecharges) return res.json({ status: 'disabled' });
+  res.json({ status: 'completed', debits: auto?.debits ?? null, lateMandates: auto?.lateMandates ?? null,
+    ...(manualRecharges ? { manualRecharges } : {}) });
 }));
 
 router.get('/billing-issues', asyncHandler(async (req, res) => {

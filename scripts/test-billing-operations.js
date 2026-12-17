@@ -261,6 +261,29 @@ service.reconcile = async () => {};
     assert.equal(failedWalletRun.status, 503);
     assert.deepEqual(await failedWalletRun.json(), { message: 'Billing scheduler could not complete the request.' });
     delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
+    const walletService = require('../services/walletRecharge.service');
+    const originalManualRecovery = walletService.reconcileOpenRecharge;
+    try {
+      const manual = { recovered:1,pending:0,errors:0 };
+      walletService.reconcileOpenRecharge = async () => manual;
+      const response = await fetch(walletReconciliationUrl, schedulerPost);
+      assert.equal(response.status,200);
+      assert.deepEqual(await response.json(),{ status:'completed',debits:null,lateMandates:null,manualRecharges:manual });
+      let completed=false;
+      const drainManual=scheduler.createWorker({ port:server.address().port,secret:schedulerSecret,report() {}, db:{
+        async rpc(name,args){
+          if(name==='claim_billing_test_scheduled_job')return {data:[{request_id:'456',route:'/reconcile-wallet'}]};
+          assert.equal(name,'finish_billing_test_scheduled_job');
+          assert.deepEqual(args.p_result,{status:'completed',httpStatus:200,...manual});
+          completed=true;
+          return {data:true};
+        }
+      } });
+      await drainManual();
+      assert.equal(completed,true);
+    } finally {
+      walletService.reconcileOpenRecharge=originalManualRecovery;
+    }
     const workingDependencies = service.dependencies;
     service.dependencies = () => { throw new Error('private provider error details'); };
     try {

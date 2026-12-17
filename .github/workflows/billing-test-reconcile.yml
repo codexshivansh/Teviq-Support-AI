@@ -67,8 +67,9 @@ jobs:
           const payload = JSON.parse(process.env.BILLING_WALLET_RECOVERY_JSON);
           const validCounts = (entry) => ['recovered', 'pending', 'errors']
             .every(key => Number.isSafeInteger(entry?.[key]) && entry[key] >= 0);
+          const reports = [payload.debits, payload.lateMandates, payload.manualRecharges].filter(entry => entry != null);
           if (payload.status !== 'disabled' && (payload.status !== 'completed' ||
-              !validCounts(payload.debits) || (payload.lateMandates !== null && !validCounts(payload.lateMandates)))) {
+              !reports.length || !reports.every(validCounts))) {
             throw new Error('Invalid wallet recovery response');
           }
           const describe = (counts) => counts
@@ -76,12 +77,12 @@ jobs:
             : 'disabled';
           const summary = payload.status === 'disabled'
             ? 'Test wallet recovery is disabled.'
-            : `Test wallet recovery. Debits: ${describe(payload.debits)}. Late mandates: ${describe(payload.lateMandates)}.`;
+            : `Test wallet recovery. Manual recharges: ${describe(payload.manualRecharges)}. Automatic debits: ${describe(payload.debits)}. Late mandates: ${describe(payload.lateMandates)}.`;
           console.log(summary);
           if (process.env.GITHUB_STEP_SUMMARY) {
             require('fs').appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary + '\n');
           }
-          if ((payload.debits?.errors || 0) + (payload.lateMandates?.errors || 0) > 0) {
+          if (reports.some(report => report.errors > 0)) {
             console.error('::error title=Test wallet recovery needs review::Inspect the staging billing recovery logs.');
             process.exitCode = 1;
           }

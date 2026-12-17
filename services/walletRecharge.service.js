@@ -141,4 +141,27 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
   p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency}));
  return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());
 }
-module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,ownerSubscription,ensureRechargeEligible};
+async function reconcileOpenRecharge(deps){
+ if(!enabled())return null;
+ deps??=dependencies();
+ const brandId=process.env.WALLET_RECHARGE_TEST_BRAND;
+ // The existing unique open-recharge constraint bounds this to one row.
+ const row=await result(deps.db.from('ai_wallet_recharges').select('id,owner_user_id,review_required')
+  .eq('brand_id',brandId).eq('status','order_created').maybeSingle());
+ const report={recovered:0,pending:0,errors:0};
+ if(!row)return report;
+ if(row.review_required||!await ownerSubscription(deps.db,brandId,row.owner_user_id)){
+  report.errors=1;
+  return report;
+ }
+ try{
+  const state=await refresh({brandId,userId:row.owner_user_id,rechargeId:row.id},deps);
+  if(state.status==='paid')report.recovered=1;
+  else report.pending=1;
+ }catch(error){
+  if(error.message==='recharge_payment_verification_pending')report.pending=1;
+  else report.errors=1;
+ }
+ return report;
+}
+module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,ownerSubscription,ensureRechargeEligible,reconcileOpenRecharge};

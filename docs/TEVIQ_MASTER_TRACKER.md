@@ -35,7 +35,7 @@ Staging periodic billing reconciliation reached acceptance under G1-03. Three is
 
 Wallet alert delivery evidence is covered by signed HTTP fixtures, PostgreSQL checks and the billing regression suite. G1-06 still needs a Resend delivery and bounce from the isolated test mailboxes. [Founder actions](TEVIQ_FOUNDER_ACTIONS.md)
 
-Manual wallet recharge review can now look up the exact paid recharge when signed refund delivery was missed. Isolated PostgreSQL verified the prepaid hold, batch verification and one reversal under concurrent retries. The browser fixture exercised lookup and incomplete-evidence retry at mobile width. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+Manual wallet recharge recovery is deployed to isolated Render `df8c09c`, Supabase migration `20261217204234` and Vercel preview `35f624e`. A real Razorpay Test Mode split refund proved missing-event recovery and exactly one ₹100 principal reversal. The authenticated hosted operator API passed exact lookup, evidence and replay, and the QA customer was denied in the hosted browser. Positive operator browser interaction passed in the mobile fixture. Signed-in operator browser acceptance on Vercel remains open. The staging scheduler also now supports manual capture recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
 ## Shared acceptance and release gates
 
