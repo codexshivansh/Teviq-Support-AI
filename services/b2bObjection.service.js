@@ -164,7 +164,8 @@ async function resolveB2bObjection({ intent, message, brand, channel }) {
     return { reply, intent, source: "groq" };
   } catch (groqError) {
     if (groqError.code === 'ai_trial_limit') {
-      return { reply: 'AI replies are temporarily unavailable for this workspace. Please contact our team for help.', intent, source: 'system', needsEscalation: true };
+      return { reply: 'AI replies are temporarily unavailable for this workspace. Please contact our team for help.',
+        intent, source: 'system', needsEscalation: true, limitReached: true };
     }
     console.warn(`[b2bObjection] Groq unavailable for intent=${intent}; using local fallback.`);
   }

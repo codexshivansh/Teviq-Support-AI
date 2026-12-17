@@ -7,7 +7,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261208064146_stage_verified_scheduled_downgrades.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261208065509_fence_active_downgrade_handoff.sql','utf8'));
  for(const name of ['0066_atomic_funded_ai_usage.sql','0067_prevent_trial_wallet_spend.sql','0072_verified_renewal_grace.sql',
-  '0073_exclude_funded_usage_from_cycle_backfill.sql','0074_atomic_additional_usage_caps.sql','0080_auditable_funded_usage_split.sql',
+  '0073_exclude_funded_usage_from_cycle_backfill.sql','0074_atomic_additional_usage_caps.sql','0075_spending_policy_audit.sql',
+  '0080_auditable_funded_usage_split.sql',
   '20261208015307_share_wallet_spending_capacity.sql','20261208062215_record_wallet_usage_alerts.sql',
   '20261208062751_record_wallet_funding_blocks.sql','20261213203140_verify_downgrade_renewal_grace.sql',
   '20261217185600_require_verified_same_plan_renewal_observation.sql','0063_end_trial_on_cancellation_intent.sql',
@@ -72,6 +73,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-missed-wallet-checkout-captures.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS missed wallet checkout captures enter recovery without relaxing provider or ownership evidence');
+ await db.exec(fs.readFileSync('supabase/migrations/20261217231738_gate_automated_channel_replies_during_grace.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-automated-channel-grace-access.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS WhatsApp and Instagram grace requires verified renewal failure, prepaid capacity and live entitlement before send');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);

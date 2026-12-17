@@ -1,8 +1,20 @@
 const { randomUUID } = require('node:crypto');
 const store = require('./channelMessageInbox.service');
+const { configuredIndianWalletRate } = require('./walletPricing.service');
 
-function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram, getHandoff = async () => ({ paused: false }), canSend = async () => true, report = console.error }) {
+function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram,
+  getHandoff = async () => ({ paused: false }), checkAccess, report = console.error }) {
   let running = false;
+  async function canContinue(event, scope, starting) {
+    if (!checkAccess) return true;
+    let outcome;
+    try { outcome = await checkAccess(scope, starting); }
+    catch { outcome = 'plan_access_unverified'; }
+    if (outcome === 'allowed') return true;
+    await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: outcome });
+    return false;
+  }
+
   async function processEvent(event) {
     const adapter = event.channel === 'whatsapp' ? whatsapp : instagram;
     try {
@@ -24,8 +36,13 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
       }
       let reply = event.reply;
       if (!reply) {
+        if (!await canContinue(event, scope, true)) return;
         const result = await processMessage({ brandId: event.brand_id, customerId: event.customer_id,
           message: event.message, channel: event.channel, requestIp: `${event.channel}-messaging-api` });
+        if (checkAccess && result?.limitReached) {
+          await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'ai_usage_unavailable' });
+          return;
+        }
         reply = result?.reply;
         if (!reply) throw new Error('empty_reply');
         await inbox.transitionChannelMessage(event, 'ready', { reply });
@@ -45,16 +62,7 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
       }
       // A saved reply may be recovered after the trial or channel entitlement
       // expires. Verify access again immediately before the irreversible send.
-      let allowed;
-      try { allowed = await canSend(scope); }
-      catch {
-        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'plan_access_unverified' });
-        return;
-      }
-      if (allowed !== true) {
-        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'channel_not_in_plan' });
-        return;
-      }
+      if (!await canContinue(event, scope, false)) return;
       await inbox.transitionChannelMessage(event, 'sending');
       const sent = await adapter.send(event, connection, reply);
       const providerMessageId = sent?.messages?.[0]?.id || sent?.message_id || null;
@@ -85,22 +93,43 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
   return { drain, processEvent };
 }
 
+function createBillingChannelCheck(db, env) {
+  const stagedFundedUsage = env.NODE_ENV === 'staging' &&
+    env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co' &&
+    env.AI_TRIAL_METERING_ENABLED === 'true' && env.AI_WALLET_FOUNDATION_ENABLED === 'true' &&
+    env.AI_FUNDED_USAGE_ENABLED === 'true';
+  return async ({ brandId, channel }, starting) => {
+    const scope = { p_brand: brandId, p_channel: channel };
+    if (!stagedFundedUsage) {
+      const { data, error } = await db.rpc('billing_channel_allowed', scope);
+      if (error) throw error;
+      return data === true ? 'allowed' : 'channel_not_in_plan';
+    }
+    const rate = starting ? configuredIndianWalletRate(env) : null;
+    if (starting && rate === null) throw new Error('Wallet price unavailable');
+    const { data, error } = await db.rpc('billing_automated_channel_access', {
+      ...scope, p_minimum_subpaise: starting ? Math.ceil(rate / 1_000_000) : null
+    });
+    if (error) throw error;
+    if (!['allowed', 'channel_not_in_plan', 'insufficient_credit', 'daily_spending_cap', 'cycle_spending_cap'].includes(data)) {
+      throw new Error('Invalid billing channel decision');
+    }
+    return data;
+  };
+}
+
 function startChannelMessageWorker() {
   const { processMessage } = require('../brain/supportBrain');
   const wa = require('./whatsapp.service');
   const ig = require('./instagram.service');
   const { getConversationHandoff } = require('./conversationHandoff.service');
-  let canSend = async () => true;
+  let checkAccess;
   if (process.env.BILLING_TEST_ENABLED === 'true' && process.env.NODE_ENV !== 'production') {
     const { createClient } = require('@supabase/supabase-js');
     const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-    canSend = async ({ brandId, channel }) => {
-      const { data, error } = await db.rpc('billing_channel_allowed', { p_brand: brandId, p_channel: channel });
-      if (error) throw error;
-      return data === true;
-    };
+    checkAccess = createBillingChannelCheck(db, process.env);
   }
-  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, canSend,
+  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess,
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({
@@ -112,4 +141,4 @@ function startChannelMessageWorker() {
   return () => clearInterval(timer);
 }
 
-module.exports = { createChannelMessageWorker, startChannelMessageWorker };
+module.exports = { createChannelMessageWorker, createBillingChannelCheck, startChannelMessageWorker };

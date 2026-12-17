@@ -925,6 +925,7 @@ async function processMessage({
   let source = toolResult.source || "system";
   let isFallback = false;
   let escalated = toolResult.escalated;
+  let limitReached = toolResult.limitReached === true;
 
   if (policyConflict.isConflict && !policyConflict.configured) {
     reply = policyConflict.safeReply;
@@ -948,6 +949,7 @@ async function processMessage({
     source = aiResponse.source;
 
     if (aiResponse.limitReached) {
+      limitReached = true;
       escalated = true;
       isFallback = true;
     } else if (aiResponse.needsEscalation) {
@@ -996,6 +998,7 @@ async function processMessage({
     reply: validation.finalReply,
     source,
     escalated,
+    ...(limitReached ? { limitReached } : {}),
     intent,
     language: analysis.language,
     sentiment: analysis.sentiment,
