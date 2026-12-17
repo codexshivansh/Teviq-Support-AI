@@ -16,7 +16,7 @@ function requireInternalCronSecret(req, res, next) {
   const expected = process.env.INTERNAL_CRON_SECRET || "";
   const authHeader = req.get("authorization") || "";
   const provided = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-  const billingEndpoint = (req.method === "POST" && req.path === "/reconcile-billing") ||
+  const billingEndpoint = (req.method === "POST" && ["/reconcile-billing", "/reconcile-wallet"].includes(req.path)) ||
     (req.method === "GET" && req.path === "/billing-issues");
   const billingSecret = process.env.BILLING_TEST_INTERNAL_CRON_SECRET || "";
   if (billingEndpoint && process.env.NODE_ENV === "staging" &&

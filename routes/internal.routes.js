@@ -56,6 +56,18 @@ router.post('/reconcile-billing', asyncHandler(async (req, res) => {
   res.json(summary);
 }));
 
+router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
+  if (!res.locals.billingScheduler) return res.sendStatus(403);
+  const { enabled } = require('../services/walletAutoTopupCapture.service');
+  if (!enabled()) return res.json({ status: 'disabled' });
+
+  const worker = req.app.locals.walletAutoTopupRecovery;
+  const summary = await worker?.drain();
+  if (!summary) throw new Error('Wallet recovery worker unavailable');
+  const { debits, lateMandates } = summary;
+  res.json({ status: 'completed', debits, lateMandates });
+}));
+
 router.get('/billing-issues', asyncHandler(async (req, res) => {
   const service = require('../services/subscriptionBilling.service');
   if (!service.enabled()) return res.status(503).json({ message: 'Subscription billing is not enabled.' });

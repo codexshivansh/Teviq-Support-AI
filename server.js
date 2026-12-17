@@ -357,7 +357,9 @@ server.on('close', startWalletAlertEmailWorker());
 const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
 server.on('close', startPaidUpgradeRecoveryWorker());
 const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');
-server.on('close', startWalletAutoTopupRecoveryWorker());
+const walletAutoTopupRecovery = startWalletAutoTopupRecoveryWorker();
+app.locals.walletAutoTopupRecovery = walletAutoTopupRecovery;
+if (walletAutoTopupRecovery) server.on('close', walletAutoTopupRecovery.stop);
 const { startWalletAutoTopupDispatchWorker } = require('./services/walletAutoTopupDispatch.service');
 server.on('close', startWalletAutoTopupDispatchWorker());
 

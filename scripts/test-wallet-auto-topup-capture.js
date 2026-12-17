@@ -340,18 +340,20 @@ async function verifyRecoveryWorker() {
     }
   };
   const worker = createRecoveryWorker({ db, gateway, reconcile, report: message => reports.push(message) });
-  await Promise.all([worker.drain(), worker.drain()]);
+  const first = worker.drain();
+  assert.equal(worker.drain(), first);
+  assert.deepEqual(await first, { debits: { recovered: 0, pending: 0, errors: 3 }, lateMandates: null });
   assert.equal(claims, 3);
   assert.deepEqual(handled, outcomes.slice(0, 3));
   assert.deepEqual(state.posts, []);
-  await worker.drain();
+  assert.deepEqual(await worker.drain(), { debits: { recovered: 1, pending: 1, errors: 0 }, lateMandates: null });
   assert.deepEqual(handled, outcomes);
   assert.deepEqual(state.posts, [expectedPost]);
   assert.deepEqual(reports, []);
   worker.stop();
   await worker.drain();
   assert.equal(claims, 6);
-  startWalletAutoTopupRecoveryWorker({ ...testEnv, NODE_ENV: 'production' })();
+  assert.equal(startWalletAutoTopupRecoveryWorker({ ...testEnv, NODE_ENV: 'production' }), null);
 }
 
 async function verifyLateMandateRecovery() {
@@ -386,10 +388,16 @@ async function verifyLateMandateRecovery() {
     assert.equal(deps.gateway, gateway);
     assert.equal(recoveryEnv, env);
     if (order === jobs[0].order_id) throw new Error('private late provider error');
+    return 'disabled';
   };
   const report = message => reports.push(message);
   const worker = createRecoveryWorker({ db, gateway, env, reconcileLateMandate, report });
-  await Promise.all([worker.drain(), worker.drain()]);
+  const lateRun = worker.drain();
+  assert.equal(worker.drain(), lateRun);
+  assert.deepEqual(await lateRun, {
+    debits: { recovered: 0, pending: 0, errors: 1 },
+    lateMandates: { recovered: 1, pending: 0, errors: 1 }
+  });
   assert.equal(claims, 1);
   assert.deepEqual(recovered, jobs);
   assert.deepEqual(reports, [

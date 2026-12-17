@@ -24,29 +24,37 @@ async function result(query) {
 
 function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.reconcile,
   reconcileLateMandate = walletMandate.reconcileStandardCapture, report = console.error }) {
-  let running = false;
+  let active;
   let stopped = false;
 
   async function recoverLateMandates() {
     const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
-    if (!walletMandate.enabled(brandId, env)) return;
+    if (!walletMandate.enabled(brandId, env)) return null;
 
+    const summary = { recovered: 0, pending: 0, errors: 0 };
     try {
       const jobs = await result(db.rpc('claim_late_wallet_mandate_recovery', { p_brand: brandId }));
       for (const job of jobs) {
         if (stopped) break;
         try {
-          await reconcileLateMandate(job.order_id, job.payment_id, { db, gateway }, env);
+          const state = await reconcileLateMandate(job.order_id, job.payment_id, { db, gateway }, env);
+          if (state === 'disabled') summary.recovered++;
+          else if (state === 'late_revocation_pending') summary.pending++;
+          else throw new Error('Unexpected late mandate recovery state');
         } catch {
+          summary.errors++;
           report('[wallet-auto-topup-recovery] Late mandate could not be reconciled');
         }
       }
     } catch {
+      summary.errors++;
       report('[wallet-auto-topup-recovery] Late mandate queue unavailable');
     }
+    return summary;
   }
 
   async function recoverDebits() {
+    const summary = { recovered: 0, pending: 0, errors: 0 };
     try {
       for (let index = 0; index < WORK_PER_TICK && !stopped; index++) {
         const lease = randomUUID();
@@ -65,21 +73,26 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
         const saved = await result(db.rpc('finish_wallet_auto_topup_recovery', {
           p_id: job.reservation_id, p_lease: lease, p_result: outcome
         }));
+        if (saved && outcome === 'settled') summary.recovered++;
+        else if (saved && outcome === 'pending') summary.pending++;
+        else summary.errors++;
         if (!saved) report('[wallet-auto-topup-recovery] Lease completion unconfirmed');
       }
     } catch {
+      summary.errors++;
       report('[wallet-auto-topup-recovery] Worker unavailable; outstanding leases can be reclaimed');
     }
+    return summary;
   }
 
-  async function drain() {
-    if (running || stopped) return;
-    running = true;
-    try {
-      await Promise.all([recoverDebits(), recoverLateMandates()]);
-    } finally {
-      running = false;
+  function drain() {
+    if (stopped) return Promise.resolve(null);
+    if (!active) {
+      active = Promise.all([recoverDebits(), recoverLateMandates()])
+        .then(([debits, lateMandates]) => ({ debits, lateMandates }))
+        .finally(() => { active = undefined; });
     }
+    return active;
   }
 
   return { drain, stop: () => { stopped = true; } };
@@ -96,7 +109,7 @@ async function listRecoveryReviews(db) {
 }
 
 function startWalletAutoTopupRecoveryWorker(env = process.env) {
-  if (!capture.enabled(env)) return () => {};
+  if (!capture.enabled(env)) return null;
   const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
   });
@@ -105,9 +118,12 @@ function startWalletAutoTopupRecoveryWorker(env = process.env) {
   void worker.drain();
   const timer = setInterval(() => void worker.drain(), 30000);
   timer.unref();
-  return () => {
-    clearInterval(timer);
-    worker.stop();
+  return {
+    drain: worker.drain,
+    stop() {
+      clearInterval(timer);
+      worker.stop();
+    }
   };
 }
 

@@ -160,12 +160,23 @@ service.reconcile = async () => {};
     const schedulerSecret = 'a'.repeat(64);
     const schedulerHeaders = { Authorization: `Bearer ${schedulerSecret}` };
     const reconciliationUrl = new URL('/internal/reconcile-billing', url);
+    const walletReconciliationUrl = new URL('/internal/reconcile-wallet', url);
+    const schedulerPost = { method: 'POST', headers: schedulerHeaders };
     process.env.BILLING_TEST_INTERNAL_CRON_SECRET = schedulerSecret;
     for (const runtime of ['test', 'production']) {
       process.env.NODE_ENV = runtime;
       assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
+      assert.equal((await fetch(walletReconciliationUrl, schedulerPost)).status, 401);
     }
     process.env.NODE_ENV = 'staging';
+    assert.equal((await fetch(walletReconciliationUrl, { method: 'POST' })).status, 401);
+    assert.equal((await fetch(walletReconciliationUrl, {
+      method: 'POST', headers: { Authorization: 'Bearer synthetic-test-secret' }
+    })).status, 403);
+    const disabledWalletRun = await fetch(walletReconciliationUrl, schedulerPost);
+    assert.equal(disabledWalletRun.status, 200);
+    assert.equal(disabledWalletRun.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await disabledWalletRun.json(), { status: 'disabled' });
     const schedulerScan = await fetch(url, { headers: schedulerHeaders });
     assert.equal(schedulerScan.status, 200);
     assert.equal(schedulerScan.headers.get('cache-control'), 'no-store');
@@ -185,6 +196,29 @@ service.reconcile = async () => {};
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
     assert.deepEqual(await schedulerRun.json(), { checked: rows.length, pending: 0 });
+    let drainCalls = 0;
+    const recoverySummary = { debits: { recovered: 1, pending: 0, errors: 0 },
+      lateMandates: { recovered: 0, pending: 1, errors: 0 } };
+    app.locals.walletAutoTopupRecovery = {
+      async drain() {
+        drainCalls++;
+        return { ...recoverySummary, providerDetails: 'must stay private' };
+      }
+    };
+    process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED = 'true';
+    process.env.RAZORPAY_KEY_ID = 'rzp_live_fixture';
+    assert.deepEqual(await (await fetch(walletReconciliationUrl, schedulerPost)).json(), { status: 'disabled' });
+    assert.equal(drainCalls, 0);
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_fixture';
+    const walletRun = await fetch(walletReconciliationUrl, schedulerPost);
+    assert.equal(walletRun.status, 200);
+    assert.deepEqual(await walletRun.json(), { status: 'completed', ...recoverySummary });
+    assert.equal(drainCalls, 1);
+    app.locals.walletAutoTopupRecovery.drain = async () => { throw new Error('private wallet error'); };
+    const failedWalletRun = await fetch(walletReconciliationUrl, schedulerPost);
+    assert.equal(failedWalletRun.status, 503);
+    assert.deepEqual(await failedWalletRun.json(), { message: 'Billing scheduler could not complete the request.' });
+    delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
     const workingDependencies = service.dependencies;
     service.dependencies = () => { throw new Error('private provider error details'); };
     try {
@@ -202,6 +236,7 @@ service.reconcile = async () => {};
       ['/internal/refresh-instagram-tokens', 'POST'],
       ['/internal/ai-usage-issues', 'GET'],
       ['/internal/billing-issues', 'POST'],
+      ['/internal/reconcile-wallet', 'GET'],
       ['/internal/reconcile-billing', 'GET']
     ]) {
       assert.equal((await fetch(new URL(path, url), { method, headers: schedulerHeaders })).status, 401);
