@@ -35,7 +35,7 @@ Object.assign(process.env,testEnv);
 function fixture() {
   const state = {
     consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [], invoiceReads: 0, orderReads: 0, cancelCalls: 0, closed: [],
-    pendingDebit: null, lastRecharge: null, lastUncreditedRefund: null, revokeCalls: 0,
+    pendingDebit: null, lastRecharge: null, lastUncreditedRefund: null, revokeCalls: 0, setupBlock: null,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
@@ -77,9 +77,13 @@ function fixture() {
       };
     },
     async rpc(name, args) {
-      assert.equal(args.p_id,owner.consentId);
       assert.equal(args.p_brand,owner.brandId);
       assert.equal(args.p_owner,owner.userId);
+      if (name === 'wallet_auto_topup_setup_block') {
+        assert.equal(args.p_excluding,null);
+        return { data: state.setupBlock };
+      }
+      assert.equal(args.p_id,owner.consentId);
       if (name === 'claim_wallet_auto_topup_registration') {
         assert.equal(args.p_total,59000);
         assert.equal(args.p_cycle_cap,118000);
@@ -319,13 +323,22 @@ async function verifyUnopenedCheckoutStatus() {
   assert.equal((await registration.current(owner, deps)).consent.registrationCheckout, 'closed');
 
   deps.state.registration.checkout_opened_at = iso(now);
-  assert.equal((await registration.current(owner, deps)).consent.registrationCheckout, undefined);
+  deps.state.setupBlock = 'earlier_standard_checkout_unresolved';
+  const opened = await registration.current(owner, deps);
+  assert.equal(opened.consent.registrationCheckout, 'unconfirmed');
+  assert.equal(opened.canRegister, false);
+  assert.equal(opened.setupBlock, 'earlier_standard_checkout_unresolved');
 
   deps.state.registration.checkout_opened_at = null;
   deps.state.registration.late_payment_id = paymentId;
   const late = (await registration.current(owner, deps)).consent;
   assert.equal(late.status, 'late_revocation_pending');
   assert.equal(late.registrationCheckout, undefined);
+  deps.state.registration.late_token_closed_at = iso(now + 2);
+  deps.state.setupBlock = null;
+  const closed = await registration.current(owner, deps);
+  assert.equal(closed.canRegister, true);
+  assert.equal(closed.consent.registrationCheckout, 'closed');
 }
 
 async function verifyRoutes() {

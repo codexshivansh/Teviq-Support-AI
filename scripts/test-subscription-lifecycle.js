@@ -400,13 +400,22 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await cancelRegistration(),'already_closed');
  assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'claimed','exact provider closure unlocks a replacement before expiry');
  await db.exec('rollback to savepoint automatic_registration; release savepoint automatic_registration');
+ await db.exec(fs.readFileSync('supabase/migrations/20261217195933_share_auto_topup_checkout_closure_gate.sql','utf8'));
  await db.exec('savepoint wallet_direct_registration');
  const directId = randomUUID();
+ const setupBlock = (owner = 'upgrade-owner') => db.query(
+   "select wallet_auto_topup_setup_block('upgrade-qa',$1,null) as blocker", [owner]).then(r=>r.rows[0].blocker);
+ assert.equal(await setupBlock(),null);
+ assert.equal(await setupBlock('other-owner'),'not_found');
  const directClaim = (id = directId) => db.query(`select claim_wallet_standard_checkout(
    $1,'upgrade-qa','upgrade-owner',10000,50000,'qa-tax-v1',1800,59000,118000,'wallet-auto-topup-v1') state`,[id]).then(r=>r.rows[0].state);
  await expectUpgradeRejection(async()=>{
    await db.exec('set local role authenticated');
    await directClaim();
+ },/permission denied/);
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await setupBlock();
  },/permission denied/);
  assert.equal(await directClaim(),'claimed');
  assert.equal(await directClaim(),'already_claimed');
@@ -430,6 +439,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.deepEqual((await db.query(`select r.late_payment_id,c.verified_at from ai_wallet_auto_topup_registrations r
    join ai_wallet_auto_topup_consents c on c.id=r.consent_id where c.id=$1`,[directId])).rows[0],
    {late_payment_id:'pay_DirectQA',verified_at:null});
+ assert.equal(await setupBlock(),'earlier_standard_checkout_unresolved');
  assert.equal(await directClaim(randomUUID()),'earlier_standard_checkout_unresolved');
  const reconcileLate = (status = 'confirmed', token = 'token_DirectQA') => db.query(`select reconcile_late_wallet_mandate(
    $1,'upgrade-qa','upgrade-owner','order_DirectQA','cust_DirectQA','pay_DirectQA',$2,$3) state`,[directId,token,status]).then(r=>r.rows[0].state);
@@ -442,6 +452,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await expectUpgradeRejection(()=>reconcileLate('cancelled','token_Other'),/evidence_mismatch/);
  assert.equal(await reconcileLate('cancelled'),'closed');
  assert.equal(await reconcileLate('cancelled'),'closed');
+ assert.equal(await setupBlock(),null);
  assert.equal(await directClaim(randomUUID()),'claimed');
  await db.exec('rollback to savepoint direct_late_payment; release savepoint direct_late_payment');
  const directPaymentTime=(await db.query('select clock_timestamp() observed')).rows[0].observed;

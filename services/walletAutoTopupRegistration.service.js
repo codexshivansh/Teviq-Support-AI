@@ -83,7 +83,7 @@ async function readRegistration(db, { brandId, userId, consentId }) {
 async function current(input, { db } = dependencies(input.brandId)) {
   const subscription = await ownerSubscription(db, input);
   const { brandId, userId } = input;
-  const [consent, pending, last, refund] = await Promise.all([
+  const [consent, pending, last, refund, setupBlock] = await Promise.all([
     result(db.from('ai_wallet_auto_topup_consents')
       .select('id,threshold_paise,net_paise,tax_paise,total_paise,cycle_cap_paise,disabled_at,verified_at,provider_expires_at,provider_revocation_requested_at,provider_revoked_at')
       .eq('brand_id', brandId).eq('owner_user_id', userId).eq('subscription_id', subscription.id)
@@ -95,13 +95,13 @@ async function current(input, { db } = dependencies(input.brandId)) {
       .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle()),
     result(db.from('ai_wallet_auto_topup_reservations').select('total_paise,released_at')
       .eq('brand_id', brandId).not('uncredited_refund_payment_id', 'is', null).not('financial_resolved_at', 'is', null)
-      .order('released_at', { ascending: false }).limit(1).maybeSingle())
+      .order('released_at', { ascending: false }).limit(1).maybeSingle()),
+    result(db.rpc('wallet_auto_topup_setup_block', { p_brand: brandId, p_owner: userId, p_excluding: null }))
   ]);
+  if (setupBlock === 'not_found') throw problem('wallet_mandate_not_found', 404);
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
     .select('checkout_expires_at,provider_order_id,checkout_kind,checkout_opened_at,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
   const now = Date.now();
-  const canRegister = subscription.currency === 'INR' && Date.parse(subscription.paid_until) > now &&
-    !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
   let status = 'off';
   if (consent) {
     if (registration?.late_token_closed_at) status = 'disabled';
@@ -112,14 +112,15 @@ async function current(input, { db } = dependencies(input.brandId)) {
     else status = registration?.provider_order_id ? 'awaiting_authorization' : 'creation_unconfirmed';
   }
   return {
-    canRegister,
+    canRegister: setupBlock === null,
+    ...(setupBlock ? { setupBlock } : {}),
     consent: consent ? {
       consentId: consent.id, status, thresholdPaise: Number(consent.threshold_paise), netPaise: Number(consent.net_paise),
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
       checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
       ...(registration?.checkout_kind === 'standard_checkout' ? { checkoutKind: registration.checkout_kind } : {}),
       ...(consent.disabled_at && !consent.verified_at && registration?.checkout_kind === 'standard_checkout' &&
-        !registration.checkout_opened_at && !registration.late_payment_id ? { registrationCheckout: 'closed' } : {}),
+        !registration.late_payment_id ? { registrationCheckout: registration.checkout_opened_at ? 'unconfirmed' : 'closed' } : {}),
       ...(registration?.late_token_closed_at ? { registrationCheckout: 'closed', lateMandateClosed: true } : {}),
       ...(consent.disabled_at && consent.verified_at ? { mandateCancellation: mandateCancellation(consent) } : {})
     } : null,

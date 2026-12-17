@@ -29,6 +29,8 @@ The 18 December Auto Top-up test window verified isolated Razorpay Test Mode con
 
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
+Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
