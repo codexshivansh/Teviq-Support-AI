@@ -35,6 +35,8 @@ Render served `0f1e7db`. The deployed reconciliation checked three provider-back
 
 Isolated Supabase applied `20261217223143` to scope provider reconciliation and billing alerts. Eligibility retains real unbound creation intents and rows with provider or financial evidence. The staging reconciliation route now requires the dedicated scheduler credential. Local and rolled-back staging tests passed. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render `e06f145` passed the hosted rerun with three subscriptions checked, zero pending, and zero billing warnings or critical issues. Database read-back confirmed that all six provider-free QA fixtures were retained. Actual scheduled debit and wallet authorization and revocation remain open under G1-02 and G1-08. [Hosted reconciliation run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50174678454)
+
 Isolated Supabase migration `20261217195247` adds audited recovery for stale reserved AI requests and makes delayed Groq settlement atomic across daily usage and the wallet. Staging rollback fixtures and a 578-token hosted Groq result passed. Older reservations keep their holds until request-specific evidence is available. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#unknown-ai-usage-review)
 
 Auto Top-up status now reflects the shared checkout-closure gate after the checkout deadline. The isolated QA record remains disabled with closure pending. Database, backend and dashboard tests cover the blocked state and verified recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
