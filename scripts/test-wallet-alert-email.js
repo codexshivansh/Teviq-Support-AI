@@ -42,7 +42,7 @@ const verifiedUser = {
   emailAddresses: [{ id: 'primary', emailAddress: 'owner@example.com', verification: { status: 'verified' } }]
 };
 
-function harness({ user = verifiedUser, prepared = true, notification = alert } = {}) {
+function harness({ user = verifiedUser, preparation = 'prepared', notification = alert } = {}) {
   let claimed = false;
   const calls = [];
   const worker = createEmailWorker({
@@ -54,7 +54,7 @@ function harness({ user = verifiedUser, prepared = true, notification = alert } 
         claimed = true;
         return { data: [notification] };
       }
-      return { data: name === 'prepare_wallet_alert_email' ? prepared : true };
+      return { data: name === 'prepare_wallet_alert_delivery' ? preparation : true };
     } },
     clerk: { users: { getUser: async () => user } },
     config,
@@ -188,7 +188,7 @@ async function main() {
   assert.deepEqual(sent.body.to, [config.to]);
   assert.match(sent.body.text, /90%/);
   assert.doesNotMatch(JSON.stringify(allowed.calls), /owner@example.com/);
-  assert.match(allowed.calls.find(call => call.name === 'prepare_wallet_alert_email').args.p_fingerprint, /^[0-9a-f]{64}$/);
+  assert.match(allowed.calls.find(call => call.name === 'prepare_wallet_alert_delivery').args.p_fingerprint, /^[0-9a-f]{64}$/);
   assert.equal(allowed.calls.find(call => call.name === 'finish_wallet_alert_email').args.p_status, 'accepted');
 
   for (const options of [
@@ -196,12 +196,18 @@ async function main() {
     { user: { ...verifiedUser, banned: true } },
     { notification: { ...alert, brand_id: 'another-workspace' } },
     { notification: { ...alert, expires_at: '2020-01-01T00:00:00Z' } },
-    { prepared: false }
+    { preparation: 'unavailable' }
   ]) {
     const rejected = harness(options);
     await rejected.worker.drain();
     assert.equal(rejected.calls.some(call => call.name === 'send'), false);
     assert.equal(rejected.calls.find(call => call.name === 'finish_wallet_alert_email').args.p_status, 'needs_review');
+  }
+
+  for (const preparation of ['skipped','deferred','needs_review']) {
+    const closed = harness({ preparation, notification: { ...alert, kind: 'low_prepaid', threshold_percent: null } });
+    await closed.worker.drain();
+    assert.equal(closed.calls.some(call => call.name === 'send' || call.name === 'finish_wallet_alert_email'),false);
   }
 
   const providerId = randomUUID();

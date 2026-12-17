@@ -39,6 +39,12 @@ A real hosted Website Groq response used 625 tokens while a synthetic 1,000-toke
 
 A staging rollback verified the exact cross-channel correction, account balance, prior-cycle charge projection, caps, tenant isolation and database roles. The full billing suite and the real PostgreSQL contention suite passed, including both settlement orders, 12 concurrent settlement and replay calls, unknown-outcome recovery, grace, upgrade and Auto Top-up gating. Provider-originated Auto Top-up authorization and revocation remain open under G1-08.
 
+## Low prepaid wallet email
+
+The low-balance threshold uses settled principal, including credit held for outstanding requests. A pending included-token correction can defer send authorization. If the balance reaches ₹100 again before send authorization, the queued alert expires with `wallet_balance_recovered`. A new crossing can generate a new alert. A prior prepared attempt with uncertain provider acceptance moves to review, and a provider acceptance from the active lease can still be recorded.
+
+Migration `20261217215904` passed a two-session test in isolated Supabase. The email authorization waited on the recovery transaction's wallet lock, skipped the old alert after recovery and recorded a reason without preparing a provider send. The synthetic balance ended at zero and its queue was closed. The full billing suite passed, including re-crossing, deferral for overlapping included usage, and provider acceptance after authorization. G1-06 requires actual Resend delivery and bounce acceptance.
+
 ## Unknown AI usage review
 
 When funded usage is enabled on isolated staging, reservations still in `reserved` or `unknown` after five minutes appear in the monitor and protected `GET /internal/ai-usage-issues` response. The response includes recorded provider identifiers, usage and retry metadata when available. For a case without recoverable evidence, match the exact reservation and tenant to authoritative provider logs or billing evidence. The service-only `reconcile_funded_ai_usage` RPC requires exact prompt, completion and total counts, an evidence reference, and the operator identity. Use all three counts of zero only for a confirmed non-billable outcome. The older `reconcile_unknown_funded_usage` RPC remains available for existing runbooks.

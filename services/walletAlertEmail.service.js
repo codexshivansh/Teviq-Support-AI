@@ -118,10 +118,12 @@ function createEmailWorker({ db, clerk, config, send = sendTestEmail, now = Date
 
     const fingerprint = createHmac('sha256', config.key)
       .update(JSON.stringify([user.id, email.id, email.emailAddress, body])).digest('hex');
-    const prepared = await rpc('prepare_wallet_alert_email', {
+    const preparation = await rpc('prepare_wallet_alert_delivery', {
       ...target, p_owner: user.id, p_fingerprint: fingerprint
     });
-    if (!prepared) return finish({ status: 'needs_review', error: 'recipient_or_payload_changed' });
+    if (preparation === 'skipped' || preparation === 'deferred') return;
+    if (preparation === 'needs_review') return report('[wallet-alert-email] Delivery requires review');
+    if (preparation !== 'prepared') return finish({ status: 'needs_review', error: 'recipient_or_payload_changed' });
     const deadline = Date.parse(alert.expires_at);
     if (!Number.isFinite(deadline) || deadline <= now()) {
       return finish({ status: 'needs_review', error: 'send_window_expired' });

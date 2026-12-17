@@ -43,7 +43,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217113000_reconcile_late_wallet_mandate_tokens.sql',
    '20261217150815_close_uncaptured_wallet_credit_after_verified_refund.sql',
    '20261217213507_reconcile_concurrent_included_usage.sql',
-   '20261217213732_fence_topup_during_included_funding_correction.sql']) {
+   '20261217213732_fence_topup_during_included_funding_correction.sql',
+   '20261208063257_wallet_alert_email_outbox.sql',
+   '20261217215904_fence_low_prepaid_email_after_recovery.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -808,6 +810,69 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal((await db.query("select available_subpaise::text from ai_credit_accounts where brand_id='upgrade-qa'"))
    .rows[0].available_subpaise,'500000000','a review does not debit or spend the balance');
  await db.exec('rollback to savepoint automatic_recharge; release savepoint automatic_recharge');
+
+ await db.exec('savepoint low_balance_email');
+ await db.query(`update ai_wallet_alert_emails set next_attempt_at=now()+interval '1 day'
+   where brand_id='upgrade-qa' and status='queued'`);
+ const claimAlert=async (brand='upgrade-qa')=>{
+   const lease=randomUUID();
+   const {rows:[row]}=await db.query('select * from claim_wallet_alert_email($1,$2)',[brand,lease]);
+   return row ? {...row,lease} : null;
+ };
+ const prepareAlert=async (row,owner='upgrade-owner')=>(await db.query(
+   'select prepare_wallet_alert_delivery($1,$2,$3,$4) as outcome',
+   [row.alert_id,row.lease,owner,'a'.repeat(64)])).rows[0].outcome;
+ const emailJob=async id=>(await db.query(`select status,last_error,attempt_count,lease_id,payload_fingerprint,
+   balance_recovered_at is not null as recovered from ai_wallet_alert_emails where alert_id=$1`,[id])).rows[0];
+ const balance=principal=>db.query(`update ai_credit_accounts set available_subpaise=$1,reserved_subpaise=0
+   where brand_id='upgrade-qa'`,[principal]);
+ const alertCorrection=await pendingIncludedCorrection();
+ const uncertain=await claimAlert();
+ assert.equal(uncertain.kind,'low_prepaid');
+ assert.equal(await prepareAlert(uncertain,'unrelated-owner'),'unavailable');
+ assert.equal(await prepareAlert(uncertain),'deferred');
+ assert.deepEqual(await emailJob(uncertain.alert_id),{
+   status:'queued',last_error:null,attempt_count:0,lease_id:null,payload_fingerprint:null,recovered:false
+ });
+ assert.equal(await claimAlert(),null);
+ await alertCorrection.finish(10);
+ assert.equal((await emailJob(uncertain.alert_id)).recovered,true);
+ // A second crossing before the worker runs must not revive the first email.
+ await balance(99999999);
+ const latest=await claimAlert();
+ assert.equal(latest.kind,'low_prepaid');
+ assert.notEqual(latest.alert_id,uncertain.alert_id);
+ assert.equal((await emailJob(uncertain.alert_id)).last_error,'wallet_balance_recovered');
+ assert.equal((await emailJob(uncertain.alert_id)).status,'expired');
+ await balance(100000000);
+ assert.equal(await prepareAlert(latest),'skipped','recovery after lease claim wins before preparation');
+ assert.equal((await emailJob(latest.alert_id)).payload_fingerprint,null);
+ await balance(99999999);
+ const attempted=await claimAlert();
+ assert.equal(await prepareAlert(attempted),'prepared');
+ await balance(100000000);
+ await db.query("update ai_wallet_alert_emails set lease_until=now()-interval '1 second' where alert_id=$1",[attempted.alert_id]);
+ assert.equal(await claimAlert(),null);
+ const review=await emailJob(attempted.alert_id);
+ assert.equal(review.status,'needs_review','a prior prepared attempt may already have sent');
+ assert.equal(review.last_error,'wallet_balance_recovered');
+ assert.equal(review.payload_fingerprint,'a'.repeat(64));
+
+ await balance(99999999);
+ const inFlight=await claimAlert();
+ assert.equal(await prepareAlert(inFlight),'prepared');
+ await balance(100000000);
+ assert.equal((await db.query(`select finish_wallet_alert_email($1,$2,'accepted',$3,null) as saved`,
+   [inFlight.alert_id,inFlight.lease,randomUUID()])).rows[0].saved,true,'a provider acceptance after the balance recovered stays audited');
+ assert.equal((await emailJob(inFlight.alert_id)).status,'accepted');
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await prepareAlert(inFlight);
+ },/permission denied/);
+ await alertCorrection.restore();
+ await db.exec('rollback to savepoint low_balance_email; release savepoint low_balance_email');
+ console.log('PASS low-wallet email funding deferral, pre-send recovery, recrossing, ambiguous send and accepted evidence');
+
  console.log('PASS Auto Top-up recovery, late capture, refund/dispute evidence and atomic spending holds');
  await db.exec('savepoint first_upgrade_renewal');
  const nextStart=secondQuote.period_end;
