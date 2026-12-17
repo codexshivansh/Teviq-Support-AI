@@ -141,17 +141,86 @@ function checkoutUrl(invoice) {
   return url.href;
 }
 
+function freshRegistrationStatus(consent, registration) {
+  return { consentId: consent.id, checkoutExpiresAt: registration.checkout_expires_at, verifiedExpiresAt: consent.provider_expires_at };
+}
+
+function checkoutWasNeverAttempted(invoice, order) {
+  return invoice.payment_id === null && invoice.amount_paid === 0 &&
+    order.status === 'created' && order.attempts === 0 && order.amount_paid === 0 &&
+    order.amount_due === REGISTRATION_AMOUNT_PAISE;
+}
+
+async function closeDisabledCheckout(input, deps, consent, registration) {
+  const { db, gateway } = deps;
+  if (consent.verified_at || registration.provider_cancelled_at) return 'closed';
+  if (!registration.provider_invoice_id) return 'unconfirmed';
+
+  let [invoice, order] = await Promise.all([
+    gateway.invoice(registration.provider_invoice_id), gateway.order(registration.provider_order_id)
+  ]);
+  verifyProviderDetails(consent, registration, invoice, order);
+  if (invoice.status === 'issued' && checkoutWasNeverAttempted(invoice, order)) {
+    try {
+      await gateway.cancelWalletRegistrationInvoice(invoice.id);
+    } catch {
+      // A lost response can still represent a completed cancellation.
+    }
+    [invoice, order] = await Promise.all([
+      gateway.invoice(registration.provider_invoice_id), gateway.order(registration.provider_order_id)
+    ]);
+    verifyProviderDetails(consent, registration, invoice, order);
+  }
+  if (invoice.status !== 'cancelled' || !checkoutWasNeverAttempted(invoice, order) ||
+      !Number.isSafeInteger(invoice.cancelled_at) || invoice.cancelled_at < unix(registration.created_at) ||
+      invoice.cancelled_at > Date.now() / 1000) return 'unconfirmed';
+
+  const outcome = await result(db.rpc('record_wallet_auto_topup_registration_cancellation', {
+    p_id: consent.id, p_brand: input.brandId, p_owner: input.userId, p_invoice: invoice.id, p_order: order.id,
+    p_customer: invoice.customer_id, p_cancelled_at: new Date(invoice.cancelled_at * 1000).toISOString()
+  }));
+  return outcome === 'closed' || outcome === 'already_closed' ? 'closed' : 'unconfirmed';
+}
+
+async function disabledStatus(input, deps, consent, registration) {
+  const base = freshRegistrationStatus(consent, registration);
+  if (consent.verified_at) return { ...base, status: 'disabled' };
+  // Local consent is already disabled even when closure cannot be read back.
+  let registrationCheckout = 'unconfirmed';
+  try { registrationCheckout = await closeDisabledCheckout(input, deps, consent, registration); } catch {}
+  return { ...base, status: 'disabled', registrationCheckout };
+}
+
+async function disable(input, deps = dependencies(input.brandId)) {
+  const { db } = deps;
+  const outcome = await result(db.rpc('disable_wallet_auto_topup', {
+    p_id: input.consentId, p_brand: input.brandId, p_owner: input.userId
+  }));
+  if (outcome !== 'disabled' && outcome !== 'already_disabled') throw problem('wallet_mandate_write_unconfirmed', 503);
+  try {
+    const { consent, registration } = await readRegistration(db, input);
+    return await disabledStatus(input, deps, consent, registration);
+  } catch {
+    return { status: 'disabled', registrationCheckout: 'unconfirmed' };
+  }
+}
+
 async function refresh(input, deps = dependencies(input.brandId)) {
   const { db, gateway } = deps;
   const { consent, registration } = await readRegistration(db, input);
-  const base = { consentId: consent.id, checkoutExpiresAt: registration.checkout_expires_at, verifiedExpiresAt: consent.provider_expires_at };
-  if (consent.disabled_at) return { ...base, status: 'disabled' };
+  if (consent.disabled_at) return disabledStatus(input, deps, consent, registration);
+  const base = freshRegistrationStatus(consent, registration);
   if (!registration.provider_invoice_id) return { ...base, status: 'creation_unconfirmed' };
 
   const [invoice, order] = await Promise.all([
     gateway.invoice(registration.provider_invoice_id), gateway.order(registration.provider_order_id)
   ]);
   verifyProviderDetails(consent, registration, invoice, order);
+  return verifiedRegistrationState(input, deps, consent, registration, invoice, order);
+}
+
+async function verifiedRegistrationState(input, { db, gateway }, consent, registration, invoice, order) {
+  const base = freshRegistrationStatus(consent, registration);
   if (['expired','cancelled'].includes(invoice.status)) return { ...base, status: invoice.status };
   if (invoice.status === 'issued' && invoice.payment_id === null && invoice.amount_paid === 0) {
     if (Date.now() >= Date.parse(registration.checkout_expires_at)) return { ...base, status: 'expired' };
@@ -257,7 +326,10 @@ async function create(input, deps = dependencies(input.brandId)) {
     p_max_amount: order.token.max_amount
   }));
   if (bound !== 'bound' && bound !== 'already_bound') throw problem('wallet_mandate_write_unconfirmed', 503);
-  return refresh(input, deps);
+  const latest = await readRegistration(db, input);
+  if (latest.consent.disabled_at) return disabledStatus(input, deps, latest.consent, latest.registration);
+  verifyProviderDetails(latest.consent, latest.registration, invoice, order);
+  return verifiedRegistrationState(input, deps, latest.consent, latest.registration, invoice, order);
 }
 
-module.exports = { enabled, dependencies, ownerSubscription, quote, current, create, refresh };
+module.exports = { enabled, dependencies, ownerSubscription, quote, current, create, refresh, disable };

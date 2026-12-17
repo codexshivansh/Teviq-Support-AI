@@ -34,14 +34,14 @@ Object.assign(process.env,testEnv);
 
 function fixture() {
   const state = {
-    consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [],
+    consent: null, registration: null, currentlyOwned: true, createCalls: [], verified: [], invoiceReads: 0, orderReads: 0, cancelCalls: 0, closed: [],
     pendingDebit: null, lastRecharge: null,
     invoice: {
       id: invoiceId, order_id: orderId, customer_id: customerId, type: 'link', receipt, currency: 'INR', amount: 100,
       expire_by: now+3600, status: 'issued', payment_id: null, amount_paid: 0, amount_due: 100,
       short_url: 'https://rzp.io/rzp/TeviqQA'
     },
-    order: { id: orderId, receipt, amount: 100, currency: 'INR', status: 'created', amount_paid: 0, amount_due: 100, token: {
+    order: { id: orderId, receipt, amount: 100, currency: 'INR', status: 'created', attempts: 0, amount_paid: 0, amount_due: 100, token: {
       method: 'upi', max_amount: 59000, frequency: 'as_presented', expire_at: expiry
     } },
     payment: { id: paymentId, invoice_id: invoiceId, order_id: orderId, customer_id: null,
@@ -91,6 +91,19 @@ function fixture() {
         Object.assign(state.registration,{provider_invoice_id:args.p_invoice,provider_order_id:args.p_order,provider_customer_id:args.p_customer});
         return { data: 'bound' };
       }
+      if (name === 'disable_wallet_auto_topup') {
+        state.consent.disabled_at = iso(now+1);
+        return { data: 'disabled' };
+      }
+      if (name === 'record_wallet_auto_topup_registration_cancellation') {
+        assert.equal(args.p_invoice,invoiceId);
+        assert.equal(args.p_order,orderId);
+        assert.equal(args.p_customer,customerId);
+        assert.equal(args.p_cancelled_at,iso(now+1));
+        state.registration.provider_cancelled_at = args.p_cancelled_at;
+        state.closed.push(args);
+        return { data: 'closed' };
+      }
       assert.equal(name,'bind_verified_wallet_auto_topup_authorization');
       state.verified.push(args);
       return { data: 'verified' };
@@ -101,8 +114,13 @@ function fixture() {
       state.createCalls.push(body);
       return { ...state.invoice };
     },
-    async invoice(id) { assert.equal(id,invoiceId); return { ...state.invoice }; },
-    async order(id) { assert.equal(id,orderId); return state.order; },
+    async invoice(id) { assert.equal(id,invoiceId); state.invoiceReads++; return { ...state.invoice }; },
+    async order(id) { assert.equal(id,orderId); state.orderReads++; return { ...state.order }; },
+    async cancelWalletRegistrationInvoice(id) {
+      assert.equal(id,invoiceId);
+      state.cancelCalls++;
+      Object.assign(state.invoice,{status:'cancelled',cancelled_at:now+1});
+    },
     async payment(id) { assert.equal(id,paymentId); return state.payment; },
     async customerTokens(id) { assert.equal(id,customerId); return state.tokens; }
   };
@@ -118,6 +136,8 @@ async function verifyRegistration() {
   const link = await registration.create(request,deps);
   assert.equal(link.status,'awaiting_authorization');
   assert.equal(link.checkoutUrl,'https://rzp.io/rzp/TeviqQA');
+  assert.equal(deps.state.invoiceReads,1);
+  assert.equal(deps.state.orderReads,1);
   assert.deepEqual(await registration.current(owner,deps),{
     canRegister:true,consent:{consentId:owner.consentId,status:'awaiting_authorization',thresholdPaise:10000,
       netPaise:50000,taxPaise:9000,totalPaise:59000,cycleCapPaise:118000,checkoutExpiresAt:iso(now+3600),
@@ -178,6 +198,51 @@ async function verifyRegistration() {
   assert.equal(timedOut.state.createCalls.length,1);
 }
 
+async function verifyDisable() {
+  const pending = fixture();
+  await registration.create(request,pending);
+  const nominal = pending.gateway.cancelWalletRegistrationInvoice;
+  pending.gateway.cancelWalletRegistrationInvoice = async id => {
+    await nominal(id);
+    throw Error('lost-provider-response');
+  };
+  const result = await registration.disable(owner,pending);
+  assert.equal(result.status,'disabled');
+  assert.equal(result.registrationCheckout,'closed');
+  assert.equal(pending.state.cancelCalls,1);
+  assert.equal(pending.state.closed.length,1);
+  assert.equal((await registration.refresh(owner,pending)).checkoutUrl,undefined);
+  assert.equal(pending.state.cancelCalls,1);
+
+  for (const [mutate,expectedCancel] of [
+    [f => { f.state.invoice.amount_paid=100; f.state.invoice.payment_id=paymentId; f.state.invoice.status='paid'; },0],
+    [f => { f.state.order.attempts=1; },0],
+    [f => { f.state.invoice.receipt='foreign'; },0],
+    [f => { f.gateway.cancelWalletRegistrationInvoice=async ()=>{f.state.cancelCalls++; return {status:'cancelled'};}; },1]
+  ]) {
+    const f=fixture();
+    await registration.create(request,f);
+    mutate(f);
+    const result=await registration.disable(owner,f);
+    assert.equal(result.registrationCheckout,'unconfirmed');
+    assert.equal(f.state.cancelCalls,expectedCancel);
+    assert.equal(f.state.closed.length,0);
+    assert.equal(result.checkoutUrl,undefined);
+  }
+  const late=fixture();
+  const createLink=late.gateway.createRegistrationLink;
+  late.gateway.createRegistrationLink=async body=>{
+    const created=await createLink(body);
+    late.state.consent.disabled_at=iso(now+1);
+    return created;
+  };
+  const aborted = await registration.create(request,late);
+  assert.equal(aborted.status,'disabled');
+  assert.equal(aborted.registrationCheckout,'closed');
+  assert.equal(aborted.checkoutUrl,undefined);
+  assert.equal(late.state.cancelCalls,1);
+}
+
 async function verifyGateway() {
   const calls = [];
   const gateway = createBillingGateway({keyId:'rzp_test_fixture',keySecret:'fixture',fetchImpl:async(url,options)=>{
@@ -187,9 +252,10 @@ async function verifyGateway() {
   }});
   await gateway.createRegistrationLink({type:'link'});
   await gateway.invoice(invoiceId);
+  await gateway.cancelWalletRegistrationInvoice(invoiceId);
   assert.deepEqual(await gateway.customerTokens(customerId),[{id:tokenId}]);
   assert.deepEqual(calls,[['/v1/subscription_registration/auth_links','POST'],['/v1/invoices/'+invoiceId,'GET'],
-    ['/v1/customers/'+customerId+'/tokens','GET']]);
+    ['/v1/invoices/'+invoiceId+'/cancel','POST'],['/v1/customers/'+customerId+'/tokens','GET']]);
   assert.throws(()=>createBillingGateway({keyId:'rzp_live_fixture',keySecret:'fixture'}),/billing_test_credentials_required/);
 }
 
@@ -237,6 +303,7 @@ async function verifyRoutes() {
 
 (async()=>{
   await verifyRegistration();
+  await verifyDisable();
   await verifyGateway();
   await verifyRoutes();
   console.log('PASS Auto Top-up registration link, exact order terms, owner and scoped token verification, safe creation retry');

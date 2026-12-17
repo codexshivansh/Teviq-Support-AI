@@ -55,6 +55,10 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
       return request(`invoices/${invoiceId}`);
     },
+    cancelWalletRegistrationInvoice(invoiceId) {
+      if (!/^inv_[a-zA-Z0-9]+$/.test(invoiceId || '')) throw new Error('invalid_invoice_id');
+      return request(`invoices/${invoiceId}/cancel`, {});
+    },
     customerTokens: async (customerId) => {
       if (!/^cust_[a-zA-Z0-9]+$/.test(customerId || '')) throw new Error('invalid_customer_id');
       const result = await request(`customers/${customerId}/tokens`);

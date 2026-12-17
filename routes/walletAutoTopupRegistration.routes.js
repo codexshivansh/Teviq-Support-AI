@@ -71,13 +71,9 @@ router.post('/:brandId/registrations/:consentId/refresh', async (req, res) => {
 router.post('/:brandId/registrations/:consentId/disable', async (req, res) => {
   if (!UUID.test(req.params.consentId)) return res.sendStatus(400);
   try {
-    const { db } = service.dependencies(req.params.brandId);
-    const { data, error } = await db.rpc('disable_wallet_auto_topup', {
-      p_id: req.params.consentId, p_brand: req.params.brandId, p_owner: req.auth.userId
-    });
-    if (error) throw error;
-    if (data !== 'disabled' && data !== 'already_disabled') return res.sendStatus(503);
-    return res.json({ status: 'disabled' });
+    return res.json(await service.disable({
+      consentId: req.params.consentId, brandId: req.params.brandId, userId: req.auth.userId
+    }));
   } catch (error) {
     return respondError(res, error);
   }

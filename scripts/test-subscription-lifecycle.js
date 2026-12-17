@@ -34,7 +34,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    '20261217081221_reverse_verified_full_wallet_auto_topup_refunds.sql',
    '20261217082232_bind_wallet_auto_topup_registration_links.sql',
    '20261217084200_verify_wallet_auto_topup_predebit_notices.sql',
-   '20261217085110_dispatch_wallet_auto_topup_recurring_payments.sql']) {
+   '20261217085110_dispatch_wallet_auto_topup_recurring_payments.sql',
+   '20261217090310_reconcile_cancelled_wallet_mandate_checkouts.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec("insert into brands values('upgrade-qa')");
@@ -381,6 +382,18 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("select disable_wallet_auto_topup($1,'upgrade-qa','upgrade-owner')",[registrationId]);
  assert.equal(await claimRegistration(),'closed');
  assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'earlier_registration_unresolved');
+ const cancelRegistration=async (invoice='inv_Registration',brand='upgrade-qa',owner='upgrade-owner')=>(await db.query(
+   `select record_wallet_auto_topup_registration_cancellation($1,$2,$3,$4,'order_Registration','cust_Registration',$5) as state`,
+   [registrationId,brand,owner,invoice,registration.created_at])).rows[0].state;
+ await expectUpgradeRejection(async()=>{
+   await db.exec('set local role authenticated');
+   await cancelRegistration();
+ },/permission denied/);
+ await expectUpgradeRejection(()=>cancelRegistration('inv_Other'),/cancellation_evidence_mismatch/);
+ await expectUpgradeRejection(()=>cancelRegistration('inv_Registration','other'),/query returned no rows/);
+ assert.equal(await cancelRegistration(),'closed');
+ assert.equal(await cancelRegistration(),'already_closed');
+ assert.equal(await claimRegistration('upgrade-owner',118000,randomUUID()),'claimed','exact provider closure unlocks a replacement before expiry');
  await db.exec('rollback to savepoint automatic_registration; release savepoint automatic_registration');
  await db.exec('savepoint automatic_recharge');
  const topupConsent=randomUUID(), updatedConsent=randomUUID();
