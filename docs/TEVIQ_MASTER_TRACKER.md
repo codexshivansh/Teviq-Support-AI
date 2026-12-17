@@ -99,6 +99,8 @@ Render staging is healthy at `81b3306`. Signed cancellation of a recorded late S
 
 The canonical Vercel staging alias serves dashboard `9c0393a`. Auto Top-up shows an accessible loading state for both the initial status request and a retry. A failed request can be retried without reopening checkout or creating a new mandate. The guarded build and all 16 dashboard unit and 16 wallet browser cases passed. An isolated database read confirmed the historical 3,880 included-token hold still has no request receipt or reconciliation record. [Vercel staging preview](https://vercel.com/teviq-ai/teviq-support-ai-dashboard/8PK5JhgZnHTQz4GRBBzqb6FCXr7x)
 
+Goal 1 reached an external acceptance blocker at Render `81b3306` and dashboard `9c0393a`. An authenticated read still returned HTTP 503 for Auto Top-up status and quote. Razorpay Test Mode showed order `order_UDD8k7z2mtMvDb` attempted with zero captured paise and zero tokens on the bound customer. Its failed payment was `payment_risk_check_failed`, and the active staging webhook still lacks `token.cancelled`. The separate scheduled test mandate remains created with zero paid cycles. The staging configuration and provider evidence are the next acceptance inputs. Goals 2 and 3 remain queued. [Founder actions](TEVIQ_FOUNDER_ACTIONS.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
