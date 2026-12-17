@@ -13,7 +13,7 @@ const {PGlite}=require('@electric-sql/pglite');
    '0077_wallet_recharge_review.sql','20261208013011_guard_wallet_posting_during_review.sql',
    '20261208013724_record_verified_wallet_refunds.sql','20261217073300_wallet_auto_topup_consent.sql',
    '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql','20261217100100_revoke_disabled_wallet_mandates.sql',
-   '20261217204234_recover_manual_wallet_refund_evidence.sql'])
+   '20261217204234_recover_manual_wallet_refund_evidence.sql','20261217210314_close_uncredited_manual_wallet_refunds.sql'])
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
   const id=randomUUID();
   await db.query(`insert into ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,
@@ -207,6 +207,42 @@ const {PGlite}=require('@electric-sql/pglite');
   assert.equal((await db.query('select review_required from ai_wallet_recharges where id=$1',[id])).rows[0].review_required,true);
   assert.equal((await db.query('select count(*)::integer as n from ai_wallet_recharge_refund_reversals')).rows[0].n,1);
   console.log('PASS wallet refunds and disputes: exact gross evidence, one net reversal, overlap and no negative balance');
+
+  const uncredited=randomUUID();
+  const fresh=randomUUID();
+  await db.query("insert into brands values('before-credit')");
+  await db.query(`insert into ai_wallet_recharges (id,brand_id,owner_user_id,net_paise,tax_paise,total_paise,provider_order_id,status)
+   values($1,'before-credit','owner-a',10000,1800,11800,'order_Uncredited','order_created')`,[uncredited]);
+  const close=async ({brand='before-credit',payment='pay_Uncredited',ids=['rfnd_UncreditedA','rfnd_UncreditedB'],amounts=[100,11700]}={})=>
+   (await db.query(`select close_uncredited_wallet_recharge_refund($1,$2,'order_Uncredited',$3,'INR',11800,$4,$5) as state`,
+   [uncredited,brand,payment,ids,amounts])).rows[0].state;
+  await db.exec('set role authenticated');
+  await assert.rejects(close(),/permission denied/);
+  await db.exec('reset role');
+  assert.equal(await close({brand:'a'}),'not_found');
+  await assert.rejects(close({amounts:[100,11699]}),/incomplete_recovered_refunds/);
+  await db.exec('begin');
+  await db.query("select post_verified_wallet_recharge($1,'before-credit','order_Uncredited','pay_Uncredited',11800,'INR')",[uncredited]);
+  assert.equal(await close({ids:null,amounts:null}),'incomplete_processed_refunds');
+  assert.deepEqual((await db.query('select status,review_required from ai_wallet_recharges where id=$1',[uncredited])).rows,
+   [{status:'paid',review_required:true}]);
+  assert.equal(await close(),'review_required','a raced capture keeps its original credit for operator review');
+  assert.equal((await db.query("select count(*)::int as count from ai_credit_ledger where brand_id='before-credit'")).rows[0].count,1);
+  await db.exec('rollback');
+  assert.equal(await close({ids:null,amounts:null}),'incomplete_processed_refunds');
+  assert.equal((await db.query("select record_verified_wallet_refund($1,'order_Uncredited','pay_Uncredited','rfnd_UncreditedA',11800,100,'INR',100) as state",[uncredited])).rows[0].state,'recorded');
+  assert.equal(await close(),'closed');
+  assert.equal(await close(),'already_closed');
+  await assert.rejects(close({payment:'pay_Other'}),/identity_mismatch/);
+  await assert.rejects(db.query("select post_verified_wallet_recharge($1,'before-credit','order_Uncredited','pay_Uncredited',11800,'INR')",[uncredited]),/Payment evidence mismatch/);
+  assert.equal((await db.query("select count(*)::int as count from ai_credit_ledger where brand_id='before-credit'")).rows[0].count,0);
+  await db.query(`insert into ai_wallet_recharges (id,brand_id,owner_user_id,net_paise,tax_paise,total_paise,status)
+   values($1,'before-credit','owner-a',10000,1800,11800,'intent')`,[fresh]);
+  assert.equal((await db.query(`select record_verified_wallet_recharge_dispute($1,'order_Uncredited','pay_Uncredited',
+   'disp_Later',11800,100,'INR','open','chargeback',null) as state`,[uncredited])).rows[0].state,'recorded');
+  assert.deepEqual((await db.query('select status,review_required from ai_wallet_recharges where id=$1',[uncredited])).rows,
+   [{status:'refunded',review_required:true}]);
+  console.log('PASS full refund before credit: no ledger write, safe payment replay, replacement checkout and late dispute');
 
  }finally{await db.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});

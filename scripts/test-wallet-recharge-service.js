@@ -33,6 +33,7 @@ process.env.WALLET_RECHARGE_TAX_BPS='1800';
 
 let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;let fullyRefunded=false;
 let extraAttempt=false;let individualRefund=false;let individualStatus='captured';let individualReads=0;
+let refundList=[];let closureAttempts=0;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -59,6 +60,22 @@ const db={
    assert.equal(args.p_brand,'a');
    return {data:grace&&args.p_channel==='widget',error:null};
   }
+  if(name==='close_uncredited_wallet_recharge_refund'){
+   assert.equal(args.p_recharge,recharge.id);
+   assert.equal(args.p_brand,'a');
+   assert.equal(args.p_payment,'pay_fixture');
+   assert.equal(args.p_gross,11800);
+   if(args.p_refund_ids===null){
+    assert.equal(args.p_refund_paise,null);
+    recharge={...recharge,review_required:true,review_reason:'uncredited_refund_pending'};
+    return {data:'incomplete_processed_refunds'};
+   }
+   assert.deepEqual(args.p_refund_ids,['rfnd_first','rfnd_second']);
+   assert.deepEqual(args.p_refund_paise,[100,11700]);
+   closureAttempts++;
+   recharge={...recharge,status:'refunded',provider_payment_id:args.p_payment,uncredited_refunded_at:new Date().toISOString(),review_required:false};
+   return {data:'closed'};
+  }
   assert.equal(name,'post_verified_wallet_recharge');
   assert.equal(args.p_amount,11800);posted++;recharge.status='paid';
   recharge.provider_payment_id=args.p_payment;return {data:'posted',error:null};
@@ -77,9 +94,10 @@ const gateway={
  payment:async id=>{
   individualReads++;
   return {id,order_id:'order_fixture',amount:11800,currency:'INR',status:individualStatus,
-   captured:individualStatus==='captured',amount_refunded:individualRefund?1800:0,
-   refund_status:individualRefund?'partial':null};
- }
+   captured:individualStatus==='captured',amount_refunded:individualStatus==='refunded'?11800:individualRefund?1800:0,
+   refund_status:individualStatus==='refunded'?'full':individualRefund?'partial':null};
+ },
+ refundsForPayment:async id=>{assert.equal(id,'pay_fixture');return refundList;}
 };
 (async()=>{
  const deps={db,gateway};
@@ -161,5 +179,22 @@ const gateway={
  assert.deepEqual(await wallet.reconcileOpenRecharge(deps),empty);
  assert.equal(createCalls,2,'missed capture recovery does not create another provider order');
  assert.equal(posted,2,'a second scheduler pass leaves the verified credit untouched');
+ recharge={...recharge,status:'order_created',provider_payment_id:null,review_required:true,review_reason:'processed_refund_webhook'};
+ fullyRefunded=true;
+ individualStatus='refunded';
+ const first={id:'rfnd_first',payment_id:'pay_fixture',currency:'INR',status:'processed',amount:100};
+ const second={...first,id:'rfnd_second',amount:11700};
+ refundList=[first,{...second,status:'pending'}];
+ assert.deepEqual(await wallet.reconcileOpenRecharge(deps),{...empty,pending:1});
+ assert.equal(closureAttempts,0);
+ refundList=[first,second];
+ assert.deepEqual(await wallet.reconcileOpenRecharge(deps),{...empty,recovered:1});
+ assert.deepEqual(await wallet.reconcileOpenRecharge(deps),empty);
+ assert.equal(closureAttempts,1);
+ const refunded=await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:recharge.id,expectedPaymentId:'pay_fixture'},deps);
+ assert.equal(refunded.status,'refunded');
+ assert.ok(refunded.uncredited_refunded_at);
+ await assert.rejects(wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:recharge.id,expectedPaymentId:'pay_Different'},deps),/recharge_payment_verification_pending/);
+ assert.equal(posted,2,'refunded uncredited payments never add principal');
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
 })().catch(error=>{console.error(error);process.exitCode=1});

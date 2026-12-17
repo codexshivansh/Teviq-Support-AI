@@ -235,7 +235,7 @@ router.post('/', async (req, res) => {
         keySecret: process.env.RAZORPAY_KEY_SECRET });
       const state = await wallet.refresh({brandId:recharge.brand_id,userId:recharge.owner_user_id,
         rechargeId:recharge.id,expectedPaymentId:eventPayment?.id},{db,gateway});
-      return res.sendStatus(state.status === 'paid' ? 200 : 503);
+      return res.sendStatus(['paid','refunded'].includes(state.status) ? 200 : 503);
     }
     if (order.status === 'activated') return res.sendStatus(200);
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });

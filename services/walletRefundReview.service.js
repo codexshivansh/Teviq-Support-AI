@@ -21,8 +21,8 @@ async function result(query) {
 async function findRecharge(db, payment) {
   if (!ORDER_ID.test(payment.order_id || '')) return null;
   const row = await result(db.from('ai_wallet_recharges')
-    .select('id,provider_payment_id,total_paise,currency')
-    .eq('provider_order_id', payment.order_id).in('status', ['order_created', 'paid']).maybeSingle());
+    .select('id,status,provider_payment_id,total_paise,currency')
+    .eq('provider_order_id', payment.order_id).in('status', ['order_created', 'paid', 'refunded']).maybeSingle());
   if (!row || (row.provider_payment_id && row.provider_payment_id !== payment.id)) return null;
   if (Number(row.total_paise) !== payment.amount || row.currency !== payment.currency) {
     throw new Error('wallet_refund_evidence_mismatch');
@@ -49,6 +49,13 @@ async function markProcessedRefundForReview(event, db, gateway) {
 
   const refund = await gateway.refund(payment.id, claimed.id);
   verifyProcessedRefund(claimed, refund);
+  if (recharge.status === 'refunded') {
+    const evidence = await result(db.from('ai_wallet_refund_events').select('provider_refund_id')
+      .eq('recharge_id',recharge.id).eq('provider_payment_id',payment.id).eq('provider_refund_id',refund.id)
+      .eq('amount_paise',refund.amount).eq('currency',refund.currency).maybeSingle());
+    if (!evidence) throw new Error('wallet_refund_evidence_mismatch');
+    return true;
+  }
   const recorded = await recordRefundEvidence(db, recharge, payment, refund);
   return recorded === 'recorded' || recorded === 'already_recorded';
 }

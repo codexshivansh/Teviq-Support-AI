@@ -37,6 +37,10 @@ Wallet alert delivery evidence is covered by signed HTTP fixtures, PostgreSQL ch
 
 Manual wallet recharge recovery is deployed to isolated Render `df8c09c`, Supabase migration `20261217204234` and Vercel preview `35f624e`. A real Razorpay Test Mode split refund proved missing-event recovery and exactly one ₹100 principal reversal. The authenticated hosted operator API passed exact lookup, evidence and replay, and the QA customer was denied in the hosted browser. Positive operator browser interaction passed in the mobile fixture. Signed-in operator browser acceptance on Vercel remains open. The staging scheduler also now supports manual capture recovery. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
+Render `809c18b` verified scheduled manual recharge recovery through GitHub Actions and isolated Supabase dispatch 7. No capture awaited settlement in the hosted run. Read-back of a real captured Test Mode payment into a disposable ledger proved exact credit and replay safety. [Staging workflow run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50156441407)
+
+Fully refunded manual checkouts can close before any wallet credit posts. The isolated migration, real Test Mode refund evidence and browser fixture verified the terminal outcome and subsequent checkout availability. The paid-capture race retains the existing operator reversal gate. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

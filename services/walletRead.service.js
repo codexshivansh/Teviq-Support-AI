@@ -30,7 +30,7 @@ async function summary({brandId,userId},deps=dependencies()){
    .eq('brand_id',brandId).maybeSingle()),
   result(db.from('ai_credit_ledger').select('id,entry_type,amount_subpaise::text,reference,created_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(50)),
-  result(db.from('ai_wallet_recharges').select('id,net_paise::text,tax_paise::text,total_paise::text,status,review_required,created_at,paid_at')
+  result(db.from('ai_wallet_recharges').select('id,net_paise::text,tax_paise::text,total_paise::text,status,review_required,created_at,paid_at,uncredited_refunded_at')
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20)),
   result(db.from('ai_wallet_recharges').select('id').eq('brand_id',brandId)
    .eq('status','paid').eq('review_required',true).limit(1).maybeSingle()),

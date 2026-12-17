@@ -1,10 +1,12 @@
 const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createBillingGateway}=require('./billingGateway.service');
+const {fullProcessedRefundArgs}=require('./razorpayRefundEvidence.service');
 
 const STAGING_SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
 const PAYMENT_STATES = new Set(['created', 'authorized', 'captured', 'refunded', 'failed']);
+const REFUND_REVIEW_REASONS = new Set(['processed_refund_webhook','captured_payment_mismatch_or_refund','uncredited_refund_pending']);
 
 function enabled(env=process.env){
  return env.NODE_ENV==='staging' && env.SUPABASE_URL?.replace(/\/$/,'')===STAGING_SUPABASE_URL &&
@@ -37,8 +39,24 @@ function dependencies(){
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
 async function requireReview(db,row,reason){
  await result(db.from('ai_wallet_recharges').update({review_required:true,
-  review_reason:reason,updated_at:new Date().toISOString()}).eq('id',row.id));
+  review_reason:reason,updated_at:new Date().toISOString()}).eq('id',row.id).eq('status',row.status).eq('review_required',false));
  throw new Error('recharge_requires_review');
+}
+function canInspectRefund(row){
+ return row.status==='order_created' && REFUND_REVIEW_REASONS.has(row.review_reason);
+}
+async function closeRefundedRecharge(row,payment,{db,gateway}){
+ const identity={p_recharge:row.id,p_brand:row.brand_id,p_order:row.provider_order_id,
+  p_payment:payment.id,p_gross:payment.amount,p_currency:payment.currency};
+ const save=refunds=>result(db.rpc('close_uncredited_wallet_recharge_refund',{...identity,...refunds}));
+ let state=await save({p_refund_ids:null,p_refund_paise:null});
+ if(state==='incomplete_processed_refunds'){
+  const refunds=fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id),payment);
+  if(!refunds)throw new Error('recharge_payment_verification_pending');
+  state=await save(refunds);
+ }
+ if(!['closed','already_closed'].includes(state))throw new Error('recharge_requires_review');
+ return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());
 }
 async function ownerSubscription(db,brandId,userId){
  return result(db.from('billing_subscriptions').select('id,paid_until')
@@ -88,8 +106,8 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
  const row=await result(db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  if(!row)throw new Error('recharge_not_found');
- if(row.review_required)throw new Error('recharge_requires_review');
- if(row.refund_reversed_at){
+ if(row.review_required && !canInspectRefund(row) && row.status!=='refunded')throw new Error('recharge_requires_review');
+ if(row.refund_reversed_at || row.status==='refunded'){
   if(expectedPaymentId!=null&&expectedPaymentId!==row.provider_payment_id)throw new Error('recharge_payment_verification_pending');
   return row;
  }
@@ -105,13 +123,12 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
  if(attemptIds.size!==payments.length||payments.some(payment=>!PAYMENT_ID.test(payment?.id||'')||
     payment.order_id!==row.provider_order_id||!PAYMENT_STATES.has(payment.status)))
   await requireReview(db,row,'provider_payment_attempt_mismatch');
- const captured=payments.filter(payment=>payment.status==='captured');
- if(payments.some(payment=>payment.status==='refunded'||payment.amount_refunded>0))
-  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+ const captured=payments.filter(payment=>['captured','refunded'].includes(payment.status));
  if(captured.length>1)await requireReview(db,row,'duplicate_captured_payments');
  if(remote.attempts!==payments.length||payments.some(payment=>['created','authorized'].includes(payment.status)))
   throw new Error('recharge_payment_verification_pending');
  if(captured.length===0){
+  if(row.review_required)throw new Error('recharge_requires_review');
   if(row.status==='paid'||remote.status==='paid')throw new Error('recharge_payment_verification_pending');
   return row;
  }
@@ -121,16 +138,20 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
  const candidate=captured[0];
  if(expectedPaymentId!=null&&expectedPaymentId!==candidate.id)
   throw new Error('recharge_payment_verification_pending');
- if(candidate.amount!==row.total_paise||candidate.currency!==row.currency||candidate.amount_refunded!==0)
+ if(candidate.amount!==row.total_paise||candidate.currency!==row.currency)
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
 
  // The collection locates the capture. Independently fetch the payment,
  // since a stale order snapshot can remain paid after an adjustment.
  const payment=await gateway.payment(candidate.id);
  if(payment?.id!==candidate.id||payment.order_id!==row.provider_order_id||
-    payment.amount!==row.total_paise||payment.currency!==row.currency||
-    payment.amount_refunded!==0||payment.refund_status!==null)
+    payment.amount!==row.total_paise||payment.currency!==row.currency)
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
+ if(row.status==='order_created' && payment.status==='refunded' && payment.refund_status==='full' &&
+    payment.amount_refunded===payment.amount)return closeRefundedRecharge(row,payment,deps);
+ if(candidate.status==='refunded'||candidate.amount_refunded!==0||payment.amount_refunded!==0||payment.refund_status!==null)
+  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+ if(row.review_required)throw new Error('recharge_requires_review');
  if(payment.status!=='captured'||payment.captured!==true)
   throw new Error('recharge_payment_verification_pending');
  if(row.status==='paid'){
@@ -146,17 +167,17 @@ async function reconcileOpenRecharge(deps){
  deps??=dependencies();
  const brandId=process.env.WALLET_RECHARGE_TEST_BRAND;
  // The existing unique open-recharge constraint bounds this to one row.
- const row=await result(deps.db.from('ai_wallet_recharges').select('id,owner_user_id,review_required')
+ const row=await result(deps.db.from('ai_wallet_recharges').select('id,owner_user_id,status,review_required,review_reason')
   .eq('brand_id',brandId).eq('status','order_created').maybeSingle());
  const report={recovered:0,pending:0,errors:0};
  if(!row)return report;
- if(row.review_required||!await ownerSubscription(deps.db,brandId,row.owner_user_id)){
+ if((row.review_required && !canInspectRefund(row))||!await ownerSubscription(deps.db,brandId,row.owner_user_id)){
   report.errors=1;
   return report;
  }
  try{
   const state=await refresh({brandId,userId:row.owner_user_id,rechargeId:row.id},deps);
-  if(state.status==='paid')report.recovered=1;
+  if(['paid','refunded'].includes(state.status))report.recovered=1;
   else report.pending=1;
  }catch(error){
   if(error.message==='recharge_payment_verification_pending')report.pending=1;
