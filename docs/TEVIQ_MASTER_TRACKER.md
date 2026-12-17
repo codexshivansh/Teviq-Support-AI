@@ -93,6 +93,8 @@ The scoped staging reconciliation gate now keeps an existing wallet mandate insp
 
 Render staging `815bfe9` is healthy and the canonical Vercel staging alias serves `c31cb1e` on preview `dpl_7BufxRcqPVcPhxhRk2GVYSCqVWsW`. Authenticated status and quote returned HTTP 503 before flag updates. An unsigned cancellation event returned HTTP 401. Read-only provider reconciliation with enrollment paused left the exact prior order unresolved. The Test Mode webhook inventory still lacked an active `token.cancelled` subscription. The Render Environment and Razorpay Test Mode webhook were opened for the founder because the browser did not expose editing controls. [Vercel preview](https://vercel.com/teviq-ai/teviq-support-ai-dashboard/7BufxRcqPVcPhxhRk2GVYSCqVWsW) · [Founder action G1-08](TEVIQ_FOUNDER_ACTIONS.md)
 
+The full billing suite also verifies signed capture delivery after both enrollment flags are paused. An existing checkout records authorization only after exact order, payment, customer and token read-back. Foreign-tenant orders and unconfirmed tokens cannot authorize. Live Test Mode inventory still shows the prior failed attempt, zero captured paise, zero tokens and no active `token.cancelled` event. The separate trial remains created with zero invoices and zero paid cycles.
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.

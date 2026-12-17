@@ -348,12 +348,16 @@ async function verifyWebhook() {
     });
     assert.equal(await send('payment.captured', lateOrder, latePayment, false), 401);
     assert.equal(await send('payment.captured', lateOrder, latePayment), 503);
+    // The provider may deliver a capture after the operator pauses new enrollment.
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_ENABLED = 'false';
+    process.env.WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED = 'false';
+    assert.equal(await send('payment.captured', lateOrder, latePayment, false), 401);
+    assert.equal(await send('payment.captured', lateOrder, latePayment), 503);
     lateState = 'late_recovery_scheduled';
     assert.equal(await send('payment.captured', lateOrder, latePayment), 200);
-    assert.equal(lateCalls, 2);
+    assert.equal(lateCalls, 3);
     assert.equal(state.posts.length, 2);
     assert.equal(providerCalls.length, providerReads);
-    delete process.env.WALLET_AUTO_TOPUP_STANDARD_CHECKOUT_TEST_ENABLED;
 
     const sendRefund = (value = refund, signed = true) => sendEvent('refund.processed', { refund: { entity: value } }, signed);
     const sendDispute = () => sendEvent('payment.dispute.created', { dispute: { entity: dispute } });

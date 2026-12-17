@@ -58,7 +58,7 @@ function fixture() {
   return { record, order, payment, token, claims, calls, cancellations, deps };
 }
 
-async function verifyMissedCapture() {
+function capturedCheckoutFixture() {
   const f = fixture();
   const ownerConsent = { ...consent, brand_id: input.brandId, owner_user_id: input.userId };
   Object.assign(f.record, { consent_id: consent.id, checkout_opened_at: iso(now - 3) });
@@ -80,6 +80,36 @@ async function verifyMissedCapture() {
       }
     };
   };
+  return { f, ownerConsent, env };
+}
+
+async function verifyCaptureDuringEnrollmentPause() {
+  const { f, ownerConsent, env } = capturedCheckoutFixture();
+  Object.assign(f.order, { status: 'paid', attempts: 1, amount_paid: 100, amount_due: 0 });
+  const deliver = id => reconcileStandardCapture(f.order.id, id, f.deps, env);
+
+  await assert.rejects(deliver('pay_Other'), /provider_evidence_mismatch/);
+  ownerConsent.brand_id = 'another-brand';
+  assert.equal(await deliver(f.payment.id), 'unmatched');
+  assert.deepEqual(f.claims, []);
+
+  ownerConsent.brand_id = input.brandId;
+  f.token.recurring_details.status = 'initiated';
+  assert.equal(await deliver(f.payment.id), 'authorization_pending');
+  assert.deepEqual(f.claims, []);
+  f.token.recurring_details.status = 'confirmed';
+  assert.equal(await deliver(f.payment.id), 'authorized');
+  assert.deepEqual(f.claims, [['verify_wallet_standard_checkout', {
+    p_id: consent.id, p_brand: input.brandId, p_owner: input.userId,
+    p_order: f.order.id, p_customer: f.record.provider_customer_id, p_payment: f.payment.id,
+    p_payment_at: iso(f.payment.created_at), p_token: f.token.id, p_expiry: f.record.mandate_expires_at
+  }]]);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.cancellations, []);
+}
+
+async function verifyMissedCapture() {
+  const { f, ownerConsent, env } = capturedCheckoutFixture();
   const poll = () => reconcileStandardCapture(f.order.id, null, { ...f.deps, recoverLateCheckout: true }, env);
   const order = f.deps.gateway.order;
   let orderReads = 0;
@@ -108,6 +138,7 @@ async function verifyMissedCapture() {
 }
 
 async function run() {
+  await verifyCaptureDuringEnrollmentPause();
   await verifyMissedCapture();
   const f = fixture();
   await standard.bind(input, consent, f.record, f.deps);
