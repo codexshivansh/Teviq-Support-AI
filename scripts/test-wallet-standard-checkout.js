@@ -12,6 +12,7 @@ const registration = { checkout_kind: 'standard_checkout', created_at: iso(now -
 function fixture() {
   const claims = [];
   const calls = [];
+  const cancellations = [];
   const record = { ...registration };
   const order = { id: record.provider_order_id, receipt: 'wr_' + consent.id.replaceAll('-', ''), created_at: now - 5, amount: 100,
     currency: 'INR', status: 'created', attempts: 0, amount_paid: 0, amount_due: 100,
@@ -28,6 +29,10 @@ function fixture() {
       return { data: 'open' };
     }
     if (method === 'verify_wallet_standard_checkout') return { data: args.p_token ? 'verified' : 'review_required' };
+    if (method === 'reconcile_late_wallet_mandate') {
+      if (['cancelled', 'rejected'].includes(args.p_provider_status)) return { data: 'closed' };
+      return { data: cancellations.length ? 'pending' : 'claimed' };
+    }
     return { data: 'bound' };
   } };
   const gateway = { keyId: 'rzp_test_QA',
@@ -41,10 +46,15 @@ function fixture() {
     async order(id) { assert.equal(id, order.id); return order; },
     async paymentsForOrder(id) { assert.equal(id, order.id); return order.attempts ? [payment] : []; },
     async payment(id) { assert.equal(id, payment.id); return payment; },
-    async customerTokens(id) { assert.equal(id, record.provider_customer_id); return [token]; }
+    async customerTokens(id) { assert.equal(id, record.provider_customer_id); return [token]; },
+    async cancelWalletMandate(customerId, tokenId) {
+      cancellations.push([customerId, tokenId]);
+      token.recurring_details.status = 'cancellation_initiated';
+      throw new Error('lost provider response');
+    }
   };
   const deps = { db, gateway };
-  return { record, order, payment, token, claims, calls, deps };
+  return { record, order, payment, token, claims, calls, cancellations, deps };
 }
 
 async function run() {
@@ -79,10 +89,16 @@ async function run() {
   const history = { ...consent, provider_customer_id: f.record.provider_customer_id, provider_token_id: f.token.id,
     provider_registration_payment_id: f.payment.id, provider_authorized_at: iso(f.payment.created_at) };
   assert.equal((await standard.readVerifiedAuthorization(f.deps.gateway, history, f.record)).id, f.payment.id);
-  assert.deepEqual(await verify({}, { ...consent, disabled_at: iso(now - 1) }), { status: 'review_required' });
-  assert.equal(f.claims.at(-1)[1].p_token, null);
+  const disabled = { ...consent, disabled_at: iso(now - 1) };
+  assert.deepEqual(await verify({}, disabled), { status: 'late_revocation_pending' });
+  assert.deepEqual(f.cancellations, [['cust_QA', 'token_QA']]);
+  assert.equal(f.claims.at(-2)[1].p_token, null);
+  assert.deepEqual(await verify({}, disabled), { status: 'late_revocation_pending' });
+  assert.equal(f.cancellations.length, 1);
   f.payment.amount_refunded = 100;
   assert.equal(await standard.readVerifiedAuthorization(f.deps.gateway, history, f.record), null);
+  f.token.recurring_details.status = 'cancelled';
+  assert.deepEqual(await verify({}, disabled), { status: 'disabled', registrationCheckout: 'closed', lateMandateClosed: true });
   assert.deepEqual(await verify(), { status: 'registration_refunded' });
 
   const foreign = fixture();

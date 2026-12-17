@@ -95,13 +95,14 @@ async function current(input, { db } = dependencies(input.brandId)) {
       .eq('brand_id', brandId).not('completed_at', 'is', null).order('completed_at', { ascending: false }).limit(1).maybeSingle())
   ]);
   const registration = consent && await result(db.from('ai_wallet_auto_topup_registrations')
-    .select('checkout_expires_at,provider_order_id,checkout_kind,late_payment_id').eq('consent_id', consent.id).maybeSingle());
+    .select('checkout_expires_at,provider_order_id,checkout_kind,late_payment_id,late_token_closed_at').eq('consent_id', consent.id).maybeSingle());
   const now = Date.now();
   const canRegister = subscription.currency === 'INR' && Date.parse(subscription.paid_until) > now &&
     !subscription.review_required && !subscription.renewal_charge_review_required && !subscription.subscription_refund_review_required;
   let status = 'off';
   if (consent) {
-    if (registration?.late_payment_id) status = 'review_required';
+    if (registration?.late_token_closed_at) status = 'disabled';
+    else if (registration?.late_payment_id) status = 'late_revocation_pending';
     else if (consent.disabled_at) status = 'disabled';
     else if (consent.verified_at) status = Date.parse(consent.provider_expires_at) > now ? 'authorized' : 'expired';
     else if (registration && Date.parse(registration.checkout_expires_at) <= now) status = 'expired';
@@ -114,6 +115,7 @@ async function current(input, { db } = dependencies(input.brandId)) {
       taxPaise: Number(consent.tax_paise), totalPaise: Number(consent.total_paise), cycleCapPaise: Number(consent.cycle_cap_paise),
       checkoutExpiresAt: registration?.checkout_expires_at ?? null, verifiedExpiresAt: consent.provider_expires_at,
       ...(registration?.checkout_kind === 'standard_checkout' ? { checkoutKind: registration.checkout_kind } : {}),
+      ...(registration?.late_token_closed_at ? { registrationCheckout: 'closed', lateMandateClosed: true } : {}),
       ...(consent.disabled_at && consent.verified_at ? { mandateCancellation: mandateCancellation(consent) } : {})
     } : null,
     pendingDebit: pending ? {
@@ -234,10 +236,10 @@ async function disabledStatus(input, deps, consent, registration) {
     return { ...base, status: 'disabled', mandateCancellation: revocation };
   }
   if (registration.checkout_kind === 'standard_checkout') {
-    if (registration.late_payment_id) return { ...base, status: 'review_required' };
     let state;
     try { state = await standard.inspect(input, consent, registration, deps); } catch {}
-    return { ...base, status: 'disabled', registrationCheckout: registration.checkout_opened_at ? 'unconfirmed' : 'closed', ...state };
+    return { ...base, status: registration.late_payment_id ? 'late_revocation_pending' : 'disabled',
+      registrationCheckout: registration.checkout_opened_at ? 'unconfirmed' : 'closed', ...state };
   }
   // Local consent is already disabled even when closure cannot be read back.
   let registrationCheckout = 'unconfirmed';

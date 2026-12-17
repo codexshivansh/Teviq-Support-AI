@@ -15,6 +15,8 @@ Proration checkout evidence uses exact quote consent, a single bounded provider 
 
 The staged owner checkout now connects the exact quote, separate AutoPay and payment consents, verified provider checkout recovery, and application summary. Dashboard revision `f000e8e` passed the guarded preview build. Billing tests cover the three subscription review flags arriving before payment. The local browser fixture exercised the two consents, loading, reload and verified application. Hosted checkout and atomic application passed on 17 December. Signed payment-link delivery, first renewal, consecutive upgrades and end-of-cycle amounts remain open.
 
+The direct UPI wallet enrollment now has a quarantine and cancellation path for late provider authorizations. The isolated staging database verified that replacement remains fenced until the original token has terminal provider evidence. The billing suite and dashboard checks passed. Hosted Test Mode enrollment, provider token read-back, revocation and the first automatic recharge remain open. [Billing acceptance tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
