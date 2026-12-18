@@ -116,6 +116,21 @@ function createWorkspaceTeamRouter({
     legacyHeaders: false
   });
   const transferSession = requireWorkspaceTransferSession({ env });
+  router.get("/:brandId/ownership-transfers/billing-blockers", transferSession, teamMutationLimit, async (req, res) => {
+    res.set("Cache-Control", "private, no-store");
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("workspace_transfer_billing_blockers", {
+        p_brand: req.params.brandId, p_actor: req.auth.userId
+      });
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      return res.json({ blockers: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   router.post("/:brandId/ownership-transfers", transferSession, teamMutationLimit, async (req, res) => {
     const { brandId } = req.params;
     const recipient = req.body?.recipientId;

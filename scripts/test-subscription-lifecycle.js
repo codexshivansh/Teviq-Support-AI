@@ -141,6 +141,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218205000_reserve_workspace_owner_recharge.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218210000_request_workspace_owner_subscription_cancellation.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218211000_workspace_transfer_billing_blockers.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -167,6 +168,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    values(gen_random_uuid(),'transfer-test','transfer-original','order_TransferFixture','starter-test-v1',
      99900,'INR',30,10,1000,'["widget"]');`);
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'billing_handoff_required');
+ const billingBlockers=async actor=>(await db.query(
+  "select workspace_transfer_billing_blockers('transfer-test',$1) as blockers",[actor])).rows[0].blockers;
+ assert.equal(await billingBlockers('transfer-successor'),null);
+ assert.deepEqual(await billingBlockers('transfer-original'),['checkout_unresolved']);
+
  await db.exec('rollback to savepoint transfer_billing_handoff; release savepoint transfer_billing_handoff');
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
@@ -1328,6 +1334,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await requestOwnerCancellation('other-owner'),null);
  const cancellation=await requestOwnerCancellation('successor');
  assert.ok(cancellation.cancel_requested_at);
+ const successorBlockers=(await db.query(
+  "select workspace_transfer_billing_blockers('downgrade','successor') as blockers")).rows[0].blockers;
+ assert.ok(successorBlockers.includes('replacement_mandate_unresolved'));
+ assert.ok(successorBlockers.includes('checkout_unresolved'));
+
  assert.equal(cancellation.owner_user_id,'downgrade-owner');
  assert.equal((await requestOwnerCancellation('successor')).cancel_requested_at,cancellation.cancel_requested_at);
  assert.ok((await db.query('select cancel_requested_at from billing_mandate_replacements where id=$1',
