@@ -15,7 +15,8 @@ async function getConversations(req, res) {
     : null;
   const teamMode = isWorkspaceTeamMode();
   const scope = teamMode ? req.query.scope ?? "all" : "all";
-  if (!["all", "mine", "unassigned"].includes(scope)) {
+  const memberScope = typeof scope === "string" && /^member:[A-Za-z0-9_-]{1,200}$/.test(scope);
+  if (!["all", "mine", "unassigned"].includes(scope) && !memberScope) {
     return res.status(400).json({ error: "invalid_conversation_scope" });
   }
   const conversations = await listConversations({

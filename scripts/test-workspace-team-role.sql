@@ -118,7 +118,16 @@ begin
      ) is not null
      or public.list_workspace_team_conversation_rows(
        'team-test-a', 'team-owner', null, null, 'unassigned', 1000
-     )->0->>'customer_id' is distinct from 'unassigned' then
+     )->0->>'customer_id' is distinct from 'unassigned'
+     or public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-owner', null, null, 'member:team-member', 1
+     )->0->>'customer_id' is distinct from 'customer'
+     or public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-member', null, null, 'member:team-owner', 1000
+     ) is not null
+     or public.list_workspace_team_conversation_rows(
+       'team-test-b', 'team-owner', null, null, 'member:team-member', 1000
+     ) is not null then
     raise exception 'Conversation list returned records outside the allowed assignment scope';
   end if;
   if not public.workspace_team_agent_assigned('team-test-a', 'whatsapp', 'customer', 'team-member')
