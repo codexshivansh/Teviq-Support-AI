@@ -9,7 +9,7 @@ const reservationErrors = new Set([
   "team_paid_cycle_required", "team_invitation_exists", "team_seat_limit_reached"
 ]);
 
-const { isBillingTestDatabaseConfigured } = require("../config/env");
+const { isBillingTestDatabaseConfigured, workspaceTransferEnabled } = require("../config/env");
 const { requireWorkspaceTransferSession } = require("../middleware/workspaceTransferSession.middleware");
 const { workspaceInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 
@@ -118,14 +118,17 @@ function createWorkspaceTeamRouter({
   });
   const transferSession = requireWorkspaceTransferSession({ env, loadSession: loadTransferSession });
   router.get("/ownership-transfers", async (req, res) => {
-    if (env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED !== "true") {
+    if (!workspaceTransferEnabled(env)) {
       return res.status(404).json({ error: "not_found" });
     }
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
       const { data, error } = await db.rpc("list_workspace_ownership_transfers", { p_actor: req.auth.userId });
       if (error || !Array.isArray(data)) return res.status(503).json({ error: "workspace_access_unavailable" });
-      return res.json({ transfers: data });
+      const scope = env.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND;
+      return res.json(scope ? {
+        transfers: data.filter(transfer => transfer.brand_id === scope), scopedBrandId: scope
+      } : { transfers: data });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });
     }

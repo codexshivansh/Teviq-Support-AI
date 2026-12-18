@@ -1,6 +1,7 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {isWorkspaceTeamMode,requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
+const {workspaceTransferEnabled}=require('../config/env');
 const {readOwnerSubscription}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
@@ -123,7 +124,7 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
    p_brand:req.params.brandId,p_actor:req.auth.userId,p_daily:body.dailyCapSubpaise,
    p_cycle:body.cycleCapSubpaise,p_timezone:body.businessTimezone
   };
-  if(isWorkspaceTeamMode() && process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true'){
+  if(isWorkspaceTeamMode() && workspaceTransferEnabled(process.env,req.params.brandId)){
    const policy=await service.result(db.rpc('update_workspace_owner_spending_caps',args));
    if(!policy?.brand_id)return res.sendStatus(404);
    const {daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at}=policy;
@@ -187,7 +188,7 @@ for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async
  const brandId=req.params.brandId,userId=req.auth.userId;
  const owner={brandId,userId};
  const transferBilling=isWorkspaceTeamMode() &&
-  process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true';
+  workspaceTransferEnabled(process.env,req.params.brandId);
  const readSubscription=()=>transferBilling
   ? readOwnerSubscription(deps.db,owner,'*')
   : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle();

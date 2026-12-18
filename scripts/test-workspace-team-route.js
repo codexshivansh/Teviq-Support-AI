@@ -30,6 +30,9 @@ async function main() {
     return [res.code, res.error];
   }
   assert.deepEqual(await transferCheck(), [200, undefined]);
+  transferEnv.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND = "";
+  assert.deepEqual(await transferCheck(), [404, "not_found"]);
+  delete transferEnv.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND;
   assert.deepEqual(await transferCheck({ fva: [30, 0] }), [200, undefined]);
   assert.deepEqual(await transferCheck({ fva: [0, 20] }), [403, "workspace_transfer_reverification_required"]);
   assert.deepEqual(await transferCheck({ iat: 1 }), [403, "workspace_transfer_reverification_required"]);
@@ -291,7 +294,11 @@ async function main() {
       body: JSON.stringify({ p_actor: "forged", p_fingerprint: "forged" })
     });
     assert.equal((await accept("owned", "demo")).status, 403);
+    env.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND = "owned";
+    assert.equal((await accept("unowned")).status, 404);
+    delete env.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND;
     assert.equal((await accept("unowned")).status, 403);
+    env.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND = "owned";
     transferContext = { accepted: false, blocked: true };
     assert.equal((await accept("owned")).status, 409);
     transferContext = { accepted: false, blocked: false, snapshot: null };

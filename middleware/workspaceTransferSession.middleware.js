@@ -1,3 +1,4 @@
+const { workspaceTransferEnabled } = require("../config/env");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 
 function requireWorkspaceTransferSession({
@@ -5,7 +6,7 @@ function requireWorkspaceTransferSession({
   loadSession = sessionId => getClerkClient().sessions.getSession(sessionId)
 } = {}) {
   return async function checkWorkspaceTransferSession(req, res, next) {
-    if (env.NODE_ENV === "production" || env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED !== "true") {
+    if (!workspaceTransferEnabled(env, req.params?.brandId)) {
       return res.status(404).json({ error: "not_found" });
     }
     const { sessionType, sessionId, userId, claims } = req.auth || {};

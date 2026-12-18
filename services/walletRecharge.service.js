@@ -62,12 +62,12 @@ async function ownerSubscription(db,brandId,userId){
  return result(db.from('billing_subscriptions').select('id,paid_until')
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
 }
-function workspaceOwnerRechargeEnabled(){
- return process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true' &&
+function workspaceOwnerRechargeEnabled(brandId){
+ return require('../config/env').workspaceTransferEnabled(process.env,brandId) &&
   require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
 }
 function quoteSubscription(db,brandId,userId){
- return workspaceOwnerRechargeEnabled()
+ return workspaceOwnerRechargeEnabled(brandId)
   ? result(require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'id,paid_until'))
   : ownerSubscription(db,brandId,userId);
 }
@@ -86,7 +86,7 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
   throw new Error('recharge_quote_changed');
  const id=randomUUID();
  let existing;
- if(workspaceOwnerRechargeEnabled()){
+ if(workspaceOwnerRechargeEnabled(brandId)){
   const reservation=await result(db.rpc('reserve_workspace_owner_recharge',{
    p_brand:brandId,p_actor:userId,p_recharge:id,p_net:price.netPaise,p_tax:price.taxPaise,p_total:price.totalPaise
   }));
@@ -200,7 +200,7 @@ async function reconcileOpenRecharge(deps){
   .eq('brand_id',brandId).eq('status','order_created').maybeSingle());
  const report={recovered:0,pending:0,errors:0};
  if(!row)return report;
- const readSubscription=()=>workspaceOwnerRechargeEnabled()
+ const readSubscription=()=>workspaceOwnerRechargeEnabled(brandId)
   ? result(deps.db.from('billing_subscriptions').select('id').eq('brand_id',brandId).maybeSingle())
   : ownerSubscription(deps.db,brandId,row.owner_user_id);
  if((row.review_required && !canInspectRefund(row))||!await readSubscription()){

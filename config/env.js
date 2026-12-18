@@ -93,4 +93,10 @@ function validateEnv() {
   }
 }
 
-module.exports = { getNodeEnv, isProduction, isDemoAuthAllowed, getAllowedOrigins, isBillingTestDatabaseConfigured, validateEnv };
+function workspaceTransferEnabled(env = process.env, brandId) {
+  if (env.NODE_ENV === "production" || env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED !== "true") return false;
+  const scope = env.WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND;
+  return scope === undefined || (/^[a-z0-9-]{1,60}$/.test(scope) && (brandId === undefined || brandId === scope));
+}
+
+module.exports = { getNodeEnv, isProduction, isDemoAuthAllowed, getAllowedOrigins, isBillingTestDatabaseConfigured, workspaceTransferEnabled, validateEnv };
