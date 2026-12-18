@@ -319,20 +319,35 @@ begin
      or public.claim_workspace_manual_reply(
       'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('b',64))->>'status'
       is distinct from 'request_conflict' then raise exception 'Reply deduplication or serialization failed'; end if;
-  if not public.finish_workspace_manual_reply('team-test-a', operation_id, 'team-new-owner', 'fixture-message')
+  if not public.finish_workspace_manual_reply('team-test-a', operation_id, 'team-new-owner', 'fixture-message', 'Verified fixture reply')
     or public.claim_workspace_manual_reply(
       'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('a',64))->>'messageId'
       is distinct from 'fixture-message' then raise exception 'Verified provider acceptance was not replayable'; end if;
   if public.claim_workspace_manual_reply(
       'team-test-a', 'whatsapp', 'customer', competing_id, 'team-new-owner', repeat('b',64))->>'status'
       is distinct from 'claimed'
-     or not public.finish_workspace_manual_reply('team-test-a', competing_id, 'team-new-owner', null)
+     or not public.finish_workspace_manual_reply('team-test-a', competing_id, 'team-new-owner', null, null)
      or public.claim_workspace_manual_reply(
       'team-test-a', 'whatsapp', 'customer', competing_id, 'team-new-owner', repeat('b',64))->>'status'
       is distinct from 'uncertain'
-     or has_function_privilege('authenticated', 'public.finish_workspace_manual_reply(text,uuid,text,text)', 'execute') then
+     or has_function_privilege('authenticated', 'public.finish_workspace_manual_reply(text,uuid,text,text,text)', 'execute') then
     raise exception 'Uncertain reply was replayed or direct access allowed';
   end if;
 end $$;
+do $$
+begin
+  if not public.finish_workspace_manual_reply(
+      'team-test-a', '2c0b68d6-2396-4adc-ae7e-027f0228ae60', 'team-new-owner', 'fixture-message', 'Verified fixture reply') then
+    raise exception 'Verified reply finalization was not replayable';
+  end if;
+end $$;
 reset role;
+do $$
+begin
+  if (select count(*) from public.chat_logs where brand_id = 'team-test-a'
+      and provider_message_id = 'fixture-message' and actor_user_id = 'team-new-owner'
+      and reply = 'Verified fixture reply') <> 1 then
+    raise exception 'Verified reply did not persist one attributed transcript';
+  end if;
+end $$;
 rollback;

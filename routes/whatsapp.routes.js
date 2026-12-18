@@ -234,7 +234,8 @@ router.post(
       });
       const messageIdFrom = (result) => result?.messages?.[0]?.id || null;
       let providerMessageId;
-      if (manualReplyReservationsEnabled()) {
+      const reservedSend = manualReplyReservationsEnabled();
+      if (reservedSend) {
         try {
           const result = await dispatchWorkspaceManualReply({
             brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId,
@@ -263,7 +264,7 @@ router.post(
       // which is also what keeps this row from counting as customer
       // activity in getLastCustomerMessageTimestamp() above.
       try {
-        await appendChatLog({
+        if (!reservedSend) await appendChatLog({
           brandId,
           customerId: to,
           channel: 'whatsapp',

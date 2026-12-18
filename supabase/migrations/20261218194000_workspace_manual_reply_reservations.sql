@@ -73,26 +73,44 @@ end;
 $$;
 
 create function public.finish_workspace_manual_reply(
-  p_brand text, p_request uuid, p_actor text, p_message_id text
+  p_brand text, p_request uuid, p_actor text, p_message_id text, p_text text
 )
 returns boolean language plpgsql security definer set search_path = '' as $$
+declare
+  reservation public.workspace_manual_reply_reservations%rowtype;
 begin
-  if p_message_id is not null and length(btrim(p_message_id)) not between 1 and 250 then
-    return false;
+  if p_message_id is not null and (
+    length(btrim(p_message_id)) not between 1 and 250
+    or coalesce(length(btrim(p_text)), 0) not between 1 and 4096
+  ) then return false; end if;
+
+  select * into reservation from public.workspace_manual_reply_reservations
+  where brand_id = p_brand and request_id = p_request and actor_user_id = p_actor for update;
+  if not found then return false; end if;
+  if reservation.state = 'accepted' then
+    return reservation.provider_message_id is not distinct from p_message_id;
   end if;
+
+  if p_message_id is not null then
+    insert into public.chat_logs
+      (brand_id, customer_id, channel, message, reply, detected_intent, source, knowledge_confidence,
+       knowledge_citations, provider_message_id, actor_user_id)
+    values
+      (reservation.brand_id, reservation.customer_id, reservation.channel, '', p_text, 'human_reply',
+       'human_agent', 0, '[]'::jsonb, p_message_id, reservation.actor_user_id);
+  end if;
+
   update public.workspace_manual_reply_reservations
   set state = case when p_message_id is null then 'uncertain' else 'accepted' end,
-    provider_message_id = p_message_id,
-    finished_at = clock_timestamp()
-  where brand_id = p_brand and request_id = p_request and actor_user_id = p_actor
-    and state in ('dispatching', 'uncertain');
-  return found;
+    provider_message_id = p_message_id, finished_at = clock_timestamp()
+  where brand_id = p_brand and request_id = p_request;
+  return true;
 end;
 $$;
 
 revoke all on function public.claim_workspace_manual_reply(text, text, text, uuid, text, text),
-  public.finish_workspace_manual_reply(text, uuid, text, text)
+  public.finish_workspace_manual_reply(text, uuid, text, text, text)
   from public, anon, authenticated, service_role;
 grant execute on function public.claim_workspace_manual_reply(text, text, text, uuid, text, text),
-  public.finish_workspace_manual_reply(text, uuid, text, text)
+  public.finish_workspace_manual_reply(text, uuid, text, text, text)
   to service_role;

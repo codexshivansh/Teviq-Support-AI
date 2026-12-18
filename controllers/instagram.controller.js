@@ -98,7 +98,8 @@ async function sendManualReply(req, res) {
   });
   const messageIdFrom = (result) => result?.message_id || result?.message?.mid || result?.messageId || null;
   let providerMessageId;
-  if (manualReplyReservationsEnabled()) {
+  const reservedSend = manualReplyReservationsEnabled();
+  if (reservedSend) {
     try {
       const result = await dispatchWorkspaceManualReply({
         brandId: brand.brandId, channel: "instagram", customerId, actorId: req.auth.userId,
@@ -124,7 +125,7 @@ async function sendManualReply(req, res) {
   }).catch(() => {});
 
   try {
-    await appendChatLog({
+    if (!reservedSend) await appendChatLog({
       brandId: brand.brandId,
       customerId,
       channel: "instagram",

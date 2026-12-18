@@ -96,6 +96,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0015_add_chat_logs_fallback_and_timing.sql',
   '0016_add_channel_to_chat_logs.sql',
   '0030_add_conversation_handoffs.sql',
+  '0032_add_support_data_erasure.sql',
   '0035_add_chat_log_provider_message_id.sql',
   '0044_workspace_setup_progress.sql',
   '0050_verify_setup_ai_reply.sql',
@@ -112,7 +113,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218191000_workspace_invitation_email_outbox.sql',
   '20261218192000_workspace_invitation_email_worker.sql',
   '20261218193000_workspace_invitation_email_status.sql',
-  '20261218194000_workspace_manual_reply_reservations.sql'
+  '20261218194000_workspace_manual_reply_reservations.sql',
+  '20261218195000_include_manual_replies_in_support_erasure.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }

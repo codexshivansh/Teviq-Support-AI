@@ -22,6 +22,7 @@ function dispatchError(code, statusCode) {
 async function dispatchWorkspaceManualReply({ brandId, channel, customerId, actorId, requestId, text, send, messageIdFrom },
   { env = process.env, connect = createClient } = {}) {
   if (typeof requestId !== "string" || !uuid.test(requestId)) throw dispatchError("invalid_reply_request", 400);
+  if (typeof text !== "string" || !text.trim() || text.length > 4096) throw dispatchError("invalid_reply_request", 400);
   const key = env.WORKSPACE_MANUAL_REPLY_HASH_KEY;
   if (!manualReplyReservationsEnabled(env) || !isBillingTestDatabaseConfigured(env, { allowLoopback: true }) ||
       !env.SUPABASE_SERVICE_ROLE_KEY || !key || key.length < 32) {
@@ -40,7 +41,7 @@ async function dispatchWorkspaceManualReply({ brandId, channel, customerId, acto
 
   function finish(messageId) {
     return db.rpc("finish_workspace_manual_reply", {
-      p_brand: brandId, p_request: requestId, p_actor: actorId, p_message_id: messageId
+      p_brand: brandId, p_request: requestId, p_actor: actorId, p_message_id: messageId, p_text: messageId ? text : null
     });
   }
 
@@ -55,7 +56,8 @@ async function dispatchWorkspaceManualReply({ brandId, channel, customerId, acto
     await finish(null).catch(() => {});
     throw dispatchError("uncertain", 409);
   }
-  const confirmed = await finish(messageId).catch(() => null);
+  let confirmed = await finish(messageId).catch(() => null);
+  if (!confirmed || confirmed.error) confirmed = await finish(messageId).catch(() => null);
   if (confirmed?.error || confirmed?.data !== true) throw dispatchError("uncertain", 409);
   return { messageId, replayed: false };
 }
