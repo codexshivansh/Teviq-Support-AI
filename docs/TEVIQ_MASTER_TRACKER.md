@@ -294,3 +294,5 @@ Goal 2 hosted Workspace Admin verification passed for operational settings and K
 Goal 2 hosted staff access verified the trial, review and expiry boundaries with a continuous authenticated session. Isolated staging rollback verified the real grace resolver and staff authorization against synthetic renewal evidence. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 dashboard staging candidate `153a637` aligns Knowledge controls with delegated read permissions. Local Brave verified full read-only content for Manager and Viewer and retained Admin editing. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave verified complete read-only Knowledge content for delegated Manager and Viewer roles, HTTP write denial, grant revocation and Admin editor visibility. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
