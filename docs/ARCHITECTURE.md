@@ -272,3 +272,8 @@ Flow:
 Analytics persist in Supabase `chat_logs`. Each chat stores timestamp, brand, customer, message, intent, escalation, source, reply, knowledge confidence/citations, fallback flag, and response time.
 
 The dashboard analytics and conversations pages query protected brand-scoped APIs backed by this table. A true resolution/CSAT event is still future work.
+
+
+## Regional commercial catalog and channel capacity
+
+The [Final Commercial Amendment](TEVIQ_FINAL_COMMERCIAL_AMENDMENT.txt) governs Goal 3 pricing and commercial entitlements. Goal 2 role authorization stays independent of plan channel selection. Goal 3 layers an atomic workspace slot reservation over the existing channel action checks and uses versioned effective entitlements. Existing contracts and channel history are preserved. See the [Goal 3 architecture decisions and acceptance matrix](GLOBAL_COMMERCE_IMPLEMENTATION.md) and [migration and switching approval items](TEVIQ_FOUNDER_ACTIONS.md).

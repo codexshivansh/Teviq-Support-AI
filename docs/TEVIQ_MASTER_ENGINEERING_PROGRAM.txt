@@ -1,3 +1,5 @@
+Authority note: The founder-approved Final Commercial Amendment in TEVIQ_FINAL_COMMERCIAL_AMENDMENT.txt supersedes conflicting commercial pricing and channel entitlement requirements. All other requirements below remain authoritative. Continue Goal 2 at the existing checkpoint. Implement the amendment during Goal 3. Existing customer contracts and production activation require separate explicit founder approval.
+
 Teviq Master Engineering Program
 Final Codex prompt | Three sequential goals | Staging-first execution
 1. Mission and execution sequence
