@@ -1,12 +1,11 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
-const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
 const {requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
 const {readOwnerSubscription}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
-router.get('/:brandId/access',requireBrandAccess,async(req,res)=>{
+router.get('/:brandId/access',requireWorkspacePermission('subscription.entitlements'),async(req,res)=>{
  if(req.auth?.sessionType==='demo')return res.json({mode:'demo',features:null});
  if(!req.auth?.userId)return res.sendStatus(403);
  if(!service.enabled())return res.json({mode:'manual',features:null});

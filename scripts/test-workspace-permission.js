@@ -58,6 +58,7 @@ async function main() {
     assert.equal((await check("conversation.handoff")).status, analyticsAllowed ? 200 : 403);
     assert.equal((await check("knowledge.read")).status, knowledgeAllowed ? 200 : 403);
     assert.equal((await check("knowledge.write")).status, knowledgeAllowed ? 200 : 403);
+    assert.equal((await check("subscription.entitlements")).status, candidate && candidate !== "teviq_admin" ? 200 : 403);
     assert.deepEqual(await check("billing.owner"), { status: candidate === "owner" ? 200 : 403, cache: "private, no-store" });
   }
 
