@@ -146,6 +146,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/0028_add_channel_message_inbox.sql', 'utf8'));
  for (const migration of [
   '20261218221000_platform_team_audit_directory.sql',
   '20261218222000_platform_team_invitations.sql',
@@ -157,7 +158,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218232000_workspace_downgrade_activity.sql',
   '20261218233000_preserve_workspace_invitation_expiry.sql',
   '20261218234000_filter_platform_team_members.sql',
-  '20261218235000_platform_team_member_counts.sql'
+  '20261218235000_platform_team_member_counts.sql',
+  '20261219000000_add_scoped_platform_inbox_diagnostics.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }

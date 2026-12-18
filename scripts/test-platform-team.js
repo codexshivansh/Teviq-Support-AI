@@ -115,6 +115,7 @@ async function main() {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
           websiteInstallationConfirmed: true, whatsappConnected: false, instagramConnected: true,
+          inboxReview: { whatsapp: false, instagram: true, hidden: "fixture-secret" },
           providerCredential: "fixture-secret"
         } : null };
       }
@@ -176,6 +177,11 @@ async function main() {
       name: "read_platform_workspace_setup_status", args: { p_actor: "actor", p_brand_id: "assigned" }
     });
     assert.equal((await fetch(`${base}/workspaces/unassigned/setup`)).status, 403);
+    httpRole = "technical_admin";
+    const diagnostics = await (await fetch(`${base}/workspaces/assigned/setup`)).json();
+    assert.deepEqual(diagnostics.inboxReview, { whatsapp: false, instagram: true });
+    assert.equal(JSON.stringify(diagnostics).includes("fixture-secret"), false);
+    httpRole = "support_staff";
     const grant = () => fetch(`${base}/workspace-scopes`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ memberId: "operator", brandId: "assigned", expiresAt: "2030-01-01T00:00:00.000Z",

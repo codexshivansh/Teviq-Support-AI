@@ -176,7 +176,11 @@ function createPlatformTeamRouter({
           || typeof data.instagramConnected !== "boolean") {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
+      const review = data.inboxReview;
+      const showReview = ["platform_owner", "technical_admin"].includes(req.platformTeamRole) &&
+        typeof review?.whatsapp === "boolean" && typeof review.instagram === "boolean";
       return res.json({
+        ...(showReview ? { inboxReview: { whatsapp: review.whatsapp, instagram: review.instagram } } : {}),
         brandId, name: data.name, scopeExpiresAt: data.scopeExpiresAt,
         websiteInstallationConfirmed: data.websiteInstallationConfirmed,
         whatsappConnected: data.whatsappConnected, instagramConnected: data.instagramConnected
