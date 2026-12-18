@@ -40,6 +40,9 @@ const db={
     const owner=filters.find(([key])=>key==='owner_user_id')?.[1];
     let data=null;
     if(brand==='a'&&table==='billing_subscriptions'&&owner==='owner-a')data=subscription;
+    if(brand==='a'&&table==='billing_subscriptions'&&owner===undefined&&
+     filters.some(([key,value])=>key==='workspace.claim.owner_user_id'&&value==='new-owner')&&
+     filters.some(([key,value])=>key==='workspace.is_active'&&value===true))data=subscription;
     if(brand==='a'&&table==='ai_usage_cycles'&&
      Date.parse(cycle.period_start)<=now&&Date.parse(cycle.period_end)>now)data=cycle;
     if(brand==='a'&&table==='ai_credit_accounts')data={available_subpaise:'9007199254740993',
@@ -82,6 +85,12 @@ const db={
  assert.equal(state.spendingCaps.dailyCapSubpaise,'0');
  assert.equal(state.prepaidSpendHold,false);
  assert.equal(state.transactions[0].amount_subpaise,'-9007199254740993');
+ process.env.WORKSPACE_TEAM_STAGING_ENABLED='true';
+ await assert.rejects(wallet.summary({brandId:'a',userId:'owner-a'},{db}),/subscription_not_found/);
+ const transferred=await wallet.summary({brandId:'a',userId:'new-owner'},{db});
+ assert.deepEqual(transferred.balance,state.balance);
+ assert.deepEqual(transferred.usageAlerts,state.usageAlerts);
+ delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
  cycle.period_end=new Date(now-1000).toISOString();
  subscription.paid_until=cycle.period_end;
  db.rpc=(name,args)=>{

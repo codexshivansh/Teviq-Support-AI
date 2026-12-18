@@ -1,3 +1,4 @@
+const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
 const {createClient}=require('@supabase/supabase-js');
 const {configuredIndianWalletRate}=require('./walletPricing.service');
 const {enabledForBrand:walletRechargeEnabled,quote:quoteRecharge}=require('./walletRecharge.service');
@@ -15,9 +16,7 @@ function integerString(value){
 }
 async function summary({brandId,userId},deps=dependencies()){
  const {db}=deps;
- const subscription=await result(db.from('billing_subscriptions')
-  .select('id,paid_until,plan_version').eq('brand_id',brandId)
-  .eq('owner_user_id',userId).maybeSingle());
+ const subscription=await result(readOwnerSubscription(db,{brandId,userId},'id,paid_until,plan_version,owner_user_id'));
  if(!subscription)throw new Error('subscription_not_found');
  const now=Date.now();
  const [account,activeCycle,policy,ledger,recharges,spendHold,alerts]=await Promise.all([
@@ -34,7 +33,7 @@ async function summary({brandId,userId},deps=dependencies()){
    .eq('brand_id',brandId).order('created_at',{ascending:false}).limit(20)),
   result(db.from('ai_wallet_recharges').select('id').eq('brand_id',brandId)
    .eq('status','paid').eq('review_required',true).limit(1).maybeSingle()),
-  result(db.rpc('recent_wallet_usage_alerts',{p_brand:brandId,p_owner:userId}))
+  result(db.rpc('recent_wallet_usage_alerts',{p_brand:brandId,p_owner:subscription.owner_user_id??userId}))
  ]);
  const allowed=activeCycle && (await Promise.all(['widget','whatsapp','instagram'].map(channel=>
   result(db.rpc('billing_channel_allowed',{p_brand:brandId,p_channel:channel}))))).some(Boolean);

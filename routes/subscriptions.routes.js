@@ -1,7 +1,8 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
-const {requireWorkspacePermission,isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
+const {requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
+const {readOwnerSubscription}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
@@ -37,22 +38,11 @@ router.get('/:brandId/retention',async(req,res)=>{
   return res.json({retention});
  }catch{return res.status(503).json({message:'Could not load the workspace retention status.'});}
 });
-function ownerSubscriptionRead(db, req, columns){
- const brandId=req.params.brandId;
- const userId=req.auth.userId;
- if(!isWorkspaceTeamMode()){
-  return db.from('billing_subscriptions').select(columns)
-   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle();
- }
- return db.from('billing_subscriptions')
-  .select(`${columns},workspace:brands!billing_subscriptions_brand_id_fkey!inner(is_active,claim:client_workspace_owners!client_workspace_owners_brand_id_fkey!inner(owner_user_id))`)
-  .eq('brand_id',brandId).eq('workspace.is_active',true).eq('workspace.claim.owner_user_id',userId).maybeSingle();
-}
 router.get('/:brandId',async(req,res)=>{
  try{
   const {db}=service.dependencies();
   const owner={brandId:req.params.brandId,userId:req.auth.userId};
-  const s=await service.result(ownerSubscriptionRead(db,req,'*'));
+  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'*'));
   const trialEligibility=owner.brandId==='teviq' || s?.access_started_at || s?.paid_until ? null
    : await service.trialEligibility(db,owner);
   res.set('Cache-Control','no-store');
@@ -61,7 +51,7 @@ router.get('/:brandId',async(req,res)=>{
 });
 router.get('/:brandId/renewal',async(req,res)=>{try{
  const {db}=service.dependencies();
- const s=await service.result(ownerSubscriptionRead(db,req,'id'));
+ const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id'));
  res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT,downgradeConsentVersion:renewal.downgradeEnabled()?renewal.DOWNGRADE_CONSENT:null,activeDowngradeConsentVersion:renewal.activeDowngradeEnabled()?renewal.ACTIVE_DOWNGRADE_CONSENT:null,reactivationConsentVersion:renewal.reactivationEnabled()?renewal.REACTIVATION_CONSENT:null});
 }catch{res.status(503).json({message:'Could not load renewal status.'});}});
 router.get('/:brandId/renewal/recovery',async(req,res)=>{
@@ -92,7 +82,7 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
  res.set('Cache-Control','no-store');
  try{
   const {db}=service.dependencies();
-  const s=await service.result(ownerSubscriptionRead(db,req,'*'));
+  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'*'));
   if(!s)return res.sendStatus(404);
   const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
   const period=target && target.id!==s.plan_version && s.paid_until
@@ -109,7 +99,7 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
 router.get('/:brandId/spending-caps',async(req,res)=>{
  try{
   const {db}=service.dependencies();
-  const owner=await service.result(ownerSubscriptionRead(db,req,'id'));
+  const owner=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id'));
   if(!owner)return res.sendStatus(404);
   const policy=await service.result(db.from('ai_spending_policies')
    .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
@@ -145,7 +135,7 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
 router.get('/:brandId/payments',async(req,res)=>{
  try{
   const {db,gateway}=service.dependencies();
-  const s=await service.result(ownerSubscriptionRead(db,req,'id,currency,provider_subscription_id'));
+  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id,currency,provider_subscription_id'));
   if(!s)return res.json({payments:[]});
   const rows=await service.result(db.from('billing_subscription_payments').select('payment_id,invoice_id,provider_subscription_id,amount_paise,period_start,period_end,created_at').eq('subscription_id',s.id).order('created_at',{ascending:false}).limit(50));
   const mandateIds=[...new Set((rows||[]).map(row=>row.provider_subscription_id).filter(Boolean))];

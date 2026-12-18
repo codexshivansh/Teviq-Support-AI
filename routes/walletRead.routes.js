@@ -1,6 +1,7 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
-const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
+const {requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
+const requireBillingOwner=requireWorkspacePermission('billing.owner');
 const wallet=require('../services/walletRead.service');
 const analytics=require('../services/walletAnalytics.service');
 router.use((req,res,next)=>{
@@ -9,7 +10,7 @@ router.use((req,res,next)=>{
  next();
 });
 router.use(rateLimit({windowMs:60000,limit:60,standardHeaders:true,legacyHeaders:false}));
-router.get('/:brandId/summary',requireBrandAccess,async(req,res)=>{
+router.get('/:brandId/summary',requireBillingOwner,async(req,res)=>{
  try{return res.json({wallet:await wallet.summary({brandId:req.params.brandId,
   userId:req.auth.userId})});}
  catch(error){
@@ -17,7 +18,7 @@ router.get('/:brandId/summary',requireBrandAccess,async(req,res)=>{
   return res.status(503).json({message:'Could not load wallet summary.'});
  }
 });
-router.get('/:brandId/analytics',requireBrandAccess,async(req,res)=>{
+router.get('/:brandId/analytics',requireBillingOwner,async(req,res)=>{
  try{return res.json({analytics:await analytics.analytics({brandId:req.params.brandId,
   userId:req.auth.userId,from:req.query.from,to:req.query.to})});}
  catch(error){

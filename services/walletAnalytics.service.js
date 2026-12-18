@@ -1,3 +1,4 @@
+const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
 const {createClient}=require('@supabase/supabase-js');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
@@ -19,8 +20,7 @@ function dates(from,to){
 async function analytics({brandId,userId,from,to},deps=dependencies()){
  dates(from,to);
  const {db}=deps;
- const owner=await db.from('billing_subscriptions').select('id')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle();
+ const owner=await readOwnerSubscription(db,{brandId,userId},'id');
  if(owner.error)throw owner.error;
  if(!owner.data)throw new Error('subscription_not_found');
  const channels={widget:0n,whatsapp:0n,instagram:0n,unattributed:0n};
