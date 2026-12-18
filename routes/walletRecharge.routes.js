@@ -1,6 +1,6 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
-const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
+const {requireWorkspacePermission,isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
 const wallet=require('../services/walletRecharge.service');
 
 router.use('/:brandId',(req,res,next)=>{
@@ -10,7 +10,7 @@ router.use('/:brandId',(req,res,next)=>{
  next();
 });
 router.use(rateLimit({windowMs:60000,limit:20,standardHeaders:true,legacyHeaders:false}));
-router.use('/:brandId',requireBrandAccess);
+router.use('/:brandId',requireWorkspacePermission('billing.owner'));
 router.get('/:brandId/quote',async(req,res)=>{
  if(!/^\d+$/.test(req.query.netPaise||''))return res.status(400).json({message:'Enter a valid recharge amount.'});
  try{
@@ -44,10 +44,15 @@ router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
  if(!/^[0-9a-f-]{36}$/i.test(req.params.rechargeId))return res.sendStatus(400);
  try{
   const deps=wallet.dependencies();
-  const subscription=await wallet.ownerSubscription(deps.db,req.params.brandId,req.auth.userId);
-  if(!subscription)return res.sendStatus(404);
-  const row=await wallet.refresh({brandId:req.params.brandId,userId:req.auth.userId,
-   rechargeId:req.params.rechargeId},deps);
+  const target={brandId:req.params.brandId,userId:req.auth.userId,rechargeId:req.params.rechargeId};
+  let row;
+  if(isWorkspaceTeamMode()){
+   row=await wallet.refreshForWorkspaceOwner(target,deps);
+  }else{
+   const subscription=await wallet.ownerSubscription(deps.db,target.brandId,target.userId);
+   if(!subscription)return res.sendStatus(404);
+   row=await wallet.refresh(target,deps);
+  }
   return res.json({recharge:{id:row.id,status:row.status,netPaise:row.net_paise,
    taxPaise:row.tax_paise,totalPaise:row.total_paise,currency:row.currency,
    paidAt:row.paid_at||null,refundedAt:row.refund_reversed_at||row.uncredited_refunded_at||null,

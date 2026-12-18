@@ -48,7 +48,9 @@ const db={
     if(table==='billing_subscriptions')return Promise.resolve({data:filters.every(([k,v])=>subscription[k]===v)?subscription:null,error:null}).then(resolve);
     if(table!=='ai_wallet_recharges')throw new Error(`Unexpected table ${table}`);
     if(action==='insert')recharge={...payload,created_at:new Date().toISOString()};
-    const matches=recharge&&filters.every(([k,v])=>Array.isArray(v)?v.includes(recharge[k]):recharge[k]===v);
+    const matches=recharge&&filters.every(([k,v])=>k==='workspace.is_active'?v===true:
+     k==='workspace.claim.owner_user_id'?v==='new-owner':
+     Array.isArray(v)?v.includes(recharge[k]):recharge[k]===v);
     if(action==='update'&&matches)recharge={...recharge,...payload};
     const data=matches?recharge:null;
     return Promise.resolve({data,error:null}).then(resolve);
@@ -191,6 +193,11 @@ const gateway={
  assert.deepEqual(await wallet.reconcileOpenRecharge(deps),{...empty,recovered:1});
  assert.deepEqual(await wallet.reconcileOpenRecharge(deps),empty);
  assert.equal(closureAttempts,1);
+ await assert.rejects(wallet.refreshForWorkspaceOwner({brandId:'a',userId:'owner-a',rechargeId:recharge.id},deps),/recharge_not_found/);
+ await assert.rejects(wallet.refreshForWorkspaceOwner({brandId:'b',userId:'new-owner',rechargeId:recharge.id},deps),/recharge_not_found/);
+ const currentOwnerRecharge=await wallet.refreshForWorkspaceOwner({brandId:'a',userId:'new-owner',rechargeId:recharge.id},deps);
+ assert.equal(currentOwnerRecharge.status,'refunded');
+ assert.equal(currentOwnerRecharge.owner_user_id,'owner-a');
  const refunded=await wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:recharge.id,expectedPaymentId:'pay_fixture'},deps);
  assert.equal(refunded.status,'refunded');
  assert.ok(refunded.uncredited_refunded_at);

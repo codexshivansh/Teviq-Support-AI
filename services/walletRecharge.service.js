@@ -101,10 +101,19 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
  return saved;
 }
 async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=dependencies()){
- const {db,gateway}=deps;
- if(expectedPaymentId!=null&&!PAYMENT_ID.test(expectedPaymentId))throw new Error('invalid_recharge_payment_id');
- const row=await result(db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
+ const row=await result(deps.db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ return reconcileRecharge(row,expectedPaymentId,deps);
+}
+async function refreshForWorkspaceOwner({brandId,userId,rechargeId},deps=dependencies()){
+ const row=await result(deps.db.from('ai_wallet_recharges')
+  .select('*,workspace:brands!ai_wallet_recharges_brand_id_fkey!inner(is_active,claim:client_workspace_owners!client_workspace_owners_brand_id_fkey!inner(owner_user_id))')
+  .eq('id',rechargeId).eq('brand_id',brandId).eq('workspace.is_active',true)
+  .eq('workspace.claim.owner_user_id',userId).maybeSingle());
+ return reconcileRecharge(row,null,deps);
+}
+async function reconcileRecharge(row,expectedPaymentId,{db,gateway}){
+ if(expectedPaymentId!=null&&!PAYMENT_ID.test(expectedPaymentId))throw new Error('invalid_recharge_payment_id');
  if(!row)throw new Error('recharge_not_found');
  if(row.review_required && !canInspectRefund(row) && row.status!=='refunded')throw new Error('recharge_requires_review');
  if(row.refund_reversed_at || row.status==='refunded'){
@@ -148,7 +157,7 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
     payment.amount!==row.total_paise||payment.currency!==row.currency)
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
  if(row.status==='order_created' && payment.status==='refunded' && payment.refund_status==='full' &&
-    payment.amount_refunded===payment.amount)return closeRefundedRecharge(row,payment,deps);
+    payment.amount_refunded===payment.amount)return closeRefundedRecharge(row,payment,{db,gateway});
  if(candidate.status==='refunded'||candidate.amount_refunded!==0||payment.amount_refunded!==0||payment.refund_status!==null)
   await requireReview(db,row,'captured_payment_mismatch_or_refund');
  if(row.review_required)throw new Error('recharge_requires_review');
@@ -158,7 +167,7 @@ async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=depend
   if(row.provider_payment_id!==payment.id)await requireReview(db,row,'payment_identity_changed');
   return row;
  }
- await result(db.rpc('post_verified_wallet_recharge',{p_recharge:row.id,p_brand:brandId,
+ await result(db.rpc('post_verified_wallet_recharge',{p_recharge:row.id,p_brand:row.brand_id,
   p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency}));
  return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());
 }
@@ -185,4 +194,4 @@ async function reconcileOpenRecharge(deps){
  }
  return report;
 }
-module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,ownerSubscription,ensureRechargeEligible,reconcileOpenRecharge};
+module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,refreshForWorkspaceOwner,ownerSubscription,ensureRechargeEligible,reconcileOpenRecharge};
