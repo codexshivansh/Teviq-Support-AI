@@ -1,3 +1,4 @@
+const { assertCanConnectWorkspaceChannel } = require("../../services/workspaceChannelOwnership.service");
 const crypto = require("crypto");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const { getShopifyConfig } = require("./shopifyConfig");
@@ -154,12 +155,22 @@ async function completeOauth(query) {
     throw error;
   }
 
+  const recheckWorkspaceOwner = async () => {
+    try {
+      await assertCanConnectWorkspaceChannel(oauthState.brand_id, oauthState.clerk_user_id);
+    } catch (error) {
+      error.returnPath = oauthState.return_path;
+      throw error;
+    }
+  };
+  await recheckWorkspaceOwner();
   const tokenData = await exchangeAuthorizationCode({ shopDomain, code });
   const summary = await shopifyAdminProvider.getSummaryWithToken({
     shopDomain,
     accessToken: tokenData.access_token
   });
   const now = new Date().toISOString();
+  await recheckWorkspaceOwner();
   let connection = await connectionStore.upsertConnection({
     brand_id: oauthState.brand_id,
     shop_domain: shopDomain,
