@@ -266,3 +266,5 @@ Goal 2 dashboard staging candidate `bb346b4` clears standalone protected Team vi
 Goal 2 hosted Team activity verified separation across two real Clerk Development sessions using sign-out and sign-in. Clerk rejected a second concurrent session in that browser. The controlled local regression covers the in-place account-switch behavior. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 Team activity now loads older history using recipient-scoped cursors. Isolated staging passed the database rollback fixture, and local HTTP, integrated lifecycle and browser regression passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave Team activity pagination passed for older rows, persistent read receipts and cross-recipient cursor and mutation denial. Razorpay ticket #22437699 still shows only acknowledgment. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
