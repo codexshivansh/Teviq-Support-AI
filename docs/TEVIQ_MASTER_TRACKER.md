@@ -272,3 +272,5 @@ Goal 2 hosted Brave Team activity pagination passed for older rows, persistent r
 Goal 2 hosted Brave inbox teammate filtering passed for two teammates and unassigned. Signed-in API checks verified assigned-only agent reads and denied cross-teammate and cross-workspace filter requests. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave reassignment passed for immediate API enforcement, live agent inbox removal and restoration, owner audit attribution and agent mutation denial. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave Website takeover and resume passed for persistence, exact actor/thread audit and denied agent and cross-workspace mutations. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
