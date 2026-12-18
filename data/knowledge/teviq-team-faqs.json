@@ -1,0 +1,32 @@
+[
+  {
+    "question": "How many team seats does each Teviq plan include?",
+    "answer": "Starter includes 3 total seats, Standard includes 5, and Growth includes 10. The workspace owner counts as one seat. A pending invitation reserves a seat until it expires, is revoked, or becomes a membership when accepted. Check Workspace Team for available seats.",
+    "tags": ["team", "seats"]
+  },
+  {
+    "question": "How do I accept a team invitation?",
+    "answer": "Sign in with the verified email address used for the invitation. Open the invitation page and use the latest code within 48 hours. A replacement code invalidates the previous code. If an invitation expires or is revoked, ask the owner for a new invitation.",
+    "tags": ["team", "invitations"]
+  },
+  {
+    "question": "Does each teammate need a separate subscription?",
+    "answer": "Teammates share one workspace subscription, included AI usage and prepaid balance. Teammates do not have to buy a separate subscription. Each teammate signs in with their own account. Billing actions are restricted to the workspace owner.",
+    "tags": ["team", "subscription"]
+  },
+  {
+    "question": "Which conversations can agents see?",
+    "answer": "Workspace roles and conversation assignment control access. Agents see conversations assigned to them. Messaging replies are also subject to the channel connection, reply window and workspace access rules.",
+    "tags": ["team", "assignment"]
+  },
+  {
+    "question": "What happens to team seats during a plan downgrade?",
+    "answer": "Before an eligible downgrade takes effect, the owner can select which teammates to retain. The current seat allocation applies until the downgrade is verified and effective. Teammates above the new limit can lose access. The workspace keeps its conversation history.",
+    "tags": ["team", "downgrade"]
+  },
+  {
+    "question": "How do I reactivate a suspended teammate?",
+    "answer": "The workspace owner can reactivate a suspended teammate when the current eligible paid plan has an available seat. Check Workspace Team for active members and pending invitations. Revoking an unused pending invitation releases its reservation.",
+    "tags": ["team", "reactivation"]
+  }
+]
