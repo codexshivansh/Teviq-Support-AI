@@ -246,3 +246,7 @@ Goal 2 hosted browser workspace switching verified owner-to-agent billing denial
 Goal 2 hosted browser suspension verified the next inbox request was denied and polling cleared the open conversation and revoked workspace. The remaining owned workspace loaded automatically, while the original conversation remained in the suspending owner's unassigned queue. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted short-screen mobile acceptance verified scrollable navigation, drawer keyboard focus, workspace switching, role-based billing and assigned inbox visibility in light and dark themes. Synthetic fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted verification passed for scoped subscription support rendering and refresh, as well as the MFA-bound Platform Owner transfer API and the resulting change in authority. Browser transfer controls remain open. Gmail showed the Razorpay acknowledgment only, and the existing local hourly heartbeat was verified active. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Independent Goal 1 read-only follow-up confirmed the stale reservation surfaced by the staging monitor is still in unknown state on Website and has no persisted Groq receipt. It remains held pending reconciliation evidence. The Goal 2 temporary staging gates were restored and verified with fresh MFA.
