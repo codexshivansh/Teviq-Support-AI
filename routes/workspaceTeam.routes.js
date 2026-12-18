@@ -16,6 +16,7 @@ const { workspaceInvitationEmailConfig, encryptInvitationCode } = require("../se
 function createWorkspaceTeamRouter({
   env = process.env,
   connect = createClient,
+  loadTransferSession,
   getClerkUser = (userId) => getClerkClient().users.getUser(userId)
 } = {}) {
   const router = express.Router();
@@ -115,7 +116,7 @@ function createWorkspaceTeamRouter({
     standardHeaders: true,
     legacyHeaders: false
   });
-  const transferSession = requireWorkspaceTransferSession({ env });
+  const transferSession = requireWorkspaceTransferSession({ env, loadSession: loadTransferSession });
   router.get("/:brandId/ownership-transfers/billing-blockers", transferSession, teamMutationLimit, async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     try {
@@ -163,6 +164,44 @@ function createWorkspaceTeamRouter({
       if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
       if (!data) return res.status(403).json({ error: "workspace_transfer_unavailable" });
       return res.status(201).json({ requestId: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.post("/:brandId/ownership-transfers/:requestId/accept", transferSession, teamMutationLimit, async (req, res) => {
+    const { brandId, requestId } = req.params;
+    if (!invitationIdPattern.test(requestId)) {
+      return res.status(400).json({ error: "invalid_transfer_request" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const billing = require("../services/subscriptionBilling.service");
+      const target = { p_brand: brandId, p_actor: req.auth.userId, p_request: requestId };
+      const context = await billing.result(db.rpc("workspace_transfer_acceptance_context", target));
+      if (!context) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      if (context.accepted === true) return res.json({ accepted: true });
+      if (context.blocked !== false) return res.status(409).json({ error: "billing_handoff_required" });
+
+      const checkedAt = new Date().toISOString();
+      const snapshot = context.snapshot;
+      if (snapshot) {
+        const { verifyTransferMandateClosure } = require("../services/billingFinancialEvidence.service");
+        const closed = await verifyTransferMandateClosure({
+          subscription: snapshot.subscription, db, gateway: billing.dependencies().gateway, result: billing.result
+        });
+        if (!closed) return res.status(409).json({ error: "billing_handoff_required" });
+      }
+      const outcome = await billing.result(db.rpc("accept_workspace_ownership_transfer", {
+        ...target,
+        p_fingerprint: snapshot?.fingerprint ?? null,
+        p_checked_at: snapshot ? checkedAt : null
+      }));
+      if (outcome === "accepted") return res.json({ accepted: true });
+      if (["billing_handoff_required", "subscription_billing_state_changed", "wallet_alert_delivery_pending"].includes(outcome)) {
+        return res.status(409).json({ error: outcome });
+      }
+      return res.status(403).json({ error: "workspace_transfer_unavailable" });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });
     }

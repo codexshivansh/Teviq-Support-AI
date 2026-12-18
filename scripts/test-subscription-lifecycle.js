@@ -144,6 +144,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218211000_workspace_transfer_billing_blockers.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -190,6 +191,14 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    "select accept_workspace_ownership_transfer('transfer-test','transfer-successor',$1,$2,$3) as outcome",
    [transferId,fingerprint,checkedAt])).rows[0].outcome;
  const digestBeforeChange=await paidDigest();
+ const transferContext=async (brand,actor)=>(await db.query(
+   'select workspace_transfer_acceptance_context($1,$2,$3) as context',[brand,actor,transferId])).rows[0].context;
+ assert.equal(await transferContext('transfer-test','transfer-original'),null);
+ assert.equal(await transferContext('transfer-other','transfer-successor'),null);
+ const pendingContext=await transferContext('transfer-test','transfer-successor');
+ assert.equal(pendingContext.blocked,false);
+ assert.equal(pendingContext.snapshot.fingerprint,digestBeforeChange);
+
  const checkedAt=new Date(Date.now()-1000);
  assert.equal(await acceptPaid(digestBeforeChange,new Date(Date.now()-180000)),'billing_handoff_required');
  await db.exec("update billing_subscriptions set consent_version='changed' where brand_id='transfer-test'");
@@ -199,6 +208,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await acceptPaid(freshDigest,checkedAt),'billing_handoff_required');
  await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='transfer-test'");
  assert.equal(await acceptPaid(freshDigest,checkedAt),'accepted');
+ assert.deepEqual(await transferContext('transfer-test','transfer-successor'),{accepted:true});
+ assert.equal((await db.query(`select has_function_privilege('authenticated',
+   'public.workspace_transfer_acceptance_context(text,text,uuid)','execute') as allowed`)).rows[0].allowed,false);
  assert.equal((await db.query('select accepted_billing_fingerprint from workspace_ownership_transfer_requests where id=$1',
    [transferId])).rows[0].accepted_billing_fingerprint,freshDigest);
  assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='transfer-test'"))

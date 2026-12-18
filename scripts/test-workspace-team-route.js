@@ -44,14 +44,25 @@ async function main() {
   let issuedHash;
   let calls = 0;
   let rpcUnavailable = false;
+  let transferContext = null;
+  let acceptedTransfers = 0;
   const app = express();
   app.use(express.json());
   app.use((req, res, next) => {
     req.auth = { userId: "verified-user", sessionType: req.get("x-test-session") };
+    if (req.get("x-transfer-session")) {
+      req.auth.userId = "transfer-recipient";
+      req.auth.sessionId = "transfer-session";
+      req.auth.claims = {
+        sub: req.auth.userId, sid: req.auth.sessionId, azp: env.ISOLATED_TEST_DASHBOARD_URL,
+        fva: [0, 0], iat: Math.floor(Date.now() / 1000)
+      };
+    }
     next();
   });
   app.use("/api/workspace-team", createWorkspaceTeamRouter({
     env,
+    loadTransferSession: async id => ({ id, userId: "transfer-recipient", status: "active" }),
     getClerkUser: async (userId) => ({
       id: userId,
       emailAddresses: [
@@ -62,6 +73,19 @@ async function main() {
     connect: () => ({
       rpc(name, args) {
         calls++;
+        if (name === "workspace_transfer_acceptance_context") {
+          assert.equal(args.p_actor, "transfer-recipient");
+          return { data: args.p_brand === "owned" ? transferContext : null };
+        }
+        if (name === "accept_workspace_ownership_transfer") {
+          assert.deepEqual(args, {
+            p_brand: "owned", p_actor: "transfer-recipient", p_request: "228f3986-1f35-4895-860d-4ac5b400a9ba",
+            p_fingerprint: null, p_checked_at: null
+          });
+          acceptedTransfers++;
+          transferContext = { accepted: true };
+          return { data: "accepted" };
+        }
         if (name === "list_workspace_team_activity") {
           assert.deepEqual(args, { p_user_id: "verified-user" });
           return { data: [] };
@@ -254,6 +278,28 @@ async function main() {
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
     assert.equal(calls, 20);
+
+    env.NODE_ENV = "test";
+    env.SUPABASE_URL = "http://127.0.0.1:54321";
+    env.ISOLATED_TEST_DASHBOARD_URL = "https://staging.example";
+    env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED = "true";
+    const accept = (brand, session = "clerk") => fetch(new URL(
+      `/api/workspace-team/${brand}/ownership-transfers/228f3986-1f35-4895-860d-4ac5b400a9ba/accept`, url
+    ), {
+      method: "POST",
+      headers: { "x-test-session": session, "x-transfer-session": "true", "Content-Type": "application/json" },
+      body: JSON.stringify({ p_actor: "forged", p_fingerprint: "forged" })
+    });
+    assert.equal((await accept("owned", "demo")).status, 403);
+    assert.equal((await accept("unowned")).status, 403);
+    transferContext = { accepted: false, blocked: true };
+    assert.equal((await accept("owned")).status, 409);
+    transferContext = { accepted: false, blocked: false, snapshot: null };
+    const accepted = await accept("owned");
+    assert.equal(accepted.status, 200);
+    assert.deepEqual(await accepted.json(), { accepted: true });
+    assert.deepEqual(await (await accept("owned")).json(), { accepted: true });
+    assert.equal(acceptedTransfers, 1);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
