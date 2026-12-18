@@ -292,3 +292,5 @@ Goal 2 hosted Brave verified Manager-to-Viewer revocation and restoration in the
 Goal 2 hosted Workspace Admin verification passed for operational settings and Knowledge access with owner-only billing, wallet, invitations and channel management denied. The same session lost elevated settings and Knowledge access after demotion. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted staff access verified the trial, review and expiry boundaries with a continuous authenticated session. Isolated staging rollback verified the real grace resolver and staff authorization against synthetic renewal evidence. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 dashboard staging candidate `153a637` aligns Knowledge controls with delegated read permissions. Local Brave verified full read-only content for Manager and Viewer and retained Admin editing. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
