@@ -232,3 +232,5 @@ Goal 2 hosted multi-workspace billing isolation verified one Clerk owner reading
 Goal 2 hosted Staff access browser acceptance verified owner-only counts, combined roster filters, filter-independent totals and refreshed suspension counts. Synthetic records were removed and signed-in checks verified the Platform Team staging gates restored to disabled. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted workspace invitation rate-limit acceptance verified one issuance and five HTTP 429 responses at the concurrent hourly boundary, preserved the existing code after blocked resend, and verified token rotation after the window. Synthetic QA records and sessions were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted role-specific setup acceptance verified onboarding for scoped Operations, inbox flags for scoped Technical Admin, owner-without-grant denial, and a fresh authorization read after synthetic visibility changes. Fixture cleanup and staging gate restoration passed. Razorpay ticket #22437699 still showed only its acknowledgment in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
