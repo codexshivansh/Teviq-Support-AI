@@ -1,3 +1,4 @@
+const { disconnectWorkspaceTeamChannel } = require("../services/workspaceChannelOwnership.service");
 const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 const connectionStore = require("../integrations/instagram/instagramConnection.store");
 const instagramOAuthService = require("../integrations/instagram/instagramOAuth.service");
@@ -52,7 +53,12 @@ async function disconnect(req, res) {
   if (!requireInteractiveClerkSession(req, res)) return;
   const brand = await getBrandOrRespond(req, res);
   if (!brand) return;
-  await connectionStore.deleteConnection(brand.brandId);
+  if (isWorkspaceTeamMode()) {
+    const disconnected = await disconnectWorkspaceTeamChannel(brand.brandId, req.auth.userId, 'instagram');
+    if (!disconnected) return res.status(403).json({ error: 'workspace_access_denied' });
+  } else {
+    await connectionStore.deleteConnection(brand.brandId);
+  }
   return res.json({ ok: true, connected: false });
 }
 

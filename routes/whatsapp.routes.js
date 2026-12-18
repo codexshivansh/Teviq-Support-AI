@@ -1,3 +1,4 @@
+const { disconnectWorkspaceTeamChannel } = require("../services/workspaceChannelOwnership.service");
 const { requireBillingChannel } = require('../middleware/billingChannel.middleware');
 /**
  * whatsapp.routes.js
@@ -155,7 +156,12 @@ router.post('/:brandId/complete', requireClerkAuth, requireWorkspacePermission("
 
 router.delete('/:brandId/connection', requireClerkAuth, requireWorkspacePermission("channels.manage"), asyncHandler(async (req, res) => {
   if (!requireInteractiveClerkSession(req, res)) return;
-  await whatsappConnectionStore.disconnectBrand(req.params.brandId);
+  if (isWorkspaceTeamMode()) {
+    const disconnected = await disconnectWorkspaceTeamChannel(req.params.brandId, req.auth.userId, 'whatsapp');
+    if (!disconnected) return res.status(403).json({ error: 'workspace_access_denied' });
+  } else {
+    await whatsappConnectionStore.disconnectBrand(req.params.brandId);
+  }
   return res.json({ ok: true, connected: false });
 }));
 

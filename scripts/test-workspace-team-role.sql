@@ -231,4 +231,35 @@ end
 $$;
 reset role;
 
+insert into public.instagram_connections (brand_id, instagram_user_id, access_token_encrypted)
+values ('team-test-a', 'team-fixture-ig-a', 'fixture'), ('team-test-b', 'team-fixture-ig-b', 'fixture');
+insert into public.whatsapp_connections (brand_id, phone_number_id, access_token_encrypted)
+values ('team-test-a', 'team-fixture-wa-a', 'fixture'), ('team-test-b', 'team-fixture-wa-b', 'fixture');
+set local role service_role;
+do $$
+begin
+  if public.disconnect_workspace_team_channel('team-test-b', 'team-owner', 'instagram')
+     or public.disconnect_workspace_team_channel('team-test-b', 'team-owner', 'whatsapp')
+     or public.disconnect_workspace_team_channel('team-test-a', 'team-member', 'whatsapp')
+     or public.disconnect_workspace_team_channel('team-test-a', 'team-owner', 'instagram')
+     or has_function_privilege('authenticated', 'public.disconnect_workspace_team_channel(text,text,text)', 'execute') then
+    raise exception 'Unauthorized channel disconnect';
+  end if;
+  if not public.disconnect_workspace_team_channel('team-test-a', 'team-new-owner', 'instagram')
+     or not public.disconnect_workspace_team_channel('team-test-a', 'team-new-owner', 'instagram')
+     or not public.disconnect_workspace_team_channel('team-test-a', 'team-new-owner', 'whatsapp')
+     or not public.disconnect_workspace_team_channel('team-test-a', 'team-new-owner', 'whatsapp') then
+    raise exception 'Owner channel disconnect was not idempotent';
+  end if;
+end $$;
+reset role;
+do $$
+begin
+  if exists (select 1 from public.instagram_connections where brand_id = 'team-test-a')
+     or not exists (select 1 from public.instagram_connections where brand_id = 'team-test-b')
+     or exists (select 1 from public.whatsapp_connections where brand_id = 'team-test-a' and is_active)
+     or not exists (select 1 from public.whatsapp_connections where brand_id = 'team-test-b' and is_active) then
+    raise exception 'Channel disconnect changed another workspace or failed to disconnect target';
+  end if;
+end $$;
 rollback;

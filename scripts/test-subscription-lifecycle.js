@@ -89,7 +89,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0018_add_widget_input_placeholder.sql',
   '0019_add_brand_contact_info.sql',
   '0020_add_widget_theme_color.sql',
+  '0024_add_instagram_connections.sql',
   '0025_add_widget_appearance.sql',
+  '0026_add_whatsapp_embedded_signup.sql',
   '0014_add_chat_logs_table.sql',
   '0015_add_chat_logs_fallback_and_timing.sql',
   '0016_add_channel_to_chat_logs.sql',
@@ -103,7 +105,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218180000_platform_grant_directory.sql',
   '20261218181000_workspace_conversation_member_filter.sql',
   '20261218182000_workspace_brand_settings_write.sql',
-  '20261218183000_workspace_setup_role_guard.sql'
+  '20261218183000_workspace_setup_role_guard.sql',
+  '20261218184000_workspace_channel_disconnect_guard.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }
