@@ -1,10 +1,10 @@
 \set ON_ERROR_STOP on
 begin;
 insert into public.platform_team_members (user_id, role, status, verified_at, verified_by, verification_reference)
-values ('count-qa-owner', 'platform_owner', 'active', clock_timestamp(), 'count-qa', 'fixture'),
-  ('count-qa-staff', 'support_staff', 'active', clock_timestamp(), 'count-qa', 'fixture'),
-  ('count-qa-suspended', 'technical_admin', 'suspended', clock_timestamp(), 'count-qa', 'fixture'),
-  ('count-qa-removed', 'operations_manager', 'removed', clock_timestamp(), 'count-qa', 'fixture');
+values ('count-qa-owner', 'platform_owner', 'active', statement_timestamp() - interval '1 second', 'count-qa', 'fixture'),
+  ('count-qa-staff', 'support_staff', 'active', statement_timestamp() - interval '1 second', 'count-qa', 'fixture'),
+  ('count-qa-suspended', 'technical_admin', 'suspended', statement_timestamp() - interval '1 second', 'count-qa', 'fixture'),
+  ('count-qa-removed', 'operations_manager', 'removed', statement_timestamp() - interval '1 second', 'count-qa', 'fixture');
 
 do $$
 declare

@@ -179,7 +179,13 @@ function createPlatformTeamRouter({
       const review = data.inboxReview;
       const showReview = ["platform_owner", "technical_admin"].includes(req.platformTeamRole) &&
         typeof review?.whatsapp === "boolean" && typeof review.instagram === "boolean";
+      const onboarding = data.onboarding;
+      const showOnboarding = ["platform_owner", "cofounder_admin", "operations_manager"].includes(req.platformTeamRole) &&
+        typeof onboarding?.playgroundConfirmed === "boolean" && typeof onboarding.liveMessageConfirmed === "boolean";
       return res.json({
+        ...(showOnboarding ? { onboarding: {
+          playgroundConfirmed: onboarding.playgroundConfirmed, liveMessageConfirmed: onboarding.liveMessageConfirmed
+        } } : {}),
         ...(showReview ? { inboxReview: { whatsapp: review.whatsapp, instagram: review.instagram } } : {}),
         brandId, name: data.name, scopeExpiresAt: data.scopeExpiresAt,
         websiteInstallationConfirmed: data.websiteInstallationConfirmed,
