@@ -10,6 +10,7 @@ const reservationErrors = new Set([
 ]);
 
 const { isBillingTestDatabaseConfigured } = require("../config/env");
+const { requireWorkspaceTransferSession } = require("../middleware/workspaceTransferSession.middleware");
 const { workspaceInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 
 function createWorkspaceTeamRouter({
@@ -114,6 +115,44 @@ function createWorkspaceTeamRouter({
     standardHeaders: true,
     legacyHeaders: false
   });
+  const transferSession = requireWorkspaceTransferSession({ env });
+  router.post("/:brandId/ownership-transfers", transferSession, teamMutationLimit, async (req, res) => {
+    const { brandId } = req.params;
+    const recipient = req.body?.recipientId;
+    if (typeof recipient !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(recipient)) {
+      return res.status(400).json({ error: "invalid_transfer_recipient" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("request_workspace_ownership_transfer", {
+        p_brand: brandId, p_actor: req.auth.userId, p_recipient: recipient
+      });
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (!data) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      return res.status(201).json({ requestId: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.delete("/:brandId/ownership-transfers/:requestId", transferSession, teamMutationLimit, async (req, res) => {
+    const { brandId, requestId } = req.params;
+    if (!invitationIdPattern.test(requestId)) {
+      return res.status(400).json({ error: "invalid_transfer_request" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("cancel_workspace_ownership_transfer", {
+        p_brand: brandId, p_actor: req.auth.userId, p_request: requestId
+      });
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (data !== true) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   function changeMemberField(field, allowed, rpc) {
     return async (req, res) => {
       const value = req.body?.[field];

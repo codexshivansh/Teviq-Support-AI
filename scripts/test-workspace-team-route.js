@@ -2,6 +2,7 @@ const { createHash } = require("node:crypto");
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
 const express = require("express");
+const { requireWorkspaceTransferSession } = require("../middleware/workspaceTransferSession.middleware");
 const { createWorkspaceTeamRouter } = require("../routes/workspaceTeam.routes");
 
 async function main() {
@@ -11,6 +12,34 @@ async function main() {
     SUPABASE_URL: "http://127.0.0.1:54321",
     SUPABASE_SERVICE_ROLE_KEY: "fixture"
   };
+  const transferEnv = {
+    ...env, WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED: "true",
+    ISOLATED_TEST_DASHBOARD_URL: "https://staging.example"
+  };
+  let liveSession = "active";
+  const verifyTransfer = requireWorkspaceTransferSession({
+    env: transferEnv, loadSession: async id => ({ id, userId: "actor", status: liveSession })
+  });
+  async function transferCheck(overrides = {}) {
+    const req = { auth: { userId: "actor", sessionId: "session", sessionType: "clerk", claims: {
+      sub: "actor", sid: "session", azp: transferEnv.ISOLATED_TEST_DASHBOARD_URL,
+      fva: [0, -1], iat: Math.floor(Date.now() / 1000), ...overrides
+    } } };
+    const res = { status(code) { this.code = code; return this; }, json(data) { this.error = data.error; } };
+    await verifyTransfer(req, res, () => { res.code = 200; });
+    return [res.code, res.error];
+  }
+  assert.deepEqual(await transferCheck(), [200, undefined]);
+  assert.deepEqual(await transferCheck({ fva: [30, 0] }), [200, undefined]);
+  assert.deepEqual(await transferCheck({ fva: [0, 20] }), [403, "workspace_transfer_reverification_required"]);
+  assert.deepEqual(await transferCheck({ iat: 1 }), [403, "workspace_transfer_reverification_required"]);
+  assert.deepEqual(await transferCheck({ azp: "https://other.example" }), [403, "workspace_transfer_session_required"]);
+  assert.deepEqual(await transferCheck({ act: { sub: "operator" } }), [403, "workspace_transfer_session_required"]);
+  liveSession = "revoked";
+  assert.deepEqual(await transferCheck(), [403, "workspace_transfer_session_required"]);
+  transferEnv.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED = "false";
+  assert.deepEqual(await transferCheck(), [404, "not_found"]);
+
   const workspaces = [{ brand_id: "one", brand_name: "One", role: "agent" }];
   let issuedHash;
   let calls = 0;
