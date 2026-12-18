@@ -71,6 +71,30 @@ function createPlatformTeamRouter({ env = process.env, connect = createClient, l
     }
   });
 
+  router.get("/workspace-scopes", async (req, res) => {
+    if (req.platformTeamRole !== "platform_owner") {
+      return res.status(403).json({ error: "platform_owner_required" });
+    }
+    const after = req.query.after;
+    if (after !== undefined && (typeof after !== "string" ||
+        !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(after))) {
+      return res.status(400).json({ error: "invalid_workspace_scope" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_platform_workspace_grants", {
+        p_actor: req.auth.userId, p_after: after ?? null
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (data === null) return res.status(403).json({ error: "platform_owner_required" });
+      return res.json({ grants: data, next: data.length === 50 ? data.at(-1).scopeId : null });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.post("/workspace-scopes", requireRecentPlatformOwner, async (req, res) => {
     const { memberId, brandId, expiresAt, evidenceReference } = req.body || {};
     if ([memberId, brandId, evidenceReference].some(value =>

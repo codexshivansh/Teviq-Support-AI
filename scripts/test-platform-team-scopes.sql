@@ -39,6 +39,20 @@ begin
     raise exception 'Unexpected platform workspace scope';
   end if;
 end $$;
+do $$
+declare
+  grants jsonb := public.list_platform_workspace_grants('platform-owner-fixture', null);
+begin
+  if jsonb_array_length(grants) is distinct from 3
+     or exists (select 1 from jsonb_array_elements(grants) as item
+       where item->>'brandId' in ('scope-revoked', 'scope-expired') or item ? 'evidenceReference')
+     or public.list_platform_workspace_grants('platform-support-fixture', null) is not null
+     or has_function_privilege('authenticated', 'public.list_platform_workspace_grants(text,uuid)', 'execute')
+     or jsonb_array_length(public.list_platform_workspace_grants(
+         'platform-owner-fixture', (grants->0->>'scopeId')::uuid)) is distinct from 2 then
+    raise exception 'Unexpected platform grant directory';
+  end if;
+end $$;
 reset role;
 
 do $$
