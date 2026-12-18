@@ -1,12 +1,13 @@
 const express = require("express");
 const { getBrandSettings, listBrandsForCurrentUser, updateBrandSettings } = require("../controllers/brands.controller");
-const { requireBrandAccess } = require("../middleware/brandAccess.middleware");
+const { requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
 const { asyncHandler } = require("../middleware/asyncHandler");
 
 const router = express.Router();
+const manageSettings = requireWorkspacePermission("workspace.settings");
 
 router.get("/", asyncHandler(listBrandsForCurrentUser));
-router.get("/:brandId/settings", requireBrandAccess, asyncHandler(getBrandSettings));
-router.patch("/:brandId/settings", requireBrandAccess, asyncHandler(updateBrandSettings));
+router.get("/:brandId/settings", manageSettings, asyncHandler(getBrandSettings));
+router.patch("/:brandId/settings", manageSettings, asyncHandler(updateBrandSettings));
 
 module.exports = router;

@@ -10,9 +10,11 @@ const permissionRoles = new Map([
   ["conversation.handoff", new Set(["owner", "admin", "manager"])],
   ["subscription.entitlements", new Set(["owner", "admin", "manager", "agent", "viewer"])],
   ["billing.owner", new Set(["owner"])],
+  ["workspace.settings", new Set(["owner", "admin"])],
   ["knowledge.write", new Set(["owner", "admin"])]
 ]);
 
+const operationalPermissions = new Set(["knowledge.write", "workspace.settings"]);
 const delegableReads = new Set(["analytics.read", "knowledge.read"]);
 
 function isWorkspaceTeamMode(env = process.env) {
@@ -53,7 +55,7 @@ function requireWorkspacePermission(permission, {
         if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
         if (data !== true) return res.status(403).json({ error: "workspace_access_denied" });
       } else {
-        const roleRpc = permission === "knowledge.write" ? "workspace_team_operational_role" : "workspace_team_role";
+        const roleRpc = operationalPermissions.has(permission) ? "workspace_team_operational_role" : "workspace_team_role";
         const { data: role, error } = await db.rpc(roleRpc, {
           p_user_id: req.auth.userId,
           p_brand_id: brandId
