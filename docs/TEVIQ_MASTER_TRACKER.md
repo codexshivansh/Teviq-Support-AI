@@ -220,3 +220,5 @@ Goal 2 positive hosted platform API acceptance passed for Clerk MFA, owner-to-st
 Goal 2 hosted Platform Team dashboard acceptance passed with fresh Clerk Development MFA, owner invitation creation, recipient acceptance, explicit workspace scope, immediate revocation and owner audit. Synthetic fixtures were removed and the staging API and dashboard gates were verified disabled after restoration. Actual simulator email delivery and verified real-owner provisioning remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted seat reservation contention now covers Starter, Standard and Growth. Isolated Starter and Growth fixtures capped concurrent reservations at 3 and 10 total seats and were removed. Focused workspace and channel regressions and all 16 dashboard tests passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 removed the pricing-shortcut interception for team seat questions. Focused multilingual routing and offline retrieval tests passed. Isolated staging has no canonical Teviq workspace or owner claim, so the official AI Brain write and retrieval remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)

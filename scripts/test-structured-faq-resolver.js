@@ -25,6 +25,15 @@ async function run() {
   assert.equal(await resolveStructuredFaq({ brandId: 'teviq', message: 'Hello', language: 'english' }), null);
   assert.equal((await resolveStructuredFaq({ brandId: 'teviq', message: 'What are the pricings?', language: 'english' })).answer, 'English pricing answer');
   assert.equal((await resolveStructuredFaq({ brandId: 'teviq', message: 'Teviq ka plan kitne ka hai?', language: 'hinglish' })).answer, 'Hindi pricing answer');
+  for (const message of [
+    'How many seats does the Starter plan include?',
+    'Standard plan mein kitne team members add kar sakte hain?',
+    'Growth plan में कितनी सीटें हैं?',
+    'What does the Growth plan cost and how many seats does it include?'
+  ]) {
+    assert.equal(await resolveStructuredFaq({ brandId: 'teviq', message }), null,
+      'Team seat questions should reach normal retrieval');
+  }
   assert.deepEqual(calls, [
     { brandId: 'teviq', type: 'faq', search: 'pricing' },
     { brandId: 'teviq', type: 'faq', search: 'pricing' }

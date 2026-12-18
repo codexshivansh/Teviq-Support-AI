@@ -3,8 +3,12 @@ const structuredKnowledge = require("../knowledge/structuredKnowledge.service");
 const PRICING_QUERY_PATTERN =
   /\b(?:pricings?|prices?|cost|costing|plans?|charges?|rate|kitna|kitne|kya price|how much)\b/i;
 
+const TEAM_SEAT_QUERY_PATTERN =
+  /\b(?:seats?|teammates?|team members?)\b|(?:सीट|टीम सदस्य)/iu;
+
 function isPricingQuestion(message) {
-  return PRICING_QUERY_PATTERN.test(String(message || ""));
+  const text = String(message || "");
+  return PRICING_QUERY_PATTERN.test(text) && !TEAM_SEAT_QUERY_PATTERN.test(text);
 }
 
 function prefersEnglish(message, language) {
