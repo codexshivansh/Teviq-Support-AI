@@ -138,6 +138,45 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));
+ await db.exec(`begin;
+   insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
+   insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
+   values ('transfer-test','transfer-original','transfer-original'),
+          ('transfer-other','transfer-successor','transfer-successor');
+   insert into public.workspace_team_members(brand_id,user_id,role,status)
+   values('transfer-test','transfer-successor','admin','active');`);
+ const transferId=(await db.query(`select request_workspace_ownership_transfer(
+   'transfer-test','transfer-original','transfer-successor') as id`)).rows[0].id;
+ const acceptTransfer=async (brand, actor)=>(await db.query(
+   'select accept_workspace_ownership_transfer($1,$2,$3) as outcome',[brand,actor,transferId])).rows[0].outcome;
+ assert.equal(await acceptTransfer('transfer-other','transfer-successor'),'unavailable');
+ assert.equal(await acceptTransfer('transfer-test','transfer-original'),'unavailable');
+ await db.exec(`insert into public.ai_wallet_usage_alerts(brand_id,kind)
+   values('transfer-test','low_prepaid');
+   update public.ai_wallet_alert_emails set payload_fingerprint=repeat('a',64)
+     where brand_id='transfer-test';`);
+ assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'wallet_alert_delivery_pending');
+ await db.exec(`update public.ai_wallet_alert_emails set status='needs_review' where brand_id='transfer-test'`);
+ await db.exec(`savepoint transfer_billing_handoff;
+   insert into public.billing_orders
+     (id,brand_id,owner_user_id,provider_order_id,plan_version,amount_paise,currency,duration_days,
+      max_calls_per_day,max_tokens_per_day,features)
+   values(gen_random_uuid(),'transfer-test','transfer-original','order_TransferFixture','starter-test-v1',
+     99900,'INR',30,10,1000,'["widget"]');`);
+ assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'billing_handoff_required');
+ await db.exec('rollback to savepoint transfer_billing_handoff; release savepoint transfer_billing_handoff');
+ assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
+ assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
+ assert.deepEqual((await db.query(`select workspace_team_role('transfer-original','transfer-test') as former,
+   workspace_team_role('transfer-successor','transfer-test') as successor,
+   workspace_team_role('transfer-successor','transfer-other') as other,
+   (select count(*)::int from public.workspace_team_member_audit where brand_id='transfer-test') as audit_count`)).rows[0],
+  {former:null,successor:'owner',other:'owner',audit_count:2});
+ assert.equal((await db.query(`select has_function_privilege('service_role',
+   'public.accept_workspace_ownership_transfer(text,text,uuid)','execute') as allowed`)).rows[0].allowed,false);
+ await db.exec('rollback');
+ console.log('PASS internal workspace transfer acceptance, outbound email fence, replay and audit');
  console.log('PASS complete team migration against the subscription lifecycle schema and workspace/platform fixtures');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
