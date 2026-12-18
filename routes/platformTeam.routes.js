@@ -187,20 +187,31 @@ function createPlatformTeamRouter({
   });
 
   router.get("/members", async (req, res) => {
-    const after = req.query.after;
+    const { after, role, status, userPrefix } = req.query;
     if (after !== undefined && (typeof after !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(after))) {
       return res.status(400).json({ error: "invalid_member_cursor" });
     }
+    if ((role !== undefined && role !== "platform_owner" && !staffRoles.has(role)) ||
+        (status !== undefined && !["active", "suspended", "removed"].includes(status)) ||
+        (userPrefix !== undefined && (typeof userPrefix !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(userPrefix)))) {
+      return res.status(400).json({ error: "invalid_member_filter" });
+    }
+    const filtered = role !== undefined || status !== undefined || userPrefix !== undefined;
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("list_platform_team_members", {
-        p_actor: req.auth.userId, p_after_user: after ?? null
-      });
+      const scope = { p_actor: req.auth.userId, p_after_user: after ?? null };
+      const { data, error } = filtered
+        ? await db.rpc("filter_platform_team_members", {
+            ...scope, p_role: role ?? null, p_status: status ?? null, p_user_prefix: userPrefix ?? null
+          })
+        : await db.rpc("list_platform_team_members", scope);
       if (error || (data !== null && !Array.isArray(data))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
       if (data === null) return res.status(403).json({ error: "platform_owner_required" });
-      return res.json({ members: data, next: data.length === 50 ? data.at(-1).userId : null });
+      const members = data.slice(0, 50);
+      const hasMore = filtered ? data.length > 50 : members.length === 50;
+      return res.json({ members, next: hasMore ? members.at(-1).userId : null });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }

@@ -135,6 +135,15 @@ async function main() {
       if (name === "list_platform_team_audit") {
         return { data: [{ action: "workspace.scope.revoked" }] };
       }
+      if (name === "filter_platform_team_members") {
+        assert.equal(args.p_role, "support_staff");
+        assert.equal(args.p_status, "active");
+        assert.equal(args.p_user_prefix, "user_");
+        assert.equal(args.p_after_user, "user_prior");
+        return { data: httpRole === "platform_owner"
+          ? Array.from({ length: 51 }, (_, index) => ({ userId: `user_${index}` }))
+          : null };
+      }
       if (name === "list_platform_team_members") return { data: httpRole === "platform_owner" ? [] : null };
       return { data: name === "platform_team_role"
         ? httpRole : [{ brandId: "assigned", name: "Assigned" }] };
@@ -256,6 +265,12 @@ async function main() {
       args: { p_actor: "actor", p_member: "operator", p_role: null, p_status: "suspended" }
     });
     assert.deepEqual(await (await fetch(`${base}/members`)).json(), { members: [], next: null });
+    const filter = "role=support_staff&status=active&userPrefix=user_&after=user_prior";
+    const filtered = await (await fetch(`${base}/members?${filter}`)).json();
+    assert.equal(filtered.members.length, 50);
+    assert.equal(filtered.next, "user_49");
+    assert.equal((await fetch(`${base}/members?userPrefix=%25`)).status, 400);
+    assert.equal((await fetch(`${base}/members?status=active&status=removed`)).status, 400);
     const requested = await fetch(`${base}/owner-transfers`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ recipientId: "operator", actor: "spoofed" })
@@ -275,6 +290,7 @@ async function main() {
     httpRole = "support_staff";
     assert.equal((await updateMember({ status: "active" })).status, 403);
     assert.equal((await fetch(`${base}/members`)).status, 403);
+    assert.equal((await fetch(`${base}/members?${filter}`)).status, 403);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
