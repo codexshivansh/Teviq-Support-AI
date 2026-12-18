@@ -418,6 +418,23 @@ service.reconcile = async row => {
     ]) {
       assert.equal((await fetch(new URL(path, url), { method, headers: schedulerHeaders })).status, 401);
     }
+    const originalFunded = process.env.AI_FUNDED_USAGE_ENABLED;
+    const originalWalletFoundation = process.env.AI_WALLET_FOUNDATION_ENABLED;
+    process.env.AI_FUNDED_USAGE_ENABLED = 'true';
+    process.env.AI_WALLET_FOUNDATION_ENABLED = 'true';
+    try {
+      const invalidCursor = await fetch(new URL('/internal/ai-usage-issues?after=bad', url), {
+        headers: { Authorization: 'Bearer synthetic-test-secret' }
+      });
+      assert.equal(invalidCursor.status, 400);
+      assert.equal(invalidCursor.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(await invalidCursor.json(), { message: 'Invalid reconciliation cursor.' });
+    } finally {
+      if (originalFunded === undefined) delete process.env.AI_FUNDED_USAGE_ENABLED;
+      else process.env.AI_FUNDED_USAGE_ENABLED = originalFunded;
+      if (originalWalletFoundation === undefined) delete process.env.AI_WALLET_FOUNDATION_ENABLED;
+      else process.env.AI_WALLET_FOUNDATION_ENABLED = originalWalletFoundation;
+    }
     process.env.AI_TRIAL_METERING_ENABLED = 'false';
     assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
     process.env.AI_TRIAL_METERING_ENABLED = 'true';

@@ -112,10 +112,15 @@ router.get('/ai-usage-issues', asyncHandler(async (req, res) => {
     return res.status(503).json({ message: 'Funded AI usage is not enabled.' });
   }
   const { createClient } = require('@supabase/supabase-js');
-  const { listStaleReservations } = require('../services/aiUsageReconciliation.service');
-  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const { listStaleReservations, parseStaleReservationCursor } = require('../services/aiUsageReconciliation.service');
+  const cursor = req.query.after;
+  const after = cursor === undefined ? null : parseStaleReservationCursor(cursor);
   res.set('Cache-Control', 'no-store');
-  res.json(await listStaleReservations(db));
+  if (cursor !== undefined && !after) {
+    return res.status(400).json({ message: 'Invalid reconciliation cursor.' });
+  }
+  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  res.json(await listStaleReservations(db, Date.now(), after));
 }));
 router.use((error, req, res, next) => {
   if (!res.locals.billingScheduler || res.headersSent) return next(error);

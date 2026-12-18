@@ -1,18 +1,19 @@
 const assert = require('node:assert/strict');
-const { listStaleReservations, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor } =
+const { listStaleReservations, parseStaleReservationCursor, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor } =
   require('../services/aiUsageReconciliation.service');
 
 (async () => {
   const now = Date.parse('2026-12-07T12:00:00Z');
   const calls = [];
   const rows = Array.from({ length: 101 }, (_, index) => ({
-    id: `id-${index}`, brand_id: 'a', status: 'unknown', channel: 'widget',
-    created_at: '2026-12-07T11:00:00Z'
+    id: `d09a0c19-0961-447d-af09-${String(index).padStart(12, "0")}`, brand_id: 'a', status: 'unknown', channel: 'widget',
+    created_at: '2026-12-07T11:00:00.123456+00:00'
   }));
   const query = {
     select(...args) { calls.push(['select', ...args]); return this; },
     in(...args) { calls.push(['in', ...args]); return this; },
     lt(...args) { calls.push(['lt', ...args]); return this; },
+    or(...args) { calls.push(['or', ...args]); return this; },
     order(...args) { calls.push(['order', ...args]); return this; },
     limit(...args) { calls.push(['limit', ...args]); return Promise.resolve({ data: rows, error: null }); }
   };
@@ -25,11 +26,19 @@ const { listStaleReservations, recoverFundedGroqReceipts, startAiUsageReconcilia
   assert.deepEqual(calls.find(call => call[0] === 'lt'),
     ['lt', 'created_at', '2026-12-07T11:55:00.000Z']);
 
+  const after = parseStaleReservationCursor(result.next);
+  assert.deepEqual(after, { createdAt: rows[99].created_at, id: rows[99].id });
+  assert.equal(parseStaleReservationCursor(['duplicate']), null);
+  assert.equal(parseStaleReservationCursor(Buffer.from('2026-12-07T11:00:00Z|),status.eq.settled').toString('base64url')), null);
+  assert.deepEqual(calls.filter(call => call[0] === 'order'), [
+    ['order', 'created_at', { ascending: true }], ['order', 'id', { ascending: true }]
+  ]);
+
   process.env.NODE_ENV = 'production';
   process.env.AI_FUNDED_USAGE_ENABLED = 'true';
   process.env.AI_WALLET_FOUNDATION_ENABLED = 'true';
   assert.equal(typeof startAiUsageReconciliationMonitor({ db }), 'function');
-  assert.equal(calls.length, 5, 'production monitor must remain disabled');
+  assert.equal(calls.length, 6, 'production monitor must remain disabled');
   process.env.NODE_ENV = 'test';
   const originalError = console.error;
   const logged = [];
@@ -42,6 +51,9 @@ const { listStaleReservations, recoverFundedGroqReceipts, startAiUsageReconcilia
   } finally {
     console.error = originalError;
   }
+  await listStaleReservations(db, now, after);
+  assert.deepEqual(calls.findLast(call => call[0] === 'or'),
+    ['or', `created_at.gt.${after.createdAt},and(created_at.eq.${after.createdAt},id.gt.${after.id})`]);
   process.env.NODE_ENV = 'staging';
   process.env.SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
   await listStaleReservations(db, now);

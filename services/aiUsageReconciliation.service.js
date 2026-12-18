@@ -4,20 +4,41 @@ const MIN_AGE_MS = 5 * 60 * 1000;
 const PAGE_SIZE = 100;
 const RECOVERY_BATCH_SIZE = 10;
 
-async function listStaleReservations(db, now = Date.now()) {
+const cursorTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
+const cursorId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+function parseStaleReservationCursor(value) {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9_-]{1,150}$/.test(value)) return null;
+  const pairs = Buffer.from(value, 'base64url').toString('utf8').split('|');
+  const [createdAt, id] = pairs;
+  if (pairs.length !== 2 || !cursorTimestamp.test(createdAt) || !Number.isFinite(Date.parse(createdAt)) ||
+      !cursorId.test(id)) return null;
+  return { createdAt, id };
+}
+
+async function listStaleReservations(db, now = Date.now(), after = null) {
   const cutoff = new Date(now - MIN_AGE_MS).toISOString();
   const fields = 'id,brand_id,status,channel,created_at';
   const stagingReceipts = process.env.NODE_ENV === 'staging' &&
     process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co';
-  const { data, error } = await db.from('ai_wallet_reservations')
+  let query = db.from('ai_wallet_reservations')
     .select(stagingReceipts ? `${fields},groq_receipt:ai_groq_request_receipts(provider_request_id,completion_id,http_status,total_tokens,next_settlement_attempt_at,settlement_recovery_attempts)` : fields)
     .in('status', ['reserved', 'unknown'])
     .lt('created_at', cutoff)
     .order('created_at', { ascending: true })
-    .limit(PAGE_SIZE + 1);
+    .order('id', { ascending: true });
+  if (after) {
+    const { createdAt, id } = after;
+    query = query.or(`created_at.gt.${createdAt},and(created_at.eq.${createdAt},id.gt.${id})`);
+  }
+  const { data, error } = await query.limit(PAGE_SIZE + 1);
   if (error) throw error;
   const rows = data || [];
-  return { reservations: rows.slice(0, PAGE_SIZE), more: rows.length > PAGE_SIZE };
+  const reservations = rows.slice(0, PAGE_SIZE);
+  const more = rows.length > PAGE_SIZE;
+  const last = reservations.at(-1);
+  const next = more ? Buffer.from(`${last.created_at}|${last.id}`).toString('base64url') : null;
+  return { reservations, more, next };
 }
 
 async function recoverFundedGroqReceipts({ env = process.env, db } = {}) {
@@ -75,4 +96,4 @@ function startAiUsageReconciliationMonitor({ db, intervalMs = 5 * 60 * 1000 } = 
   return () => clearInterval(timer);
 }
 
-module.exports = { listStaleReservations, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor };
+module.exports = { listStaleReservations, parseStaleReservationCursor, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor };
