@@ -159,6 +159,33 @@ function createPlatformTeamRouter({
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
   });
+  router.get("/workspaces/:brandId/setup", async (req, res) => {
+    const { brandId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {
+      return res.status(400).json({ error: "invalid_workspace_id" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_platform_workspace_setup_status", {
+        p_actor: req.auth.userId, p_brand_id: brandId
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_access_denied" });
+      if (data?.brandId !== brandId || typeof data.name !== "string" || typeof data.scopeExpiresAt !== "string"
+          || typeof data.websiteInstallationConfirmed !== "boolean" || typeof data.whatsappConnected !== "boolean"
+          || typeof data.instagramConnected !== "boolean") {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({
+        brandId, name: data.name, scopeExpiresAt: data.scopeExpiresAt,
+        websiteInstallationConfirmed: data.websiteInstallationConfirmed,
+        whatsappConnected: data.whatsappConnected, instagramConnected: data.instagramConnected
+      });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/members", async (req, res) => {
     const after = req.query.after;
     if (after !== undefined && (typeof after !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(after))) {

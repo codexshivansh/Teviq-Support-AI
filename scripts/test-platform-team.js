@@ -111,6 +111,13 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
+      if (name === "read_platform_workspace_setup_status") {
+        return { data: args.p_brand_id === "assigned" ? {
+          brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
+          websiteInstallationConfirmed: true, whatsappConnected: false, instagramConnected: true,
+          providerCredential: "fixture-secret"
+        } : null };
+      }
       if (name === "reserve_platform_team_invitation") return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
       if (name === "list_platform_team_invitations") return { data: [{ invitationId: args.p_after, status: "pending" }] };
       if (name === "accept_platform_team_invitation" || name === "revoke_platform_team_invitation") return { data: true };
@@ -146,6 +153,17 @@ async function main() {
       args: { p_user_id: "actor", p_after_brand: "prior" }
     });
     assert.equal((await fetch(`${base}/workspaces?after=a&after=b`)).status, 400);
+    const setup = await fetch(`${base}/workspaces/assigned/setup?actor=spoofed`);
+    assert.equal(setup.status, 200);
+    assert.equal(setup.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await setup.json(), {
+      brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
+      websiteInstallationConfirmed: true, whatsappConnected: false, instagramConnected: true
+    });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "read_platform_workspace_setup_status", args: { p_actor: "actor", p_brand_id: "assigned" }
+    });
+    assert.equal((await fetch(`${base}/workspaces/unassigned/setup`)).status, 403);
     const grant = () => fetch(`${base}/workspace-scopes`, {
       method: "POST", headers: { "content-type": "application/json" },
       body: JSON.stringify({ memberId: "operator", brandId: "assigned", expiresAt: "2030-01-01T00:00:00.000Z",
