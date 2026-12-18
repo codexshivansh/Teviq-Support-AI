@@ -239,6 +239,25 @@ billing.reconcile=async (row,_deps,options)=>{
  await assert.rejects(renewal.start({...targetCheckout,targetPlanId:'growth-test-v1'},deps),/reactivation_plan_already_selected/);
  assert.equal(paidCheckout.provider_subscription_id,'sub_reactivation');
  assert.equal(renewal.publicState(paidCheckout).immediateCharge,true);
+ const liveReactivation={...intent};
+ const unpaidInvoice={id:'inv_UnpaidReactivation',subscription_id:'sub_reactivation',status:'issued',
+  amount:249900,amount_paid:0,payment_id:null};
+ intent.cancel_requested_at=new Date(now).toISOString();
+ remoteStatus='cancelled';
+ reactivationInvoices=[unpaidInvoice];
+ await assert.rejects(renewal.refresh({brandId:'client',userId:'owner'},deps),/reactivation_invoice_closure_pending/);
+ assert.equal(intent.closed_at,null);
+ assert.ok(!s.renewal_charge_review_required);
+ reactivationInvoices=[{...unpaidInvoice,amount_paid:10}];
+ await assert.rejects(renewal.refresh({brandId:'client',userId:'owner'},deps),/reactivation_payment_requires_review/);
+ assert.equal(s.renewal_charge_review_required,true);
+ assert.equal(intent.closed_at,null);
+ s.renewal_charge_review_required=false;
+ reactivationInvoices=[{...unpaidInvoice,status:'cancelled'}];
+ assert.ok((await renewal.refresh({brandId:'client',userId:'owner'},deps)).closed_at);
+ assert.ok(!s.renewal_charge_review_required);
+ intent=liveReactivation;
+ reactivationInvoices=[];
  remoteStatus='authenticated';
  await renewal.refresh({brandId:'client',userId:'owner'},deps);
  assert.equal(s.paid_until,expiredUntil);

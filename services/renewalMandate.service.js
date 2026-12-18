@@ -190,8 +190,17 @@ async function refreshReactivation(s,intent,{db,gateway}){
   amount_paise:intent.reactivation_plan?.amount_paise??s.amount_paise,
   currency:intent.reactivation_plan?.currency??s.currency};
  const paidInvoices=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,expectedPayment.amount_paise));
- if(paidInvoices.length===0 && !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,expectedPayment.amount_paise)) &&
-   ['cancelled','expired'].includes(remote.status)){
+ const unresolvedInvoices=history.items.filter(invoice=>billing.renewalInvoiceUnresolved(invoice,expectedPayment.amount_paise));
+ const terminalWithoutActivation=['cancelled','expired'].includes(remote.status);
+ // Razorpay can close an unused mandate before closing its issued invoice.
+ // Keep the replacement open for retry without classifying it as a charge.
+ if(intent.cancel_requested_at && terminalWithoutActivation && unresolvedInvoices.length>0 &&
+   history.items.every(invoice=>['issued','cancelled','expired','deleted'].includes(invoice.status) &&
+    invoice.amount_paid===0 && invoice.payment_id==null &&
+    Number.isSafeInteger(invoice.amount) && invoice.amount>0)){
+  throw new Error('reactivation_invoice_closure_pending');
+ }
+ if(paidInvoices.length===0 && unresolvedInvoices.length===0 && terminalWithoutActivation){
   return billing.result(db.from('billing_mandate_replacements').update({
    provider_status:remote.status,closed_at:new Date().toISOString(),
    ...(Number.isSafeInteger(remote.start_at)?{scheduled_start_at:new Date(remote.start_at*1000).toISOString()}:{})
