@@ -244,3 +244,5 @@ Goal 1 checked the signed-in Groq project's seven-day log export for the histori
 Goal 2 hosted browser workspace switching verified owner-to-agent billing denial and assigned inbox isolation in the same Clerk session. Returning to the owner workspace cleared the other workspace's conversation. Synthetic fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted browser suspension verified the next inbox request was denied and polling cleared the open conversation and revoked workspace. The remaining owned workspace loaded automatically, while the original conversation remained in the suspending owner's unassigned queue. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted short-screen mobile acceptance verified scrollable navigation, drawer keyboard focus, workspace switching, role-based billing and assigned inbox visibility in light and dark themes. Synthetic fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
