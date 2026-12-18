@@ -304,3 +304,5 @@ Goal 2 hosted Brave Knowledge revocation passed for denial after a tab return, r
 Goal 2 dashboard staging candidate `6d951c8` removes stale Analytics and Overview snapshots after delegated access changes. Local Brave verified masking during tab-return rechecks and clearing on denial. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave Analytics and Overview permission revocation passed with real API denial and clearing of previously visible data on tab return. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted automated inbox claim contention passed with twelve service-role contenders and the active staging worker. Both channels preserved conversation order and rejected stale worker writes. Actual WhatsApp and Instagram sandbox delivery remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
