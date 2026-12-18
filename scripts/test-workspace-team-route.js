@@ -101,7 +101,10 @@ async function main() {
         }
         if (name === "mark_workspace_team_activity_read") {
           assert.equal(args.p_user_id, "verified-user");
-          return { data: args.p_event_id === "member:228f3986-1f35-4895-860d-4ac5b400a9ba" };
+          return { data: [
+            "member:228f3986-1f35-4895-860d-4ac5b400a9ba",
+            "transfer-ended:228f3986-1f35-4895-860d-4ac5b400a9ba"
+          ].includes(args.p_event_id) };
         }
         if (name === "set_workspace_team_downgrade_retention") {
           assert.deepEqual(args, {
@@ -290,6 +293,9 @@ async function main() {
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
+    assert.equal((await readEvent("transfer-ended:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 204);
+    assert.equal((await readEvent("transfer-created:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 404);
+    assert.equal((await readEvent("transfer-ended:bad")).status, 400);
     const analytics = brand => fetch(new URL(
       `/api/workspace-team/${brand}/activity-analytics?after=previous&actor=forged`, url
     ), { headers });
