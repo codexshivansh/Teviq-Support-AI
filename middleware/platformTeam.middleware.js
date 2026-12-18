@@ -2,6 +2,14 @@ const { createClient } = require("@supabase/supabase-js");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const { isBillingTestDatabaseConfigured } = require("../config/env");
 
+const platformRoles = new Set([
+  "platform_owner",
+  "cofounder_admin",
+  "technical_admin",
+  "operations_manager",
+  "support_staff"
+]);
+
 function requirePlatformTeam({
   env = process.env,
   connect = createClient,
@@ -31,7 +39,7 @@ function requirePlatformTeam({
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
       const { data, error } = await db.rpc("platform_team_role", { p_user_id: userId });
       if (error) return res.status(503).json({ error: "platform_access_unavailable" });
-      if (!data) return res.status(403).json({ error: "platform_access_denied" });
+      if (!platformRoles.has(data)) return res.status(403).json({ error: "platform_access_denied" });
       const session = await loadSession(sessionId);
       if (session?.status !== "active" || session.id !== sessionId || session.userId !== userId) {
         return res.status(403).json({ error: "platform_access_denied" });

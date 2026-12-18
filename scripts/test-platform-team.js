@@ -48,8 +48,10 @@ async function main() {
   assert.equal((await invoke({ azp: "https://other.example" })).code, 403);
   assert.equal((await invoke({ act: { sub: "other" } })).code, 403);
   assert.equal(sessionReads, 1);
-  role = null;
-  assert.equal((await invoke()).code, 403);
+  for (const invalidRole of [null, "workspace_owner", { role: "platform_owner" }]) {
+    role = invalidRole;
+    assert.deepEqual(await invoke(), { code: 403, role: undefined, error: "platform_access_denied" });
+  }
   assert.equal(sessionReads, 1);
   role = "technical_admin";
   status = "revoked";
