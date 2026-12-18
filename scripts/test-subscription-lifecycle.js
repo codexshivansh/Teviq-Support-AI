@@ -91,7 +91,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0030_add_conversation_handoffs.sql',
   '0035_add_chat_log_provider_message_id.sql',
   '20261218162622_team_access_foundation.sql',
-  '20261218172350_workspace_team_activity.sql'
+  '20261218172350_workspace_team_activity.sql',
+  '20261218172741_workspace_team_conversation_assignees.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }

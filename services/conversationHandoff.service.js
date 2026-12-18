@@ -34,4 +34,11 @@ function assignConversation({ brandId, channel, customerId, actorId, assigneeId 
   });
 }
 
-module.exports = { getConversationHandoff, setConversationHandoff, assignConversation };
+function listConversationAssignees({ brandId, actorId }) {
+  return request('rpc/list_workspace_conversation_assignees', {
+    method: 'POST',
+    body: JSON.stringify({ p_brand_id: brandId, p_actor: actorId })
+  });
+}
+
+module.exports = { getConversationHandoff, setConversationHandoff, assignConversation, listConversationAssignees };

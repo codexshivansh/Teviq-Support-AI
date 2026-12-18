@@ -84,6 +84,14 @@ end
 $$;
 do $$
 begin
+  if jsonb_array_length(public.list_workspace_conversation_assignees('team-test-a', 'team-owner'))
+       is distinct from 2
+     or public.list_workspace_conversation_assignees('team-test-a', 'team-member') is not null
+     or public.list_workspace_conversation_assignees('team-test-b', 'team-member') is not null
+     or has_function_privilege('authenticated', 'public.list_workspace_conversation_assignees(text,text)', 'execute') then
+    raise exception 'Assignment directory scope assertion failed';
+  end if;
+
   if not public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-owner', 'team-member')
      or not public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-owner', 'team-member')
      or public.assign_workspace_team_conversation('team-test-a', 'instagram', 'customer', 'team-owner', 'team-member')

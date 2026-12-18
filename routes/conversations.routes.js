@@ -2,10 +2,14 @@ const express = require("express");
 const { getConversations } = require("../controllers/conversations.controller");
 const { asyncHandler } = require("../middleware/asyncHandler");
 const { requireWorkspacePermission, isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
-const { getConversationHandoff, setConversationHandoff, assignConversation } = require('../services/conversationHandoff.service');
+const { getConversationHandoff, setConversationHandoff, assignConversation, listConversationAssignees } = require('../services/conversationHandoff.service');
 
 const router = express.Router();
 const readConversation = requireWorkspacePermission("conversation.read");
+const manageAssignment = requireWorkspacePermission("conversation.assign");
+function requireTeamMode(_req, res, next) {
+  return isWorkspaceTeamMode() ? next() : res.sendStatus(404);
+}
 const changeHandoff = requireWorkspacePermission("conversation.handoff");
 
 router.get("/:brandId", requireWorkspacePermission("conversation.list"), asyncHandler(getConversations));
@@ -33,9 +37,16 @@ router.put('/:brandId/:channel/:customerId/handoff', validateHandoff, changeHand
   res.json(await getConversationHandoff(req.params));
 }));
 
+router.get('/:brandId/assignees', requireTeamMode, manageAssignment, asyncHandler(async (req, res) => {
+  const assignees = await listConversationAssignees({
+    brandId: req.params.brandId, actorId: req.auth.userId
+  });
+  if (!Array.isArray(assignees)) return res.status(403).json({ error: 'workspace_access_denied' });
+  return res.json({ assignees });
+}));
+
 router.put('/:brandId/:channel/:customerId/assignment',
-  (_req, res, next) => isWorkspaceTeamMode() ? next() : res.sendStatus(404),
-  validateHandoff, requireWorkspacePermission("conversation.assign"), asyncHandler(async (req, res) => {
+  requireTeamMode, validateHandoff, manageAssignment, asyncHandler(async (req, res) => {
     const assigneeId = req.body?.assigneeId;
     if (assigneeId !== null && (typeof assigneeId !== 'string' || !assigneeId.trim() || assigneeId.length > 200)) {
       return res.status(400).json({ error: 'invalid_assignee' });
