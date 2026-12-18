@@ -1,4 +1,5 @@
-const { getBrandById, listBrands, updateBrand } = require("../services/brand.service");
+const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
+const { getBrandById, listBrands, updateBrand, updateWorkspaceBrandSettings } = require("../services/brand.service");
 const { getMetadataBrandId, getUserPublicMetadata } = require("../services/clerkMetadata.service");
 
 const HEX_COLOR_PATTERN = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i;
@@ -84,10 +85,12 @@ async function updateBrandSettings(req, res, next) {
       return res.status(404).json({ error: "brand_not_found", message: "Brand not found." });
     }
 
+    const teamMode = isWorkspaceTeamMode();
     const body = req.body || {};
     const updates = {};
     if (body.appearance !== undefined) {
-      updates.widget_appearance = { ...existing.widgetConfig.appearance, ...validateAppearance(body.appearance) };
+      const appearance = validateAppearance(body.appearance);
+      updates.widget_appearance = teamMode ? appearance : { ...existing.widgetConfig.appearance, ...appearance };
     }
     if (body.inputPlaceholder !== undefined) {
       if (typeof body.inputPlaceholder !== "string" || body.inputPlaceholder.length > 120) {
@@ -134,7 +137,10 @@ async function updateBrandSettings(req, res, next) {
       updates.theme_color = themeColor || null;
     }
 
-    const updated = await updateBrand(brandId, updates);
+    const updated = teamMode
+      ? await updateWorkspaceBrandSettings(brandId, req.auth.userId, updates)
+      : await updateBrand(brandId, updates);
+    if (!updated) return res.status(403).json({ error: "workspace_access_denied" });
     return res.json({ ok: true, settings: toEditableSettings(updated) });
   } catch (error) {
     next(error);

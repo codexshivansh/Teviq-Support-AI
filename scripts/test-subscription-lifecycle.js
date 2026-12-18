@@ -85,6 +85,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('rollback');
  console.log('PASS workspace retention follows verified grace cutoff across retries, plan transitions and reactivation');
  for (const name of [
+  '0017_add_widget_welcome_and_quick_replies.sql',
+  '0018_add_widget_input_placeholder.sql',
+  '0019_add_brand_contact_info.sql',
+  '0020_add_widget_theme_color.sql',
+  '0025_add_widget_appearance.sql',
   '0014_add_chat_logs_table.sql',
   '0015_add_chat_logs_fallback_and_timing.sql',
   '0016_add_channel_to_chat_logs.sql',
@@ -94,7 +99,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218172350_workspace_team_activity.sql',
   '20261218172741_workspace_team_conversation_assignees.sql',
   '20261218180000_platform_grant_directory.sql',
-  '20261218181000_workspace_conversation_member_filter.sql'
+  '20261218181000_workspace_conversation_member_filter.sql',
+  '20261218182000_workspace_brand_settings_write.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }

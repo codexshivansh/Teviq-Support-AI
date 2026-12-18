@@ -158,6 +158,30 @@ begin
   end if;
 end $$;
 
+do $$
+declare
+  settings jsonb;
+begin
+  if public.update_workspace_brand_settings('team-test-b', 'team-owner', '{"welcome_title":"Denied"}') is not null
+     or public.update_workspace_brand_settings('team-test-a', 'team-member', '{"welcome_title":"Denied"}') is not null
+     or public.update_workspace_brand_settings('team-test-a', 'team-owner', '{"is_active":false}') is not null
+     or has_function_privilege('authenticated', 'public.update_workspace_brand_settings(text,text,jsonb)', 'execute') then
+    raise exception 'Unauthorized workspace brand settings update';
+  end if;
+
+  perform public.update_workspace_brand_settings('team-test-a', 'team-owner', '{"widget_appearance":{"first":true}}');
+  settings := public.update_workspace_brand_settings('team-test-a', 'team-owner',
+    '{"widget_appearance":{"second":true},"welcome_title":"Team settings"}');
+  if settings->>'welcome_title' is distinct from 'Team settings'
+     or not coalesce(settings->'widget_appearance' @> '{"first":true,"second":true}', false) then
+    raise exception 'Workspace settings update omitted current appearance values';
+  end if;
+
+  settings := public.update_workspace_brand_settings('team-test-a', 'team-owner', '{"welcome_title":null}');
+  if settings->'welcome_title' is distinct from 'null'::jsonb then
+    raise exception 'Explicit null should clear the edited setting';
+  end if;
+end $$;
 reset role;
 
 do $$

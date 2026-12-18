@@ -314,6 +314,16 @@ async function updateBrand(brandId, updates) {
   return normalizeBrand(Array.isArray(data) ? data[0] : data);
 }
 
+async function updateWorkspaceBrandSettings(brandId, actorId, patch) {
+  const { createClient } = require("@supabase/supabase-js");
+  const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+  const { data, error } = await db.rpc("update_workspace_brand_settings", {
+    p_brand_id: brandId, p_actor: actorId, p_patch: patch
+  });
+  if (error) throw error;
+  return data ? normalizeBrand(data) : null;
+}
+
 async function deleteBrand(brandId) {
   if (!isSafeBrandId(brandId)) return false;
 
@@ -367,5 +377,6 @@ module.exports = {
   listBrands,
   normalizeBrand,
   updateBrand,
+  updateWorkspaceBrandSettings,
   validateBrand: validateBrandRow
 };
