@@ -295,4 +295,44 @@ begin
   end;
 end $$;
 reset role;
+set local role service_role;
+do $$
+declare
+  operation_id constant uuid := '2c0b68d6-2396-4adc-ae7e-027f0228ae60';
+  competing_id constant uuid := '2c0b68d6-2396-4adc-ae7e-027f0228ae61';
+begin
+  if public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-owner', repeat('a',64)) is not null
+     or public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-member', repeat('a',64)) is not null then
+    raise exception 'Revoked staff claimed a provider dispatch';
+  end if;
+  if public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('a',64))->>'status'
+      is distinct from 'claimed' then raise exception 'Owner could not claim a manual reply'; end if;
+  if public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('a',64))->>'status'
+      is distinct from 'dispatching'
+     or public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', competing_id, 'team-new-owner', repeat('b',64))->>'status'
+      is distinct from 'conversation_busy'
+     or public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('b',64))->>'status'
+      is distinct from 'request_conflict' then raise exception 'Reply deduplication or serialization failed'; end if;
+  if not public.finish_workspace_manual_reply('team-test-a', operation_id, 'team-new-owner', 'fixture-message')
+    or public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', operation_id, 'team-new-owner', repeat('a',64))->>'messageId'
+      is distinct from 'fixture-message' then raise exception 'Verified provider acceptance was not replayable'; end if;
+  if public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', competing_id, 'team-new-owner', repeat('b',64))->>'status'
+      is distinct from 'claimed'
+     or not public.finish_workspace_manual_reply('team-test-a', competing_id, 'team-new-owner', null)
+     or public.claim_workspace_manual_reply(
+      'team-test-a', 'whatsapp', 'customer', competing_id, 'team-new-owner', repeat('b',64))->>'status'
+      is distinct from 'uncertain'
+     or has_function_privilege('authenticated', 'public.finish_workspace_manual_reply(text,uuid,text,text)', 'execute') then
+    raise exception 'Uncertain reply was replayed or direct access allowed';
+  end if;
+end $$;
+reset role;
 rollback;
