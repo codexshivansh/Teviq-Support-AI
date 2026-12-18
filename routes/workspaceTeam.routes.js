@@ -117,6 +117,20 @@ function createWorkspaceTeamRouter({
     legacyHeaders: false
   });
   const transferSession = requireWorkspaceTransferSession({ env, loadSession: loadTransferSession });
+  router.get("/ownership-transfers", async (req, res) => {
+    if (env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED !== "true") {
+      return res.status(404).json({ error: "not_found" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_ownership_transfers", { p_actor: req.auth.userId });
+      if (error || !Array.isArray(data)) return res.status(503).json({ error: "workspace_access_unavailable" });
+      return res.json({ transfers: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   router.get("/:brandId/ownership-transfers/billing-blockers", transferSession, teamMutationLimit, async (req, res) => {
     res.set("Cache-Control", "private, no-store");
     try {

@@ -146,6 +146,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -155,6 +156,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    values('transfer-test','transfer-successor','admin','active');`);
  const transferId=(await db.query(`select request_workspace_ownership_transfer(
    'transfer-test','transfer-original','transfer-successor') as id`)).rows[0].id;
+ const listTransfers=async actor=>(await db.query(
+   'select id,direction from list_workspace_ownership_transfers($1)',[actor])).rows;
+ assert.deepEqual(await listTransfers('transfer-successor'),[{id:transferId,direction:'incoming'}]);
+ assert.deepEqual(await listTransfers('transfer-original'),[{id:transferId,direction:'outgoing'}]);
+ assert.deepEqual(await listTransfers('unrelated-account'),[]);
  const acceptTransfer=async (brand, actor)=>(await db.query(
    'select accept_workspace_ownership_transfer($1,$2,$3) as outcome',[brand,actor,transferId])).rows[0].outcome;
  assert.equal(await acceptTransfer('transfer-other','transfer-successor'),'unavailable');
@@ -210,6 +216,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='transfer-test'");
  assert.equal(await acceptPaid(freshDigest,checkedAt),'accepted');
  assert.deepEqual(await transferContext('transfer-test','transfer-successor'),{accepted:true});
+ assert.deepEqual(await listTransfers('transfer-successor'),[]);
  assert.equal((await db.query(`select has_function_privilege('authenticated',
    'public.workspace_transfer_acceptance_context(text,text,uuid)','execute') as allowed`)).rows[0].allowed,false);
  assert.equal((await db.query('select accepted_billing_fingerprint from workspace_ownership_transfer_requests where id=$1',
