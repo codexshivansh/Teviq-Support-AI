@@ -109,6 +109,8 @@ Hosted run `50268857064` completed on Render `81b3306` with the QA Auto Top-up r
 
 Render `96db635` and the canonical Vercel staging preview `5f709a2` surface unconfirmed Auto Top-up checkout closure in billing operations. The isolated QA order appears once in the authorized operator API. The anonymous request returned HTTP 401. The full backend billing suite, 16 dashboard unit tests, 17 browser cases and the staging build passed. Hosted scheduler run `50269751520` finished subscription and wallet recovery with zero errors, then failed its exception check as expected with one warning and zero critical issues. Actual provider authorization and revocation are pending under G1-08. [Staging preview](https://vercel.com/teviq-ai/teviq-support-ai-dashboard/FXyYPRQZ5MCtMY4BHagFc78w62ED) · [Hosted exception evidence](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50269751520)
 
+The founder-authorized Razorpay Support request for G1-08 was submitted in Test Mode as ticket `22437699` under Integrations Support. The dashboard and acknowledgment email confirm receipt. Razorpay estimates a status update in 4–8 business hours. The hourly device heartbeat `8b94f210-cc79-4993-8198-b6763d4056fc` monitors this ticket in the current chat and resumes only the scoped staging test when provider evidence permits. [Founder action and submitted request](TEVIQ_FOUNDER_ACTIONS.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
