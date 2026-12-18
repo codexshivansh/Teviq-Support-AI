@@ -1,5 +1,6 @@
 const express = require('express');
 const { asyncHandler } = require('../middleware/asyncHandler');
+const { requirePlatformBillingAuthority } = require('../middleware/platformTeam.middleware');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const service = require('../services/subscriptionBilling.service');
 const { listBillingIssues, recordBillingIssueAction, listBillingIssueActions } = require('../services/billingOperations.service');
@@ -7,7 +8,7 @@ const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services
 
 const router = express.Router();
 
-router.use(asyncHandler(async (req, res, next) => {
+const legacyAdminAccess = asyncHandler(async (req, res, next) => {
   if (!req.auth?.userId || req.auth.sessionType === 'demo') {
     return res.status(403).json({ error: 'admin_required' });
   }
@@ -15,11 +16,16 @@ router.use(asyncHandler(async (req, res, next) => {
   if (metadata.role !== 'teviq_admin') {
     return res.status(403).json({ error: 'admin_required' });
   }
+  next();
+});
+
+router.use(requirePlatformBillingAuthority({ legacyAccess: legacyAdminAccess }));
+router.use((_req, res, next) => {
   if (!service.enabled()) {
     return res.status(503).json({ error: 'subscription_billing_unavailable' });
   }
   next();
-}));
+});
 
 router.get('/issues', asyncHandler(async (_req, res) => {
   res.set('Cache-Control', 'no-store');

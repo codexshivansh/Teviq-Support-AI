@@ -62,4 +62,19 @@ function requireRecentPlatformMfa(req, res, next) {
   return next();
 }
 
-module.exports = { requirePlatformTeam, requireRecentPlatformOwner, requireRecentPlatformMfa };
+function requirePlatformBillingAuthority({ legacyAccess, ...options }) {
+  const env = options.env || process.env;
+  const verify = requirePlatformTeam(options);
+  return (req, res, next) => {
+    if (env.PLATFORM_TEAM_STAGING_ENABLED !== "true") return legacyAccess(req, res, next);
+    return verify(req, res, () => {
+      if (req.platformTeamRole !== "platform_owner") {
+        return res.status(403).json({ error: "platform_owner_required" });
+      }
+      if (req.method === "GET" || req.method === "HEAD") return next();
+      return requireRecentPlatformMfa(req, res, next);
+    });
+  };
+}
+
+module.exports = { requirePlatformTeam, requireRecentPlatformOwner, requireRecentPlatformMfa, requirePlatformBillingAuthority };

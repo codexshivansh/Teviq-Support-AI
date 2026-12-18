@@ -2,7 +2,7 @@ const express = require("express");
 const { once } = require("node:events");
 const { createPlatformTeamRouter } = require("../routes/platformTeam.routes");
 const assert = require("node:assert/strict");
-const { requirePlatformTeam } = require("../middleware/platformTeam.middleware");
+const { requirePlatformTeam, requirePlatformBillingAuthority } = require("../middleware/platformTeam.middleware");
 
 async function main() {
   const env = {
@@ -58,6 +58,38 @@ async function main() {
   assert.equal((await invoke()).code, 404);
 
   env.NODE_ENV = "test";
+  const checkBilling = requirePlatformBillingAuthority({
+    env,
+    connect: () => ({ rpc: async () => ({ data: role }) }),
+    loadSession: async id => ({ id, userId: "actor", status }),
+    legacyAccess: (_req, res) => res.status(202).json({})
+  });
+  async function invokeBilling(method, ages = [0, 0]) {
+    const req = { method, auth: { userId: "actor", sessionType: "clerk", sessionId: "session",
+      claims: { ...claims, fva: ages, iat: Math.floor(Date.now() / 1000) } } };
+    const res = {
+      set() {},
+      status(code) { this.code = code; return this; },
+      json(body) { this.body = body; }
+    };
+    await checkBilling(req, res, () => { res.code = 200; });
+    return [res.code, res.body?.error];
+  }
+  status = "active";
+  for (const candidate of ["support_staff", "operations_manager", "technical_admin", "cofounder_admin"]) {
+    role = candidate;
+    assert.deepEqual(await invokeBilling("GET"), [403, "platform_owner_required"]);
+  }
+  role = "platform_owner";
+  assert.deepEqual(await invokeBilling("GET", [20, 20]), [200, undefined]);
+  assert.deepEqual(await invokeBilling("POST", [20, 20]), [403, "platform_reverification_required"]);
+  assert.deepEqual(await invokeBilling("POST"), [200, undefined]);
+  status = "revoked";
+  assert.deepEqual(await invokeBilling("GET"), [403, "platform_access_denied"]);
+  env.PLATFORM_TEAM_STAGING_ENABLED = "false";
+  assert.deepEqual(await invokeBilling("GET"), [202, undefined]);
+  env.PLATFORM_TEAM_STAGING_ENABLED = "true";
+
   const app = express();
   app.use(express.json());
   let httpRole = "support_staff";
