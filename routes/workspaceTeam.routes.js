@@ -48,6 +48,42 @@ function createWorkspaceTeamRouter({
     }
   });
 
+  router.get("/activity", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_team_activity", {
+        p_user_id: req.auth.userId
+      });
+      if (error || !Array.isArray(data)) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      return res.json({ activity: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.put("/activity/:eventId/read", async (req, res) => {
+    const eventId = req.params.eventId;
+    const [kind, id, extra] = eventId.split(":");
+    if (extra !== undefined || !["member", "invitation"].includes(kind) || !invitationIdPattern.test(id || "")) {
+      return res.status(400).json({ error: "invalid_activity_id" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("mark_workspace_team_activity_read", {
+        p_user_id: req.auth.userId, p_event_id: eventId
+      });
+      if (error || typeof data !== "boolean") {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (!data) return res.status(404).json({ error: "activity_not_found" });
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   router.get("/:brandId/members", async (req, res) => {
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);

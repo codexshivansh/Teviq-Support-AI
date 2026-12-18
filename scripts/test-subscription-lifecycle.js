@@ -90,7 +90,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0016_add_channel_to_chat_logs.sql',
   '0030_add_conversation_handoffs.sql',
   '0035_add_chat_log_provider_message_id.sql',
-  '20261218162622_team_access_foundation.sql'
+  '20261218162622_team_access_foundation.sql',
+  '20261218172350_workspace_team_activity.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }
@@ -100,7 +101,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-workspace-team-downgrade.sql',
   'test-workspace-team-operational-access.sql',
   'test-workspace-team-manual-channel.sql',
-  'test-platform-team-scopes.sql'
+  'test-platform-team-scopes.sql',
+  'test-workspace-team-activity.sql'
  ]) {
   const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
   try {

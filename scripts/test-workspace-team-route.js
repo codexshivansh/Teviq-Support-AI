@@ -33,6 +33,14 @@ async function main() {
     connect: () => ({
       rpc(name, args) {
         calls++;
+        if (name === "list_workspace_team_activity") {
+          assert.deepEqual(args, { p_user_id: "verified-user" });
+          return { data: [] };
+        }
+        if (name === "mark_workspace_team_activity_read") {
+          assert.equal(args.p_user_id, "verified-user");
+          return { data: args.p_event_id === "member:228f3986-1f35-4895-860d-4ac5b400a9ba" };
+        }
         if (name === "set_workspace_team_downgrade_retention") {
           assert.deepEqual(args, {
             p_brand_id: "owned", p_actor: "verified-user",
@@ -198,6 +206,15 @@ async function main() {
     });
     assert.equal(retention.status, 204);
 
+    const activityUrl = new URL("/api/workspace-team/activity?userId=other", url);
+    const activity = await fetch(activityUrl, { headers });
+    assert.deepEqual(await activity.json(), { activity: [] });
+    const readEvent = (eventId) => fetch(new URL(`/api/workspace-team/activity/${eventId}/read`, url), {
+      method: "PUT", headers
+    });
+    assert.equal((await readEvent("member:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 204);
+    assert.equal((await readEvent("member:228f3986-1f35-4895-860d-4ac5b400a9bb")).status, 404);
+
     rpcUnavailable = true;
     const failed = await request("clerk");
     assert.equal(failed.status, 503);
@@ -207,7 +224,7 @@ async function main() {
     assert.equal((await request("clerk")).status, 503);
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
-    assert.equal(calls, 17);
+    assert.equal(calls, 20);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

@@ -191,3 +191,9 @@ Goal 2 added protected two-party platform ownership transfer. Local HTTP and ful
 Goal 2 connected the platform directory and verified staff management to a separately gated staging dashboard route. Local dashboard tests and Vite build passed. Hosted MFA and grant/transfer controls remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 connected protected platform transfer request, acceptance and decline to the staging dashboard. Local participant-isolation checks and the guarded Vite build passed. Hosted verification remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 staged backend `f9a1aca` and dashboard `97b478a`. The isolated database applied `20261218162622` and passed six hosted rollback fixtures. The new API entry points rejected unauthenticated calls. Authenticated hosted acceptance and platform provisioning remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Hosted Clerk smoke testing verified the existing authenticated billing path and the disabled team gates. Vercel Preview now carries the workspace flag scoped to staging only. The matching isolated Render flag and authenticated team journey remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added recipient-scoped in-app team activity with durable read receipts. Local tests and the guarded dashboard build passed. Isolated staging Supabase applied `20261218172350` and passed rollback verification. Authenticated staging rollout still requires the matching Render flag. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
