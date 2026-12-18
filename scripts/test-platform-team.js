@@ -80,6 +80,9 @@ async function main() {
       }
       if (name === "accept_platform_team_owner_transfer") return { data: true };
       if (name === "list_platform_team_owner_transfers") return { data: [{ direction: "incoming" }] };
+      if (name === "list_platform_workspace_grants") {
+        return { data: httpRole === "platform_owner" ? [{ scopeId: args.p_after }] : null };
+      }
       if (name === "list_platform_team_members") return { data: httpRole === "platform_owner" ? [] : null };
       return { data: name === "platform_team_role"
         ? httpRole : [{ brandId: "assigned", name: "Assigned" }] };
@@ -104,7 +107,18 @@ async function main() {
         evidenceReference: "ticket", actor: "spoofed" })
     });
     assert.equal((await grant()).status, 403);
+    assert.equal((await fetch(`${base}/workspace-scopes`)).status, 403);
     httpRole = "platform_owner";
+    assert.equal((await fetch(`${base}/workspace-scopes?after=invalid`)).status, 400);
+    const cursor = "00000000-0000-0000-0000-000000000001";
+    const grantPage = await fetch(`${base}/workspace-scopes?after=${cursor}&actor=spoofed`);
+    assert.equal(grantPage.status, 200);
+    assert.match(grantPage.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await grantPage.json(), { grants: [{ scopeId: cursor }], next: null });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "list_platform_workspace_grants",
+      args: { p_actor: "actor", p_after: cursor }
+    });
     age = 20;
     assert.equal((await grant()).status, 403);
     age = 0;
