@@ -103,6 +103,8 @@ Goal 1 reached an external acceptance blocker at Render `81b3306` and dashboard 
 
 Render staging environment deploy `dep-dciftrmgekts73etodcg` succeeded on `81b3306`. The six existing Auto Top-up rows now enable reconciliation, registration and Standard Checkout for `teviq-billing-qa-e6904ffba856`, with notice and dispatch off. Authenticated status, quote and refresh returned HTTP 200. The disabled consent still reports unconfirmed provider checkout closure, with no pending debit. Razorpay independently reports the prior order attempted at ₹0 captured and zero UPI tokens, and the Test Mode webhook still lacks `token.cancelled`. [Staging deployment](https://dashboard.render.com/web/srv-dca78gu8bjmc7395jsd0/deploys/dep-dciftrmgekts73etodcg)
 
+The exact Razorpay Test Mode staging webhook editor offers no token events. A control search found the existing captured-payment event, and all 23 subscriptions were read back. Dashboard and API both show the old UPI order still attempted and the exact payment failed with zero captured paise. The bound customer has no token to revoke. The authenticated staging refresh reports closure unconfirmed. [Founder action G1-08](TEVIQ_FOUNDER_ACTIONS.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
