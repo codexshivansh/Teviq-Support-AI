@@ -278,3 +278,5 @@ Goal 2 hosted Brave Website takeover and resume passed for persistence, exact ac
 Goal 2 dashboard staging candidate `dc15faa` prevents delayed handoff reads from replacing a newer pause or resume result. Local Brave reproduced the response ordering with controlled responses and passed the regression. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave verified that pausing a Website conversation aborts a delayed pre-pause status read and keeps the persisted control state. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted invitation expiry passed for capacity release at the simulated 48-hour boundary, expired-code rejection, replacement acceptance, and owner-only activity. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
