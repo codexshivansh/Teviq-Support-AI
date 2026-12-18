@@ -10,11 +10,11 @@ const platformRoles = new Set([
   "support_staff"
 ]);
 
-function requirePlatformTeam({
+function verifyPlatformSession({
   env = process.env,
   connect = createClient,
   loadSession = (sessionId) => getClerkClient().sessions.getSession(sessionId)
-} = {}) {
+} = {}, requireMembership) {
   return async function verifyPlatformTeam(req, res, next) {
     res.set("Cache-Control", "private, no-store");
     if (env.NODE_ENV === "production" || env.PLATFORM_TEAM_STAGING_ENABLED !== "true") {
@@ -36,20 +36,32 @@ function requirePlatformTeam({
     }
 
     try {
-      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("platform_team_role", { p_user_id: userId });
-      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
-      if (!platformRoles.has(data)) return res.status(403).json({ error: "platform_access_denied" });
+      let role;
+      if (requireMembership) {
+        const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+        const { data, error } = await db.rpc("platform_team_role", { p_user_id: userId });
+        if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+        if (!platformRoles.has(data)) return res.status(403).json({ error: "platform_access_denied" });
+        role = data;
+      }
       const session = await loadSession(sessionId);
       if (session?.status !== "active" || session.id !== sessionId || session.userId !== userId) {
         return res.status(403).json({ error: "platform_access_denied" });
       }
-      req.platformTeamRole = data;
+      if (requireMembership) req.platformTeamRole = role;
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
     return next();
   };
+}
+
+function requirePlatformTeam(options) {
+  return verifyPlatformSession(options, true);
+}
+
+function requirePlatformInvitee(options) {
+  return verifyPlatformSession(options, false);
 }
 
 function requireRecentPlatformOwner(req, res, next) {
@@ -85,4 +97,4 @@ function requirePlatformBillingAuthority({ legacyAccess, ...options }) {
   };
 }
 
-module.exports = { requirePlatformTeam, requireRecentPlatformOwner, requireRecentPlatformMfa, requirePlatformBillingAuthority };
+module.exports = { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa, requirePlatformBillingAuthority };

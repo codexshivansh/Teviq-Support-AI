@@ -2,6 +2,7 @@ const express = require("express");
 const { once } = require("node:events");
 const { createPlatformTeamRouter } = require("../routes/platformTeam.routes");
 const assert = require("node:assert/strict");
+const { createHash } = require("node:crypto");
 const { requirePlatformTeam, requirePlatformBillingAuthority } = require("../middleware/platformTeam.middleware");
 
 async function main() {
@@ -96,6 +97,7 @@ async function main() {
   app.use(express.json());
   let httpRole = "support_staff";
   let age = 0;
+  let addressStatus = "verified";
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
     next();
@@ -103,9 +105,15 @@ async function main() {
   const actorLookups = [];
   app.use(createPlatformTeamRouter({
     env,
+    getClerkUser: async id => ({ id, emailAddresses: [
+      { emailAddress: " Invitee@example.invalid ", verification: { status: addressStatus } }
+    ] }),
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
+      if (name === "reserve_platform_team_invitation") return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
+      if (name === "list_platform_team_invitations") return { data: [{ invitationId: args.p_after, status: "pending" }] };
+      if (name === "accept_platform_team_invitation" || name === "revoke_platform_team_invitation") return { data: true };
       if (name === "grant_platform_team_workspace_scope") return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
       if (name === "revoke_platform_team_workspace_scope") return { data: true };
       if (name === "update_platform_team_member") return { data: true };
@@ -146,6 +154,49 @@ async function main() {
     assert.equal((await grant()).status, 403);
     assert.equal((await fetch(`${base}/workspace-scopes`)).status, 403);
     assert.equal((await fetch(`${base}/audit`)).status, 403);
+    const inviteRequest = (path, payload, method = "POST") => fetch(`${base}/invitations${path}`, {
+      method, headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const invite = () => inviteRequest("", { email: "Invitee@example.invalid", role: "support_staff", actor: "spoofed" });
+    assert.equal((await invite()).status, 403);
+    assert.equal((await fetch(`${base}/invitations`)).status, 403);
+    httpRole = "platform_owner";
+    age = 20;
+    assert.equal((await invite()).status, 403);
+    age = 0;
+    const invitation = await invite();
+    assert.equal(invitation.status, 201);
+    assert.equal(invitation.headers.get("cache-control"), "private, no-store");
+    const { invitationId, token } = await invitation.json();
+    const credentialHash = createHash("sha256").update(token).digest("hex");
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "reserve_platform_team_invitation",
+      args: { p_actor: "actor", p_email: "invitee@example.invalid", p_role: "support_staff",
+        p_replaces: null, p_credential_hash: credentialHash }
+    });
+    assert.equal((await fetch(`${base}/invitations?after=bad`)).status, 400);
+    const invitations = await fetch(`${base}/invitations?after=${invitationId}&actor=spoofed`);
+    assert.equal(invitations.status, 200);
+    assert.equal(invitations.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await invitations.json(), { invitations: [{ invitationId, status: "pending" }], next: null });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "list_platform_team_invitations", args: { p_actor: "actor", p_after: invitationId }
+    });
+    const resent = await inviteRequest(`/${invitationId}/resend`, { role: "platform_owner" });
+    assert.equal(resent.status, 201);
+    assert.notEqual((await resent.json()).token, token);
+    assert.equal(actorLookups.at(-1).args.p_replaces, invitationId);
+    assert.equal(actorLookups.at(-1).args.p_role, null);
+    assert.equal((await inviteRequest(`/${invitationId}`, undefined, "DELETE")).status, 204);
+    httpRole = null;
+    addressStatus = "unverified";
+    assert.equal((await inviteRequest("/accept", { token, email: "spoofed" })).status, 403);
+    addressStatus = "verified";
+    assert.equal((await inviteRequest("/accept", { token, email: "spoofed" })).status, 204);
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "accept_platform_team_invitation",
+      args: { p_user: "actor", p_verified_emails: ["invitee@example.invalid"], p_credential_hash: credentialHash }
+    });
     httpRole = "platform_owner";
     assert.equal((await fetch(`${base}/audit?beforeAt=2026-12-18T12:00:00Z`)).status, 400);
     const beforeAt = "2026-12-18T12:00:00.123456Z";

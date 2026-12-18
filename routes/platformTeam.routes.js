@@ -1,10 +1,122 @@
 const express = require("express");
+const { createHash, randomBytes } = require("node:crypto");
+const { rateLimit } = require("express-rate-limit");
+const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
-const { requirePlatformTeam, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
+const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 
-function createPlatformTeamRouter({ env = process.env, connect = createClient, loadSession } = {}) {
+const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
+
+function createPlatformTeamRouter({
+  env = process.env, connect = createClient, loadSession,
+  getClerkUser = userId => getClerkClient().users.getUser(userId)
+} = {}) {
   const router = express.Router();
-  router.use(requirePlatformTeam({ env, connect, loadSession }));
+  const sessionOptions = { env, connect, loadSession };
+  const invitationLimit = rateLimit({
+    windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
+    standardHeaders: true, legacyHeaders: false
+  });
+
+  router.post("/invitations/accept", requirePlatformInvitee(sessionOptions), requireRecentPlatformMfa,
+    invitationLimit, async (req, res) => {
+      const token = req.body?.token;
+      if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+        return res.status(400).json({ error: "invalid_invitation_token" });
+      }
+      try {
+        const user = await getClerkUser(req.auth.userId);
+        const verifiedEmails = (user.emailAddresses || [])
+          .filter(address => address.verification?.status === "verified" && address.emailAddress)
+          .map(address => address.emailAddress.trim().toLowerCase());
+        if (user.id !== req.auth.userId || user.banned || user.locked || !verifiedEmails.length) {
+          return res.status(403).json({ error: "invitation_unavailable" });
+        }
+        const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+        const { data, error } = await db.rpc("accept_platform_team_invitation", {
+          p_user: req.auth.userId, p_verified_emails: verifiedEmails,
+          p_credential_hash: createHash("sha256").update(token).digest("hex")
+        });
+        if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+        if (data !== true) return res.status(403).json({ error: "invitation_unavailable" });
+        return res.status(204).end();
+      } catch {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+    });
+
+  router.use(requirePlatformTeam(sessionOptions));
+
+  async function issueInvitation(req, res) {
+    const { invitationId } = req.params;
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+    const role = req.body?.role;
+    if (invitationId && !invitationIdPattern.test(invitationId)) {
+      return res.status(400).json({ error: "invalid_invitation_id" });
+    }
+    if (!invitationId && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !staffRoles.has(role))) {
+      return res.status(400).json({ error: "invalid_invitation_details" });
+    }
+    const token = randomBytes(32).toString("base64url");
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("reserve_platform_team_invitation", {
+        p_actor: req.auth.userId, p_email: invitationId ? null : email,
+        p_role: invitationId ? null : role, p_replaces: invitationId ?? null,
+        p_credential_hash: createHash("sha256").update(token).digest("hex")
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(409).json({ error: "invitation_unavailable" });
+      if (typeof data !== "string" || !invitationIdPattern.test(data)) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.status(201).json({ invitationId: data, token });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  }
+
+  router.get("/invitations", async (req, res) => {
+    if (req.platformTeamRole !== "platform_owner") {
+      return res.status(403).json({ error: "platform_owner_required" });
+    }
+    const { after } = req.query;
+    if (after !== undefined && (typeof after !== "string" || !invitationIdPattern.test(after))) {
+      return res.status(400).json({ error: "invalid_invitation_cursor" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_platform_team_invitations", {
+        p_actor: req.auth.userId, p_after: after ?? null
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (data === null) return res.status(403).json({ error: "platform_owner_required" });
+      return res.json({ invitations: data, next: data.length === 50 ? data.at(-1).invitationId : null });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+  router.post("/invitations", requireRecentPlatformOwner, invitationLimit, issueInvitation);
+  router.post("/invitations/:invitationId/resend", requireRecentPlatformOwner, invitationLimit, issueInvitation);
+  router.delete("/invitations/:invitationId", requireRecentPlatformOwner, invitationLimit, async (req, res) => {
+    const { invitationId } = req.params;
+    if (!invitationIdPattern.test(invitationId)) return res.status(400).json({ error: "invalid_invitation_id" });
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("revoke_platform_team_invitation", {
+        p_actor: req.auth.userId, p_invitation: invitationId
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data !== true) return res.status(403).json({ error: "invitation_unavailable" });
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/me", (req, res) => res.json({ role: req.platformTeamRole }));
 
   router.get("/workspaces", async (req, res) => {
@@ -52,10 +164,9 @@ function createPlatformTeamRouter({ env = process.env, connect = createClient, l
 
   router.patch("/members/:memberId", requireRecentPlatformOwner, async (req, res) => {
     const { role, status } = req.body || {};
-    const roles = ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"];
     const statuses = ["active", "suspended", "removed"];
     if ((role === undefined && status === undefined) ||
-        (role !== undefined && !roles.includes(role)) || (status !== undefined && !statuses.includes(status))) {
+        (role !== undefined && !staffRoles.has(role)) || (status !== undefined && !statuses.includes(status))) {
       return res.status(400).json({ error: "invalid_platform_membership" });
     }
     try {
