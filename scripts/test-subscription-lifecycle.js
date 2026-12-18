@@ -137,6 +137,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
  console.log('PASS complete team migration against the subscription lifecycle schema and workspace/platform fixtures');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
@@ -983,6 +984,18 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const balance=principal=>db.query(`update ai_credit_accounts set available_subpaise=$1,reserved_subpaise=0
    where brand_id='upgrade-qa'`,[principal]);
  const alertCorrection=await pendingIncludedCorrection();
+ await db.exec('savepoint wallet_alert_owner_change');
+ const beforeTransfer=await claimAlert();
+ await db.exec(`insert into client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+   values('upgrade-successor','upgrade-qa','upgrade-owner')`);
+ assert.equal(await prepareAlert(beforeTransfer,'upgrade-owner'),'unavailable');
+ await db.query("update ai_wallet_alert_emails set lease_until=now()-interval '1 second' where alert_id=$1",
+   [beforeTransfer.alert_id]);
+ const afterTransfer=await claimAlert();
+ assert.equal(afterTransfer.alert_id,beforeTransfer.alert_id);
+ assert.equal(afterTransfer.owner_user_id,'upgrade-successor');
+ assert.equal(await prepareAlert(afterTransfer,'upgrade-successor'),'deferred');
+ await db.exec('rollback to savepoint wallet_alert_owner_change; release savepoint wallet_alert_owner_change');
  const uncertain=await claimAlert();
  assert.equal(uncertain.kind,'low_prepaid');
  assert.equal(await prepareAlert(uncertain,'unrelated-owner'),'unavailable');
