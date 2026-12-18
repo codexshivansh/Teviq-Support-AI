@@ -101,6 +101,8 @@ The canonical Vercel staging alias serves dashboard `9c0393a`. Auto Top-up shows
 
 Goal 1 reached an external acceptance blocker at Render `81b3306` and dashboard `9c0393a`. An authenticated read still returned HTTP 503 for Auto Top-up status and quote. Razorpay Test Mode showed order `order_UDD8k7z2mtMvDb` attempted with zero captured paise and zero tokens on the bound customer. Its failed payment was `payment_risk_check_failed`, and the active staging webhook still lacks `token.cancelled`. The separate scheduled test mandate remains created with zero paid cycles. The staging configuration and provider evidence are the next acceptance inputs. Goals 2 and 3 remain queued. [Founder actions](TEVIQ_FOUNDER_ACTIONS.md)
 
+Render staging environment deploy `dep-dciftrmgekts73etodcg` succeeded on `81b3306`. The six existing Auto Top-up rows now enable reconciliation, registration and Standard Checkout for `teviq-billing-qa-e6904ffba856`, with notice and dispatch off. Authenticated status, quote and refresh returned HTTP 200. The disabled consent still reports unconfirmed provider checkout closure, with no pending debit. Razorpay independently reports the prior order attempted at ₹0 captured and zero UPI tokens, and the Test Mode webhook still lacks `token.cancelled`. [Staging deployment](https://dashboard.render.com/web/srv-dca78gu8bjmc7395jsd0/deploys/dep-dciftrmgekts73etodcg)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
