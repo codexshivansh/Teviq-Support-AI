@@ -358,6 +358,8 @@ const stopAiUsageMonitor = startAiUsageReconciliationMonitor();
 server.on('close', stopAiUsageMonitor);
 const { startWalletAlertEmailWorker } = require('./services/walletAlertEmail.service');
 server.on('close', startWalletAlertEmailWorker());
+const { startWorkspaceInvitationEmailWorker } = require('./services/workspaceInvitationEmail.service');
+server.on('close', startWorkspaceInvitationEmailWorker());
 const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
 server.on('close', startPaidUpgradeRecoveryWorker());
 const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');

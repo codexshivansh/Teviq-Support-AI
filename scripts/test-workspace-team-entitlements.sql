@@ -151,6 +151,8 @@ declare
   original_id uuid;
   replacement_id uuid;
   envelope constant jsonb := '{"version":1,"ciphertext":"fixture"}';
+  lease constant uuid := '08bf3301-8ba2-47fa-936b-c01dba7a0781';
+  other_lease constant uuid := '08bf3301-8ba2-47fa-936b-c01dba7a0782';
 begin
   if public.queue_workspace_team_invitation_email(
     'team-seat-test', 'team-seat-owner', repeat('bc',32), null,
@@ -178,6 +180,20 @@ begin
      or exists (select from public.workspace_invitation_email_outbox where invitation_id = original_id)
      or not exists (select from public.workspace_invitation_email_outbox where invitation_id = replacement_id) then
     raise exception 'Invitation resend did not replace the encrypted queue entry';
+  end if;
+  if public.claim_workspace_invitation_email('team-seat-test', 'delivered@resend.dev', lease)
+      is distinct from replacement_id then
+    raise exception 'Invitation email claim was not bound to the queued invitation';
+  end if;
+  if public.claim_workspace_invitation_email('team-seat-test', 'delivered@resend.dev', other_lease) is not null
+    or public.read_workspace_invitation_email(replacement_id, other_lease, 'team-seat-test', 'delivered@resend.dev') is not null
+    or public.read_workspace_invitation_email(replacement_id, lease, 'team-seat-test', 'delivered@resend.dev')->'encryptedCode' is distinct from envelope
+    or public.finish_workspace_invitation_email(replacement_id, other_lease, 'needs_review', null) then
+    raise exception 'Invitation email lease was not exclusive';
+  end if;
+  if not public.finish_workspace_invitation_email(replacement_id, lease, 'queued', null)
+    or public.claim_workspace_invitation_email('team-seat-test', 'delivered@resend.dev', other_lease) is not null then
+    raise exception 'Invitation email retry ignored its backoff';
   end if;
   perform public.revoke_workspace_team_invitation('team-seat-test', 'team-seat-owner', replacement_id);
   if exists (select from public.workspace_invitation_email_outbox where invitation_id = replacement_id) then

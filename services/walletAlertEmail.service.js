@@ -47,7 +47,7 @@ function emailBody(alert, to) {
   };
 }
 
-async function sendTestEmail({ key, alertId, body, request = fetch }) {
+async function sendTestEmail({ key, alertId, body, request = fetch, idempotencyKey = `teviq-staging-wallet-alert/${alertId}` }) {
   let response;
   try {
     response = await request('https://api.resend.com/emails', {
@@ -57,7 +57,7 @@ async function sendTestEmail({ key, alertId, body, request = fetch }) {
       headers: {
         Authorization: `Bearer ${key}`,
         'Content-Type': 'application/json',
-        'Idempotency-Key': `teviq-staging-wallet-alert/${alertId}`
+        'Idempotency-Key': idempotencyKey
       },
       body: JSON.stringify(body)
     });
