@@ -210,6 +210,9 @@ app.use("/api/wallet-auto-top-up", requireClerkAuth, require("./routes/walletAut
 app.use("/api/admin/billing", requireClerkAuth, require("./routes/adminBilling.routes"));
 app.use("/api/billing", requireClerkAuth, require("./routes/billing.routes"));
 app.use("/api/me", requireClerkAuth, meRoutes);
+app.use("/api/platform-team", requireClerkAuth,
+  require("./routes/platformTeam.routes").createPlatformTeamRouter());
+app.use("/api/workspace-team", requireClerkAuth, require("./routes/workspaceTeam.routes").createWorkspaceTeamRouter());
 app.use("/api/brand-config", brandConfigRoutes);
 app.use("/api/brands", requireClerkAuth, brandsRoutes);
 app.use("/api/knowledge", requireClerkAuth, knowledgeRoutes);

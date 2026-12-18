@@ -66,6 +66,29 @@ async function fetchRows({ brandId, days, rowLimit, channel }) {
   return Array.isArray(data) ? data : [];
 }
 
+async function fetchTeamRows({ brandId, actorId, days, rowLimit, channel, scope }) {
+  const { url } = getSupabaseConfig();
+  const response = await fetch(`${url}/rest/v1/rpc/list_workspace_team_conversation_rows`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    signal: AbortSignal.timeout(8000),
+    body: JSON.stringify({
+      p_brand_id: brandId,
+      p_actor: actorId,
+      p_since: days ? cutoffIso(days) : null,
+      p_channel: channel,
+      p_scope: scope,
+      p_limit: rowLimit
+    })
+  });
+  if (!response.ok) {
+    const error = new Error("Workspace conversations are unavailable.");
+    error.statusCode = 503;
+    throw error;
+  }
+  return response.json();
+}
+
 // Turns a flat, newest-first row list into grouped conversation objects,
 // oldest message first within each — mirrors chatAnalytics.service.js's
 // sessionize() gap logic exactly, but keeps the full row instead of
@@ -111,6 +134,7 @@ function groupIntoConversations(rows, brandId) {
           // row in customerRows already shares this same channel (grouping
           // key above), so it's only ever set once per conversation here.
           channel: String(row.channel || "widget").toLowerCase(),
+          ...(Object.hasOwn(row, "assigned_user_id") ? { assignedUserId: row.assigned_user_id } : {}),
           messages: []
         };
         conversations.push(current);
@@ -131,7 +155,8 @@ function groupIntoConversations(rows, brandId) {
         text: row.reply,
         timestamp: row.created_at,
         source: row.source || (row.detected_intent === "human_reply" ? "human_agent" : null),
-        providerMessageId: row.provider_message_id || null
+        providerMessageId: row.provider_message_id || null,
+        ...(row.actor_user_id ? { actorUserId: row.actor_user_id } : {})
       });
     }
   }
@@ -172,8 +197,13 @@ async function enrichDeliveryStatuses({ brandId, conversations, loadStatuses = l
   }) }));
 }
 
-async function listConversations({ brandId, days = null, rowLimit = 1000, conversationLimit = 200, channel = null }) {
-  const rows = await fetchRows({ brandId, days, rowLimit, channel });
+async function listConversations({
+  brandId, days = null, rowLimit = 1000, conversationLimit = 200, channel = null, actorId = null, scope = "all"
+}) {
+  const rows = actorId
+    ? await fetchTeamRows({ brandId, actorId, days, rowLimit, channel, scope })
+    : await fetchRows({ brandId, days, rowLimit, channel });
+  if (rows === null) return null;
   const conversations = groupIntoConversations(rows, brandId).slice(0, conversationLimit);
   const result = await enrichDeliveryStatuses({ brandId, conversations });
   return enrichInstagramConversations({ brandId, conversations: result });

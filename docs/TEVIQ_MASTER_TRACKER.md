@@ -121,3 +121,73 @@ The separate first-debit QA attempt `sub_UDEw0GHbtBvyO4` reached `expired` in Ra
 - At each goal handoff, document website, dashboard, pricing, FAQs, help, AI Brain and policy changes with versions and retrieval checks. Identify the official Teviq workspace through authoritative ownership or configuration before writing staging knowledge. Track legal review for material policy changes.
 - Record changed files, commits, migration/deployment state, unit and integration tests, concurrency, security, recovery, real sandbox and authenticated hosted browser evidence. Keep the goal open while a mandatory gate lacks evidence.
 - Batch external dependencies in the [Founder Action Tracker](TEVIQ_FOUNDER_ACTIONS.md). Keep production activation a distinct approval after the final staging and recovery review.
+
+## Resumed execution
+
+The founder authorized Goal 2 to proceed in parallel with externally blocked Goal 1 acceptance. G1-08 stays open under Razorpay ticket #22437699 with automatic notice and debit dispatch disabled. G1-02, G1-06 and G1-09 retain their hosted acceptance requirements. The full local billing regression passed on resumption. Goal 2 started with an additive server-only workspace role lookup and local PostgreSQL isolation checks. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 workspace discovery is wired through verified Clerk authentication and a service-only RPC. Local HTTP and PostgreSQL checks passed. The endpoint is gated to isolated staging and awaits a hosted smoke test. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added the owner-only roster with local route and database checks. Member mutations and protected owner transfer are still pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 now resolves paid seat limits from the verified subscription and current paid usage cycle. Local PostgreSQL and HTTP regressions passed. Seat allocation and lifecycle enforcement remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added atomic paid invitation seat reservations. Local PostgreSQL verified the three plan limits and final-seat contention with eight parallel Starter requests. Invitation acceptance and delivery remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added authenticated invitation acceptance and single-use membership creation. Local HTTP and PostgreSQL checks passed. Invitation creation and delivery through the hosted product remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added owner-scoped pending invitation listing and revocation. Local HTTP and PostgreSQL checks passed. Staging deployment and the invitation send journey remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added invite creation and atomic token rotation through staging-gated owner endpoints. Local HTTP and PostgreSQL checks passed. Branded invitation delivery and hosted verification remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added owner-scoped membership status changes, audited idempotency and a shared database seat count for invitations and reactivation. Local tests passed. Resource-route revocation and hosted verification remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 wired analytics and knowledge routes to fresh workspace role checks behind the isolated staging flag. Local tests passed for role denial, subsequent-request revocation, scope binding and disabled-flag compatibility. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 wired conversation read and direct handoff authorization. Local testing verified cross-workspace denial and actor attribution for all three channels. Agent assignment and provider reply route enforcement remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added scoped conversation assignment and automatic unassignment on suspension or removal. Local PostgreSQL and conversation regressions passed. Assigned-agent views and hosted verification remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added database-scoped assigned-agent conversation lists and the manager unassigned queue. Local role, PostgreSQL and conversation regression checks passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added assigned-agent authorization for WhatsApp and Instagram manual replies. Local tests covered exact assignment scope, handoff and existing channel behavior. Hosted Meta delivery remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added persistent manual reply attribution to the staged transcript. Local route, channel regression and PostgreSQL checks passed. Hosted provider evidence remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added owner-only standard role changes and a scoped membership audit feed. Local HTTP and PostgreSQL checks passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected the owner roster and invitation controls to a staging-only dashboard panel. Dashboard unit tests and the isolated Settings bundle passed. Full staging build and browser verification remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added recipient invitation acceptance and server-backed workspace selection to the staging dashboard. Local unit, bundle and API regression checks passed. The full Vite build stalled and hosted browser acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected the dashboard assignment filters and clears the staged inbox on background authorization denial. Both full dashboard builds passed from a clean lockfile install. Hosted browser verification remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added scoped owner overrides for Knowledge and Analytics read permissions. Local tests verified the audit trail and entitlement enforcement after downgrade. Hosted staging verification remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected the owner permission override editor and membership activity panel. Local PostgreSQL checks and the guarded dashboard build passed. Hosted staging verification remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added verified-cycle seat reconciliation with deterministic retention, audited suspension and invitation revocation. The focused PostgreSQL downgrade fixture and full local billing regression passed. Owner-selected retention and hosted acceptance remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added owner-specified seat retention for an exact scheduled downgrade. The local API and verified-cycle database fixtures passed. The dashboard retention control and hosted verification remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected the scheduled downgrade retention editor to the owner team panel. Local PostgreSQL checks confirmed scope, saved selection and cutoff, and the guarded dashboard build passed. Hosted staging acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 applied subscription lifecycle restrictions to staff Knowledge and Analytics access. Local permission and trial fixtures passed. Hosted grace and expiry verification remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 separated staged manual reply access after paid expiry from automated channel authorization. Local SQL, billing-channel and Meta route regressions passed. Hosted Meta evidence remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added separate platform role storage and an MFA-gated staged self-access endpoint. Local session and database checks passed. Platform owner provenance remains unverified and no identities were provisioned. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added explicitly scoped platform workspace listings with access audit and local isolation tests. Platform grant provisioning and hosted MFA acceptance remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added staged platform scope grant and revoke APIs with recent MFA and database audit. Local HTTP and PostgreSQL checks passed. Hosted provisioning and UI remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+The complete Goal 2 migration passed against the existing billing lifecycle schema in a fresh local database. The scheduled downgrade RPC verified selected-member retention and no duplicate audit on replay. The full billing regression also passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added verified platform staff role/status management, protected owner boundaries and audited grant revocation on removal. Local HTTP and integrated database tests passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 added protected two-party platform ownership transfer. Local HTTP and full migration lifecycle tests passed for cancellation, least-privilege handoff and preserved owner count. Hosted MFA acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected the platform directory and verified staff management to a separately gated staging dashboard route. Local dashboard tests and Vite build passed. Hosted MFA and grant/transfer controls remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 connected protected platform transfer request, acceptance and decline to the staging dashboard. Local participant-isolation checks and the guarded Vite build passed. Hosted verification remains pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)

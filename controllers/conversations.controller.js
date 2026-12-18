@@ -1,4 +1,5 @@
 const { getBrandOrRespond } = require("./helpers/brandLookup");
+const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 const { listConversations } = require("../services/conversations.service");
 
 async function getConversations(req, res) {
@@ -12,7 +13,18 @@ async function getConversations(req, res) {
   const channel = typeof req.query.channel === "string" && req.query.channel.trim()
     ? req.query.channel.trim().toLowerCase()
     : null;
-  const conversations = await listConversations({ brandId: brand.brandId, days, channel });
+  const teamMode = isWorkspaceTeamMode();
+  const scope = teamMode ? req.query.scope ?? "all" : "all";
+  if (!["all", "mine", "unassigned"].includes(scope)) {
+    return res.status(400).json({ error: "invalid_conversation_scope" });
+  }
+  const conversations = await listConversations({
+    brandId: teamMode ? req.params.brandId : brand.brandId, days, channel, scope,
+    actorId: teamMode ? req.auth.userId : null
+  });
+  if (conversations === null) {
+    return res.status(403).json({ error: "workspace_access_denied" });
+  }
 
   return res.json({ ok: true, brandId: brand.brandId, days, channel, conversations });
 }

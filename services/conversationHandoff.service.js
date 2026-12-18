@@ -17,9 +17,21 @@ async function getConversationHandoff({ brandId, channel, customerId }) {
   return rows?.[0] || { paused: false, owner_id: null };
 }
 
-async function setConversationHandoff({ brandId, channel, customerId, actorId, paused }) {
-  await request('rpc/set_conversation_handoff', { method: 'POST', body: JSON.stringify({
-    p_brand_id: brandId, p_channel: channel, p_customer_id: customerId, p_actor_id: actorId, p_paused: paused }) });
+function setConversationHandoff({ brandId, channel, customerId, actorId, paused }, { verifyTeamAccess = false, manualReply = false } = {}) {
+  const rpc = verifyTeamAccess ? 'set_workspace_team_conversation_handoff' : 'set_conversation_handoff';
+  return request(`rpc/${rpc}`, { method: 'POST', body: JSON.stringify({
+    p_brand_id: brandId, p_channel: channel, p_customer_id: customerId, p_actor_id: actorId, p_paused: paused,
+    ...(verifyTeamAccess ? { p_manual_reply: manualReply } : {}) }) });
 }
 
-module.exports = { getConversationHandoff, setConversationHandoff };
+function assignConversation({ brandId, channel, customerId, actorId, assigneeId }) {
+  return request('rpc/assign_workspace_team_conversation', {
+    method: 'POST',
+    body: JSON.stringify({
+      p_brand_id: brandId, p_channel: channel, p_customer_id: customerId,
+      p_actor: actorId, p_assignee: assigneeId
+    })
+  });
+}
+
+module.exports = { getConversationHandoff, setConversationHandoff, assignConversation };

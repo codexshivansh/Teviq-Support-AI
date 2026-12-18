@@ -1,0 +1,155 @@
+const express = require("express");
+const { once } = require("node:events");
+const { createPlatformTeamRouter } = require("../routes/platformTeam.routes");
+const assert = require("node:assert/strict");
+const { requirePlatformTeam } = require("../middleware/platformTeam.middleware");
+
+async function main() {
+  const env = {
+    NODE_ENV: "test",
+    PLATFORM_TEAM_STAGING_ENABLED: "true",
+    SUPABASE_URL: "http://127.0.0.1:54321",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture",
+    ISOLATED_TEST_DASHBOARD_URL: "https://staging.example"
+  };
+  const claims = { sub: "actor", sid: "session", azp: env.ISOLATED_TEST_DASHBOARD_URL, fva: [0, 0] };
+  let role = "technical_admin";
+  let status = "active";
+  let sessionReads = 0;
+  const middleware = requirePlatformTeam({
+    env,
+    connect: () => ({
+      rpc(name, args) {
+        assert.equal(name, "platform_team_role");
+        assert.deepEqual(args, { p_user_id: "actor" });
+        return { data: role };
+      }
+    }),
+    loadSession: async (id) => {
+      sessionReads++;
+      return { id, userId: "actor", status };
+    }
+  });
+
+  async function invoke(claimOverrides = {}) {
+    const req = { auth: { userId: "actor", sessionId: "session", sessionType: "clerk",
+      claims: { ...claims, ...claimOverrides } } };
+    const res = {
+      set() {},
+      status(code) { this.code = code; return this; },
+      json(body) { this.body = body; }
+    };
+    await middleware(req, res, () => { res.code = 200; });
+    return { code: res.code, role: req.platformTeamRole, error: res.body?.error };
+  }
+
+  assert.deepEqual(await invoke(), { code: 200, role: "technical_admin", error: undefined });
+  assert.equal((await invoke({ fva: [0, -1] })).error, "platform_mfa_required");
+  assert.equal((await invoke({ azp: "https://other.example" })).code, 403);
+  assert.equal((await invoke({ act: { sub: "other" } })).code, 403);
+  assert.equal(sessionReads, 1);
+  role = null;
+  assert.equal((await invoke()).code, 403);
+  assert.equal(sessionReads, 1);
+  role = "technical_admin";
+  status = "revoked";
+  assert.equal((await invoke()).code, 403);
+  env.NODE_ENV = "production";
+  assert.equal((await invoke()).code, 404);
+
+  env.NODE_ENV = "test";
+  const app = express();
+  app.use(express.json());
+  let httpRole = "support_staff";
+  let age = 0;
+  app.use((req, _res, next) => {
+    req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
+    next();
+  });
+  const actorLookups = [];
+  app.use(createPlatformTeamRouter({
+    env,
+    loadSession: async id => ({ id, userId: "actor", status: "active" }),
+    connect: () => ({ rpc(name, args) {
+      actorLookups.push({ name, args });
+      if (name === "grant_platform_team_workspace_scope") return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
+      if (name === "revoke_platform_team_workspace_scope") return { data: true };
+      if (name === "update_platform_team_member") return { data: true };
+      if (name === "request_platform_team_owner_transfer") {
+        return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
+      }
+      if (name === "accept_platform_team_owner_transfer") return { data: true };
+      if (name === "list_platform_team_owner_transfers") return { data: [{ direction: "incoming" }] };
+      if (name === "list_platform_team_members") return { data: httpRole === "platform_owner" ? [] : null };
+      return { data: name === "platform_team_role"
+        ? httpRole : [{ brandId: "assigned", name: "Assigned" }] };
+    } })
+  }));
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const response = await fetch(`${base}/workspaces?after=prior&userId=spoofed`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await response.json(), { workspaces: [{ brandId: "assigned", name: "Assigned" }], next: null });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "list_platform_team_workspace_scopes",
+      args: { p_user_id: "actor", p_after_brand: "prior" }
+    });
+    assert.equal((await fetch(`${base}/workspaces?after=a&after=b`)).status, 400);
+    const grant = () => fetch(`${base}/workspace-scopes`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ memberId: "operator", brandId: "assigned", expiresAt: "2030-01-01T00:00:00.000Z",
+        evidenceReference: "ticket", actor: "spoofed" })
+    });
+    assert.equal((await grant()).status, 403);
+    httpRole = "platform_owner";
+    age = 20;
+    assert.equal((await grant()).status, 403);
+    age = 0;
+    const created = await grant();
+    assert.equal(created.status, 201);
+    const { scopeId } = await created.json();
+    assert.equal(actorLookups.at(-1).args.p_actor, "actor");
+    assert.equal((await fetch(`${base}/workspace-scopes/${scopeId}`, { method: "DELETE" })).status, 204);
+    const updateMember = (body) => fetch(`${base}/members/operator`, {
+      method: "PATCH", headers: { "content-type": "application/json" },
+      body: JSON.stringify(body)
+    });
+    assert.equal((await updateMember({ role: "platform_owner" })).status, 400);
+    assert.equal((await updateMember({ status: "suspended" })).status, 204);
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "update_platform_team_member",
+      args: { p_actor: "actor", p_member: "operator", p_role: null, p_status: "suspended" }
+    });
+    assert.deepEqual(await (await fetch(`${base}/members`)).json(), { members: [], next: null });
+    const requested = await fetch(`${base}/owner-transfers`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ recipientId: "operator", actor: "spoofed" })
+    });
+    assert.equal(requested.status, 201);
+    assert.equal(actorLookups.at(-1).args.p_actor, "actor");
+    const { transferId } = await requested.json();
+    assert.deepEqual(await (await fetch(`${base}/owner-transfers?userId=spoofed`)).json(),
+      { transfers: [{ direction: "incoming" }] });
+    assert.deepEqual(actorLookups.at(-1).args, { p_actor: "actor" });
+    httpRole = "technical_admin";
+    age = 20;
+    const accept = () => fetch(`${base}/owner-transfers/${transferId}/accept`, { method: "POST" });
+    assert.equal((await accept()).status, 403);
+    age = 0;
+    assert.equal((await accept()).status, 204);
+    httpRole = "support_staff";
+    assert.equal((await updateMember({ status: "active" })).status, 403);
+    assert.equal((await fetch(`${base}/members`)).status, 403);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
+
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

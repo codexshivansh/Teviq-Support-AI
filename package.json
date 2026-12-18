@@ -47,6 +47,8 @@
     "test:faq-sync": "node scripts/test-faq-sync.js",
     "test:teviq-launch-routing": "node scripts/test-teviq-launch-routing.js",
     "test:onboarding-guards": "node scripts/test-onboarding-workspace-guards.js",
+    "test:workspace-permission": "node scripts/test-workspace-permission.js",
+    "test:workspace-team-route": "node scripts/test-workspace-team-route.js",
     "test:workspace-ownership": "node scripts/test-atomic-workspace-ownership.js",
     "test:workspace-ownership-api": "node scripts/test-workspace-ownership-api.js",
     "test:demo-brand-access": "node scripts/test-demo-brand-access.js",

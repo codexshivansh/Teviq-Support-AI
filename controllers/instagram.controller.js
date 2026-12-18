@@ -1,3 +1,4 @@
+const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 const connectionStore = require("../integrations/instagram/instagramConnection.store");
 const instagramOAuthService = require("../integrations/instagram/instagramOAuth.service");
 const { decryptValue } = require("../services/shopifyCredentials.service");
@@ -84,9 +85,12 @@ async function sendManualReply(req, res) {
   }
 
   const accessToken = decryptValue(connection.access_token_encrypted);
-  await require('../services/conversationHandoff.service').setConversationHandoff({
-    brandId: brand.brandId, channel: 'instagram', customerId, actorId: req.auth.userId, paused: true
-  });
+  const verifyTeamAccess = isWorkspaceTeamMode();
+  const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
+    brandId: verifyTeamAccess ? req.params.brandId : brand.brandId,
+    channel: 'instagram', customerId, actorId: req.auth.userId, paused: true
+  }, { verifyTeamAccess, manualReply: true });
+  if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
   const result = await sendInstagramMessage({
     instagramAccountId: connection.instagram_user_id,
     to: customerId,
@@ -112,7 +116,8 @@ async function sendManualReply(req, res) {
       knowledgeConfidence: 0,
       isFallback: false,
       responseTimeMs: null,
-      providerMessageId
+      providerMessageId,
+      ...(verifyTeamAccess ? { actorUserId: req.auth.userId } : {})
     });
   } catch (logError) {
     console.error("[instagram] Manual reply sent but transcript logging failed.", {

@@ -1,0 +1,181 @@
+\set ON_ERROR_STOP on
+begin;
+
+insert into public.brands (id, brand_name, brand_category, support_language, is_active)
+values ('team-test-a', 'Team test A', 'fashion', 'English', true),
+       ('team-test-b', 'Team test B', 'fashion', 'English', true),
+       ('team-test-inactive', 'Inactive team test', 'fashion', 'English', false);
+
+insert into public.client_workspace_owners (owner_user_id, brand_id)
+values ('team-owner', 'team-test-a');
+
+insert into public.workspace_team_members (brand_id, user_id, role, status)
+values ('team-test-a', 'team-member', 'agent', 'active'),
+       ('team-test-b', 'team-owner', 'manager', 'active'),
+       ('team-test-a', 'team-removed', 'admin', 'removed'),
+       ('team-test-a', 'team-suspended', 'admin', 'suspended'),
+       ('team-test-inactive', 'team-member', 'admin', 'active');
+
+insert into public.chat_logs (brand_id, customer_id, channel)
+values ('team-test-a', 'customer', 'whatsapp'), ('team-test-a', 'unassigned', 'widget'),
+       ('team-test-b', 'customer', 'instagram');
+update public.chat_logs set source = 'human_agent', actor_user_id = 'team-owner', reply = 'Manual reply'
+where brand_id = 'team-test-a' and channel = 'whatsapp' and customer_id = 'customer';
+
+set local role service_role;
+do $$
+begin
+  if (select array_agg(brand_id || ':' || role order by brand_id)
+      from public.list_workspace_team_access('team-owner'))
+        is distinct from array['team-test-a:owner', 'team-test-b:manager']
+     or (select array_agg(brand_id) from public.list_workspace_team_access('team-member'))
+        is distinct from array['team-test-a']
+     or exists (select 1 from public.list_workspace_team_access('team-suspended'))
+     or exists (select 1 from public.list_workspace_team_access('team-removed')) then
+    raise exception 'Workspace discovery scope assertion failed';
+  end if;
+
+  if public.workspace_team_roster('team-owner', 'team-test-a')->>'ownerUserId'
+        is distinct from 'team-owner'
+     or (select array_agg(member->>'userId' order by member->>'userId')
+         from jsonb_array_elements(public.workspace_team_roster('team-owner', 'team-test-a')->'members') member)
+        is distinct from array['team-member', 'team-suspended']
+     or public.workspace_team_roster('team-member', 'team-test-a') is not null
+     or public.workspace_team_roster('team-owner', 'team-test-b') is not null
+     or public.workspace_team_roster('team-owner', 'team-test-missing') is not null then
+    raise exception 'Workspace roster scope assertion failed';
+  end if;
+
+  if public.workspace_team_role('team-owner', 'team-test-a') is distinct from 'owner'
+     or public.workspace_team_role('team-owner', 'team-test-b') is distinct from 'manager'
+     or public.workspace_team_role('team-member', 'team-test-a') is distinct from 'agent'
+     or public.workspace_team_role('team-member', 'team-test-b') is not null
+     or public.workspace_team_role('team-member', 'team-test-inactive') is not null
+     or public.workspace_team_role('team-member', 'team-test-missing') is not null
+     or public.workspace_team_role('team-removed', 'team-test-a') is not null
+     or public.workspace_team_role('team-suspended', 'team-test-a') is not null then
+    raise exception 'Workspace role or isolation assertion failed';
+  end if;
+end
+$$;
+do $$
+declare
+  channel_name text;
+begin
+  foreach channel_name in array array['widget', 'whatsapp', 'instagram'] loop
+    if public.set_workspace_team_conversation_handoff(
+      'team-test-a', channel_name, 'customer', 'team-member', true
+    ) is not null
+       or public.set_workspace_team_conversation_handoff(
+         'team-test-b', channel_name, 'customer', 'team-member', true
+       ) is not null then
+      raise exception 'Unassigned agent or cross-tenant handoff accepted';
+    end if;
+    if public.set_workspace_team_conversation_handoff(
+      'team-test-b', channel_name, 'customer', 'team-owner', true
+    )->>'owner_id' is distinct from 'team-owner' then
+      raise exception 'Manager handoff lost attribution';
+    end if;
+  end loop;
+  if (select count(*) from public.conversation_handoff_actions where brand_id = 'team-test-b') <> 3 then
+    raise exception 'Expected one audited handoff per channel';
+  end if;
+end
+$$;
+do $$
+begin
+  if not public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-owner', 'team-member')
+     or not public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-owner', 'team-member')
+     or public.assign_workspace_team_conversation('team-test-a', 'instagram', 'customer', 'team-owner', 'team-member')
+     or public.assign_workspace_team_conversation('team-test-b', 'instagram', 'customer', 'team-owner', 'team-member')
+     or public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-member', null)
+     or public.assign_workspace_team_conversation('team-test-a', 'whatsapp', 'customer', 'team-owner', 'team-suspended') then
+    raise exception 'Invalid assignment scope or result';
+  end if;
+  if (select count(*) from public.conversation_handoff_actions
+      where brand_id = 'team-test-a' and action_kind = 'assignment' and new_assignee_id = 'team-member') <> 1 then
+    raise exception 'Expected a single assignment audit event';
+  end if;
+  if jsonb_array_length(public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-member', null, null, 'all', 1000
+     )) is distinct from 1
+     or public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-member', null, null, 'all', 1000
+     )->0->>'actor_user_id' is distinct from 'team-owner'
+     or jsonb_array_length(public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-member', null, null, 'unassigned', 1000
+     )) is distinct from 0
+     or public.list_workspace_team_conversation_rows(
+       'team-test-b', 'team-member', null, null, 'all', 1000
+     ) is not null
+     or public.list_workspace_team_conversation_rows(
+       'team-test-a', 'team-owner', null, null, 'unassigned', 1000
+     )->0->>'customer_id' is distinct from 'unassigned' then
+    raise exception 'Conversation list returned records outside the allowed assignment scope';
+  end if;
+  if not public.workspace_team_agent_assigned('team-test-a', 'whatsapp', 'customer', 'team-member')
+     or public.workspace_team_agent_assigned('team-test-a', 'instagram', 'customer', 'team-member')
+     or public.set_workspace_team_conversation_handoff(
+       'team-test-a', 'whatsapp', 'customer', 'team-member', true, true
+     )->>'owner_id' is distinct from 'team-member'
+     or public.set_workspace_team_conversation_handoff(
+       'team-test-a', 'instagram', 'customer', 'team-member', true, true
+     ) is not null
+     or public.set_workspace_team_conversation_handoff(
+       'team-test-a', 'whatsapp', 'customer', 'team-member', false, true
+     ) is not null then
+    raise exception 'Agent reply handoff authorization leaked or rejected an assignment';
+  end if;
+  if not public.change_workspace_team_member_status('team-test-a', 'team-owner', 'team-member', 'suspended') then
+    raise exception 'Could not suspend assigned agent';
+  end if;
+  if exists (select from public.conversation_handoffs where brand_id = 'team-test-a' and assigned_user_id = 'team-member')
+     or not exists (select from public.conversation_handoff_actions
+       where brand_id = 'team-test-a' and action_kind = 'assignment' and previous_assignee_id = 'team-member') then
+    raise exception 'Suspension failed to clear and audit assignment';
+  end if;
+  if public.list_workspace_team_conversation_rows(
+    'team-test-a', 'team-member', null, null, 'all', 1000
+  ) is not null then
+    raise exception 'Suspended agent retained conversation access';
+  end if;
+end $$;
+
+reset role;
+
+do $$
+declare
+  client_role text;
+begin
+  foreach client_role in array array['anon', 'authenticated'] loop
+    if has_table_privilege(client_role, 'public.workspace_team_members', 'select,insert,update,delete')
+       or has_function_privilege(client_role, 'public.workspace_team_role(text,text)', 'execute')
+       or has_function_privilege(client_role, 'public.list_workspace_team_access(text)', 'execute')
+       or has_function_privilege(client_role, 'public.workspace_team_roster(text,text)', 'execute')
+       or has_function_privilege(client_role, 'public.set_workspace_team_conversation_handoff(text,text,text,text,boolean,boolean)', 'execute') then
+      raise exception 'Unexpected direct access for %', client_role;
+    end if;
+  end loop;
+end
+$$;
+
+-- Changing membership or ownership must take effect on the next database read.
+update public.workspace_team_members set status = 'suspended'
+where brand_id = 'team-test-a' and user_id = 'team-member';
+update public.client_workspace_owners set owner_user_id = 'team-new-owner'
+where brand_id = 'team-test-a';
+
+set local role service_role;
+do $$
+begin
+  if public.workspace_team_role('team-member', 'team-test-a') is not null
+     or public.workspace_team_roster('team-owner', 'team-test-a') is not null
+     or public.workspace_team_roster('team-new-owner', 'team-test-a')->>'ownerUserId'
+        is distinct from 'team-new-owner' then
+    raise exception 'Workspace access changed but previous authority remained usable';
+  end if;
+end
+$$;
+reset role;
+
+rollback;

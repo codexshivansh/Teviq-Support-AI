@@ -64,7 +64,8 @@ async function appendChatLog(entry) {
       // Defaults to 'widget' so existing call sites that don't pass channel
       // (or haven't been updated yet) keep writing what they always wrote.
       channel: entry.channel || "widget",
-      provider_message_id: entry.providerMessageId || null
+      provider_message_id: entry.providerMessageId || null,
+      ...(entry.actorUserId ? { actor_user_id: entry.actorUserId } : {})
     })
   });
 }

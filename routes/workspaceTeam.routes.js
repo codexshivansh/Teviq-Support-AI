@@ -1,0 +1,306 @@
+const { createHash, randomBytes } = require("node:crypto");
+const { rateLimit } = require("express-rate-limit");
+const { getClerkClient } = require("../services/clerkMetadata.service");
+const express = require("express");
+const { createClient } = require("@supabase/supabase-js");
+const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const inviteRoles = new Set(["admin", "manager", "agent", "viewer"]);
+const reservationErrors = new Set([
+  "team_paid_cycle_required", "team_invitation_exists", "team_seat_limit_reached"
+]);
+
+const { isBillingTestDatabaseConfigured } = require("../config/env");
+
+function createWorkspaceTeamRouter({
+  env = process.env,
+  connect = createClient,
+  getClerkUser = (userId) => getClerkClient().users.getUser(userId)
+} = {}) {
+  const router = express.Router();
+
+  router.use((req, res, next) => {
+    res.set("Cache-Control", "private, no-store");
+    if (env.NODE_ENV === "production" || env.WORKSPACE_TEAM_STAGING_ENABLED !== "true") {
+      return res.status(404).json({ error: "not_found" });
+    }
+    if (req.auth?.sessionType !== "clerk" || !req.auth.userId) {
+      return res.status(403).json({ error: "workspace_access_denied" });
+    }
+    if (!isBillingTestDatabaseConfigured(env, { allowLoopback: true }) || !env.SUPABASE_SERVICE_ROLE_KEY) {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+
+    return next();
+  });
+
+  router.get("/", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_team_access", {
+        p_user_id: req.auth.userId
+      });
+      if (error || !Array.isArray(data)) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      return res.json({ workspaces: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.get("/:brandId/members", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("workspace_team_roster", {
+        p_user_id: req.auth.userId,
+        p_brand_id: req.params.brandId
+      });
+      if (error) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (data === null) {
+        return res.status(403).json({ error: "workspace_access_denied" });
+      }
+      if (typeof data?.ownerUserId !== "string" || !Array.isArray(data.members)) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      return res.json(data);
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  const teamMutationLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    keyGenerator: (req) => req.auth.userId,
+    standardHeaders: true,
+    legacyHeaders: false
+  });
+  function changeMemberField(field, allowed, rpc) {
+    return async (req, res) => {
+      const value = req.body?.[field];
+      if (!allowed.has(value)) {
+        return res.status(400).json({ error: `invalid_member_${field}` });
+      }
+      try {
+        const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+        const { data, error } = await db.rpc(rpc, {
+          p_brand_id: req.params.brandId,
+          p_actor: req.auth.userId,
+          p_member: req.params.memberId,
+          [`p_${field}`]: value
+        });
+        if (error?.code === "PT409" && reservationErrors.has(error.message)) {
+          return res.status(409).json({ error: error.message });
+        }
+        if (error || typeof data !== "boolean") {
+          return res.status(503).json({ error: "workspace_access_unavailable" });
+        }
+        if (!data) {
+          return res.status(403).json({ error: "workspace_access_denied" });
+        }
+        return res.status(204).end();
+      } catch {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+    };
+  }
+
+  router.patch("/:brandId/members/:memberId/status", teamMutationLimit,
+    changeMemberField("status", new Set(["active", "suspended", "removed"]), "change_workspace_team_member_status"));
+  router.patch("/:brandId/members/:memberId/role", teamMutationLimit,
+    changeMemberField("role", inviteRoles, "change_workspace_team_member_role"));
+
+  router.put("/:brandId/members/:memberId/permissions/:permission", teamMutationLimit, async (req, res) => {
+    const { brandId, memberId, permission } = req.params;
+    const allowed = req.body?.allowed;
+    if (!["analytics.read", "knowledge.read"].includes(permission) ||
+        (allowed !== null && typeof allowed !== "boolean")) {
+      return res.status(400).json({ error: "invalid_permission_override" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("set_workspace_team_read_override", {
+        p_brand_id: brandId, p_actor: req.auth.userId, p_member: memberId,
+        p_permission: permission, p_allowed: allowed
+      });
+      if (error?.code === "PT409" && error.message === "team_custom_permissions_unavailable") {
+        return res.status(409).json({ error: error.message });
+      }
+      if (error || typeof data !== "boolean") {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (!data) return res.status(403).json({ error: "workspace_access_denied" });
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.put("/:brandId/downgrades/:replacementId/retention", teamMutationLimit, async (req, res) => {
+    const { brandId, replacementId } = req.params;
+    const memberIds = req.body?.memberIds;
+    if (!invitationIdPattern.test(replacementId) || !Array.isArray(memberIds) || memberIds.length > 9
+        || memberIds.some(id => typeof id !== "string" || !id.trim() || id.length > 200)) {
+      return res.status(400).json({ error: "invalid_retention_selection" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("set_workspace_team_downgrade_retention", {
+        p_brand_id: brandId, p_actor: req.auth.userId,
+        p_replacement_id: replacementId, p_member_ids: memberIds
+      });
+      if (error || typeof data !== "boolean") {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (!data) return res.status(403).json({ error: "retention_selection_unavailable" });
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.get("/:brandId/member-audit", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_team_member_audit", {
+        p_user_id: req.auth.userId,
+        p_brand_id: req.params.brandId
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (data === null) {
+        return res.status(403).json({ error: "workspace_access_denied" });
+      }
+      return res.json({ events: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.get("/:brandId/invitations", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_team_pending_invitations", {
+        p_user_id: req.auth.userId,
+        p_brand_id: req.params.brandId
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (data === null) {
+        return res.status(403).json({ error: "workspace_access_denied" });
+      }
+      return res.json({ invitations: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  function issueInvitation(replace = false) {
+    return async (req, res) => {
+      const { brandId, invitationId } = req.params;
+      const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
+      const role = req.body?.role;
+      if (replace && !invitationIdPattern.test(invitationId)) {
+        return res.status(400).json({ error: "invalid_invitation_id" });
+      }
+      if (!replace && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !inviteRoles.has(role))) {
+        return res.status(400).json({ error: "invalid_invitation_details" });
+      }
+
+      const token = randomBytes(32).toString("base64url");
+      const params = {
+        p_brand_id: brandId,
+        p_actor: req.auth.userId,
+        p_token_hash: createHash("sha256").update(token).digest("hex"),
+        ...(replace ? { p_invitation_id: invitationId } : { p_email: email, p_role: role })
+      };
+      try {
+        const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+        const { data, error } = await db.rpc(
+          replace ? "replace_workspace_team_invitation" : "reserve_workspace_team_invitation",
+          params
+        );
+        if (error) {
+          if (error.code === "PT409" && reservationErrors.has(error.message)) {
+            return res.status(409).json({ error: error.message });
+          }
+          return res.status(503).json({ error: "workspace_access_unavailable" });
+        }
+        if (typeof data !== "string" || !invitationIdPattern.test(data)) {
+          return res.status(403).json({ error: "invitation_unavailable" });
+        }
+        return res.status(201).json({ invitationId: data, token });
+      } catch {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+    };
+  }
+
+  router.post("/:brandId/invitations", teamMutationLimit, issueInvitation());
+  router.post("/:brandId/invitations/:invitationId/resend", teamMutationLimit, issueInvitation(true));
+
+  router.delete("/:brandId/invitations/:invitationId", teamMutationLimit, async (req, res) => {
+    const { brandId, invitationId } = req.params;
+    if (!invitationIdPattern.test(invitationId)) {
+      return res.status(400).json({ error: "invalid_invitation_id" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("revoke_workspace_team_invitation", {
+        p_brand_id: brandId,
+        p_actor: req.auth.userId,
+        p_invitation_id: invitationId
+      });
+      if (error || typeof data !== "boolean") {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (!data) {
+        return res.status(403).json({ error: "invitation_unavailable" });
+      }
+      return res.status(204).end();
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  router.post("/invitations/accept", teamMutationLimit, async (req, res) => {
+    const token = req.body?.token;
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(token)) {
+      return res.status(400).json({ error: "invalid_invitation_token" });
+    }
+
+    try {
+      const user = await getClerkUser(req.auth.userId);
+      const verifiedEmails = (user.emailAddresses || [])
+        .filter((address) => address.verification?.status === "verified" && address.emailAddress)
+        .map((address) => address.emailAddress.trim().toLowerCase());
+      if (user.id !== req.auth.userId || user.banned || user.locked || verifiedEmails.length === 0) {
+        return res.status(403).json({ error: "invitation_unavailable" });
+      }
+
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("accept_workspace_team_invitation", {
+        p_token_hash: createHash("sha256").update(token).digest("hex"),
+        p_user_id: req.auth.userId,
+        p_verified_emails: verifiedEmails
+      });
+      if (error) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (typeof data !== "string" || !data) {
+        return res.status(403).json({ error: "invitation_unavailable" });
+      }
+      return res.json({ brandId: data });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
+  return router;
+}
+
+module.exports = { createWorkspaceTeamRouter };

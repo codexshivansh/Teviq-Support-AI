@@ -1,0 +1,219 @@
+const { createHash } = require("node:crypto");
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const express = require("express");
+const { createWorkspaceTeamRouter } = require("../routes/workspaceTeam.routes");
+
+async function main() {
+  const env = {
+    NODE_ENV: "test",
+    WORKSPACE_TEAM_STAGING_ENABLED: "true",
+    SUPABASE_URL: "http://127.0.0.1:54321",
+    SUPABASE_SERVICE_ROLE_KEY: "fixture"
+  };
+  const workspaces = [{ brand_id: "one", brand_name: "One", role: "agent" }];
+  let issuedHash;
+  let calls = 0;
+  let rpcUnavailable = false;
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.auth = { userId: "verified-user", sessionType: req.get("x-test-session") };
+    next();
+  });
+  app.use("/api/workspace-team", createWorkspaceTeamRouter({
+    env,
+    getClerkUser: async (userId) => ({
+      id: userId,
+      emailAddresses: [
+        { emailAddress: "Verified@Example.com", verification: { status: "verified" } },
+        { emailAddress: "other@example.com", verification: { status: "unverified" } }
+      ]
+    }),
+    connect: () => ({
+      rpc(name, args) {
+        calls++;
+        if (name === "set_workspace_team_downgrade_retention") {
+          assert.deepEqual(args, {
+            p_brand_id: "owned", p_actor: "verified-user",
+            p_replacement_id: "228f3986-1f35-4895-860d-4ac5b400a9ba", p_member_ids: ["member"]
+          });
+          return { data: true };
+        }
+        if (name === "set_workspace_team_read_override") {
+          assert.deepEqual(args, {
+            p_brand_id: "owned", p_actor: "verified-user", p_member: "member",
+            p_permission: "knowledge.read", p_allowed: true
+          });
+          return { data: true };
+        }
+        if (name === "change_workspace_team_member_role") {
+          assert.deepEqual(args, {
+            p_brand_id: "owned", p_actor: "verified-user", p_member: "member", p_role: "agent"
+          });
+          return { data: true };
+        }
+        if (name === "list_workspace_team_member_audit") {
+          assert.equal(args.p_user_id, "verified-user");
+          return { data: args.p_brand_id === "owned" ? [] : null };
+        }
+        if (name === "change_workspace_team_member_status") {
+          assert.deepEqual(args, {
+            p_brand_id: "owned", p_actor: "verified-user", p_member: "member", p_status: "suspended"
+          });
+          return { data: true };
+        }
+        if (name === "list_workspace_team_pending_invitations") {
+          assert.equal(args.p_user_id, "verified-user");
+          return { data: args.p_brand_id === "owned" ? [] : null };
+        }
+        if (name === "revoke_workspace_team_invitation") {
+          assert.equal(args.p_actor, "verified-user");
+          assert.equal(args.p_invitation_id, "228f3986-1f35-4895-860d-4ac5b400a9ba");
+          return { data: args.p_brand_id === "owned" };
+        }
+        if (name === "reserve_workspace_team_invitation" || name === "replace_workspace_team_invitation") {
+          assert.equal(args.p_actor, "verified-user");
+          assert.equal(args.p_brand_id, "owned");
+          if (name === "reserve_workspace_team_invitation") {
+            assert.equal(args.p_email, "invitee@example.com");
+            assert.equal(args.p_role, "viewer");
+          } else {
+            assert.equal(args.p_invitation_id, "228f3986-1f35-4895-860d-4ac5b400a9ba");
+          }
+          issuedHash = args.p_token_hash;
+          return { data: "228f3986-1f35-4895-860d-4ac5b400a9ba" };
+        }
+        if (name === "accept_workspace_team_invitation") {
+          assert.deepEqual(args.p_verified_emails, ["verified@example.com"]);
+          assert.equal(args.p_user_id, "verified-user");
+          assert.match(args.p_token_hash, /^[0-9a-f]{64}$/);
+          return { data: "owned" };
+        }
+        if (name === "workspace_team_roster") {
+          assert.equal(args.p_user_id, "verified-user");
+          return { data: args.p_brand_id === "owned"
+            ? { ownerUserId: "verified-user", members: [] }
+            : null };
+        }
+        assert.equal(name, "list_workspace_team_access");
+        assert.deepEqual(args, { p_user_id: "verified-user" });
+        if (rpcUnavailable) return { error: { message: "private database detail" } };
+        return { data: workspaces };
+      }
+    })
+  }));
+
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  try {
+    const url = `http://127.0.0.1:${server.address().port}/api/workspace-team?userId=other`;
+    const request = (sessionType) => fetch(url, { headers: { "x-test-session": sessionType } });
+    assert.equal((await request("demo")).status, 403);
+    assert.equal(calls, 0);
+
+    const response = await request("clerk");
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await response.json(), { workspaces });
+    assert.equal(calls, 1);
+
+    const rosterUrl = (brandId) => new URL(
+      `/api/workspace-team/${brandId}/members?userId=other`, url
+    );
+    const roster = await fetch(rosterUrl("owned"), { headers: { "x-test-session": "clerk" } });
+    assert.equal(roster.status, 200);
+    assert.equal(roster.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await roster.json(), { ownerUserId: "verified-user", members: [] });
+    assert.equal((await fetch(rosterUrl("other"), {
+      headers: { "x-test-session": "clerk" }
+    })).status, 403);
+    assert.equal((await fetch(rosterUrl("owned"), {
+      headers: { "x-test-session": "demo" }
+    })).status, 403);
+
+    const acceptance = await fetch(new URL("/api/workspace-team/invitations/accept", url), {
+      method: "POST",
+      headers: { "x-test-session": "clerk", "content-type": "application/json" },
+      body: JSON.stringify({ token: "a".repeat(43), email: "other@example.com" })
+    });
+    assert.equal(acceptance.status, 200);
+    assert.deepEqual(await acceptance.json(), { brandId: "owned" });
+
+    const inviteUrl = (brand, id = "") => new URL(`/api/workspace-team/${brand}/invitations${id}`, url);
+    const headers = { "x-test-session": "clerk" };
+    const pending = await fetch(inviteUrl("owned"), { headers });
+    assert.deepEqual(await pending.json(), { invitations: [] });
+    assert.equal((await fetch(inviteUrl("other"), { headers })).status, 403);
+    const id = "/228f3986-1f35-4895-860d-4ac5b400a9ba";
+    assert.equal((await fetch(inviteUrl("owned", id), { headers, method: "DELETE" })).status, 204);
+    assert.equal((await fetch(inviteUrl("other", id), { headers, method: "DELETE" })).status, 403);
+
+    const issue = (suffix) => fetch(inviteUrl("owned", suffix), {
+      method: "POST",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ email: " Invitee@Example.com ", role: "viewer" })
+    });
+    const created = await issue("");
+    assert.equal(created.status, 201);
+    assert.equal(created.headers.get("cache-control"), "private, no-store");
+    const original = await created.json();
+    assert.equal(createHash("sha256").update(original.token).digest("hex"), issuedHash);
+    const resent = await issue(`${id}/resend`);
+    assert.equal(resent.status, 201);
+    const replacement = await resent.json();
+    assert.notEqual(replacement.token, original.token);
+    assert.equal(createHash("sha256").update(replacement.token).digest("hex"), issuedHash);
+
+    const suspension = await fetch(new URL("/api/workspace-team/owned/members/member/status", url), {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ status: "suspended" })
+    });
+    assert.equal(suspension.status, 204);
+
+    const roleUrl = new URL("/api/workspace-team/owned/members/member/role", url);
+    const changeRole = (role) => fetch(roleUrl, {
+      method: "PATCH",
+      headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ role })
+    });
+    assert.equal((await changeRole("agent")).status, 204);
+    assert.equal((await changeRole("owner")).status, 400);
+    const audit = (brand) => fetch(new URL(`/api/workspace-team/${brand}/member-audit`, url), { headers });
+    assert.deepEqual(await (await audit("owned")).json(), { events: [] });
+    assert.equal((await audit("other")).status, 403);
+
+    const override = (permission) => fetch(
+      new URL(`/api/workspace-team/owned/members/member/permissions/${permission}`, url), {
+        method: "PUT", headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify({ allowed: true })
+      }
+    );
+    assert.equal((await override("knowledge.read")).status, 204);
+
+    const retention = await fetch(new URL(`/api/workspace-team/owned/downgrades${id}/retention`, url), {
+      method: "PUT", headers: { ...headers, "content-type": "application/json" },
+      body: JSON.stringify({ memberIds: ["member"], actor: "spoofed" })
+    });
+    assert.equal(retention.status, 204);
+
+    rpcUnavailable = true;
+    const failed = await request("clerk");
+    assert.equal(failed.status, 503);
+    assert.deepEqual(await failed.json(), { error: "workspace_access_unavailable" });
+
+    env.SUPABASE_URL = "https://unverified.example";
+    assert.equal((await request("clerk")).status, 503);
+    env.NODE_ENV = "production";
+    assert.equal((await request("clerk")).status, 404);
+    assert.equal(calls, 17);
+  } finally {
+    await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+  }
+}
+
+main().catch(error => {
+  console.error(error);
+  process.exitCode = 1;
+});

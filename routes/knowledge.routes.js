@@ -17,29 +17,31 @@ const {
 } = require("../controllers/knowledge.controller");
 const { knowledgeUpload } = require("../knowledge/upload.service");
 const { asyncHandler } = require("../middleware/asyncHandler");
-const { requireBrandAccess } = require("../middleware/brandAccess.middleware");
+const { requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
 
 const router = express.Router();
+const readKnowledge = requireWorkspacePermission("knowledge.read");
+const writeKnowledge = requireWorkspacePermission("knowledge.write");
 
 router.post(
   "/:brandId/upload",
-  requireBrandAccess,
+  writeKnowledge,
   knowledgeUpload.single("document"),
   asyncHandler(uploadKnowledgeDocument)
 );
-router.get("/:brandId/documents", requireBrandAccess, asyncHandler(listKnowledgeDocuments));
-router.post("/:brandId/documents", requireBrandAccess, asyncHandler(saveTextDocument));
-router.get("/:brandId/documents/:documentId", requireBrandAccess, asyncHandler(getKnowledgeDocumentText));
-router.put("/:brandId/documents/:documentId", requireBrandAccess, asyncHandler(saveTextDocument));
-router.delete("/:brandId/documents/:documentId", requireBrandAccess, asyncHandler(deleteKnowledgeDocument));
-router.get("/:brandId/policies", requireBrandAccess, asyncHandler(listPolicies));
-router.post("/:brandId/policies", requireBrandAccess, asyncHandler(createPolicy));
-router.put("/:brandId/policies/:policyId", requireBrandAccess, asyncHandler(updatePolicy));
-router.delete("/:brandId/policies/:policyId", requireBrandAccess, asyncHandler(deletePolicy));
-router.get("/:brandId/faqs", requireBrandAccess, asyncHandler(listFaqs));
-router.post("/:brandId/faqs", requireBrandAccess, asyncHandler(createFaq));
-router.put("/:brandId/faqs/:faqId", requireBrandAccess, asyncHandler(updateFaq));
-router.delete("/:brandId/faqs/:faqId", requireBrandAccess, asyncHandler(deleteFaq));
-router.post("/:brandId/retrieve", requireBrandAccess, asyncHandler(retrieveKnowledgeForDebug));
+router.get("/:brandId/documents", readKnowledge, asyncHandler(listKnowledgeDocuments));
+router.post("/:brandId/documents", writeKnowledge, asyncHandler(saveTextDocument));
+router.get("/:brandId/documents/:documentId", readKnowledge, asyncHandler(getKnowledgeDocumentText));
+router.put("/:brandId/documents/:documentId", writeKnowledge, asyncHandler(saveTextDocument));
+router.delete("/:brandId/documents/:documentId", writeKnowledge, asyncHandler(deleteKnowledgeDocument));
+router.get("/:brandId/policies", readKnowledge, asyncHandler(listPolicies));
+router.post("/:brandId/policies", writeKnowledge, asyncHandler(createPolicy));
+router.put("/:brandId/policies/:policyId", writeKnowledge, asyncHandler(updatePolicy));
+router.delete("/:brandId/policies/:policyId", writeKnowledge, asyncHandler(deletePolicy));
+router.get("/:brandId/faqs", readKnowledge, asyncHandler(listFaqs));
+router.post("/:brandId/faqs", writeKnowledge, asyncHandler(createFaq));
+router.put("/:brandId/faqs/:faqId", writeKnowledge, asyncHandler(updateFaq));
+router.delete("/:brandId/faqs/:faqId", writeKnowledge, asyncHandler(deleteFaq));
+router.post("/:brandId/retrieve", readKnowledge, asyncHandler(retrieveKnowledgeForDebug));
 
 module.exports = router;

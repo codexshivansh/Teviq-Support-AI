@@ -7,9 +7,13 @@ let sentMessages = [];
 let loggedRows = [];
 let lastInboundAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 let handoffs = [];
+let handoffAllowed = true;
 const handoffPath = require.resolve('../services/conversationHandoff.service');
 require.cache[handoffPath] = { id: handoffPath, filename: handoffPath, loaded: true,
-  exports: { setConversationHandoff: async value => { handoffs.push(value); } } };
+  exports: { setConversationHandoff: async (value, options) => {
+    handoffs.push({ ...value, options });
+    return handoffAllowed ? { paused: true } : null;
+  } } };
 
 const brandLookupPath = require.resolve("../controllers/helpers/brandLookup");
 require.cache[brandLookupPath] = {
@@ -70,7 +74,7 @@ async function invoke(sessionType = "clerk") {
   await sendManualReply({
     auth: { sessionType, userId: "user-1" },
     params: { brandId: "teviq" },
-    body: { customerId: "ig-customer-id", text: "Yes, it is available." }
+    body: { customerId: "ig-customer-id", text: "Yes, it is available.", actorUserId: "spoofed" }
   }, res);
   return result;
 }
@@ -86,6 +90,19 @@ async function run() {
   assert.equal(sentMessages[0].accessToken, "decrypted-token");
   assert.equal(loggedRows[0].channel, "instagram");
   assert.equal(loggedRows[0].source, "human_agent");
+
+  assert.equal(loggedRows[0].actorUserId, undefined);
+  process.env.WORKSPACE_TEAM_STAGING_ENABLED = "true";
+  const stagingSend = await invoke();
+  assert.equal(stagingSend.statusCode, 200);
+  assert.deepEqual(handoffs.at(-1).options, { verifyTeamAccess: true, manualReply: true });
+  assert.equal(loggedRows.at(-1).actorUserId, "user-1");
+
+  handoffAllowed = false;
+  const sentBeforeDenial = sentMessages.length;
+  assert.equal((await invoke()).statusCode, 403);
+  assert.equal(sentMessages.length, sentBeforeDenial);
+  delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
 
   const sendsBeforeWindowCheck = sentMessages.length;
   lastInboundAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();

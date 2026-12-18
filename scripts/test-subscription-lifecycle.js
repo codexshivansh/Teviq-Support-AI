@@ -84,6 +84,32 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-workspace-grace-retention.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS workspace retention follows verified grace cutoff across retries, plan transitions and reactivation');
+ for (const name of [
+  '0014_add_chat_logs_table.sql',
+  '0015_add_chat_logs_fallback_and_timing.sql',
+  '0016_add_channel_to_chat_logs.sql',
+  '0030_add_conversation_handoffs.sql',
+  '0035_add_chat_log_provider_message_id.sql',
+  '20261218162622_team_access_foundation.sql'
+ ]) {
+  await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
+ }
+ for (const fixture of [
+  'test-workspace-team-role.sql',
+  'test-workspace-team-entitlements.sql',
+  'test-workspace-team-downgrade.sql',
+  'test-workspace-team-operational-access.sql',
+  'test-workspace-team-manual-channel.sql',
+  'test-platform-team-scopes.sql'
+ ]) {
+  const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
+  try {
+   await db.exec(sql);
+  } catch (error) {
+   throw new Error(`Team migration fixture failed (${fixture}): ${error.message}`, { cause: error });
+  }
+ }
+ console.log('PASS complete team migration against the subscription lifecycle schema and workspace/platform fixtures');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
   const renewalAnchor=new Date(Math.floor(Date.now()/1000)*1000-60000);
@@ -1183,6 +1209,13 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
     new Date(anchor.getTime()+30*86400000),anchor,true]);
  await expectDowngradeRejection(()=>applyDowngrade(oldPeriod),/requires_review/);
 
+ await db.exec(`insert into client_workspace_owners (owner_user_id, brand_id)
+  values ('downgrade-owner', 'downgrade') on conflict (brand_id) do nothing;
+  insert into workspace_team_members (brand_id, user_id, role, status, created_at)
+  select 'downgrade', 'retention-member-' || n, 'agent', 'active', now() + n * interval '1 second'
+  from generate_series(1,4) n;`);
+ assert.equal((await db.query(`select set_workspace_team_downgrade_retention(
+  'downgrade','downgrade-owner',$1,array['retention-member-4']) as saved`,[downgradeIntent])).rows[0].saved,true);
  // Move the full fixture boundary into the past to simulate the next cycle.
  const downgradeAnchor=new Date(Math.floor(Date.now()/1000)*1000-3600000);
  await db.query("update billing_subscriptions set paid_until=$2 where id=$1",[downgradeSubscription,downgradeAnchor]);
@@ -1275,6 +1308,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await applyDowngrade(downgradeAnchor);
  await applyDowngrade(downgradeAnchor);
  await db.exec('reset role');
+ assert.deepEqual((await db.query(`select user_id from workspace_team_members
+   where brand_id='downgrade' and status='active' order by user_id`)).rows.map(row=>row.user_id),
+   ['retention-member-1','retention-member-4']);
+ assert.equal((await db.query(`select count(*)::int as n from workspace_team_member_audit
+   where brand_id='downgrade' and actor_user_id='system:billing_seat_reconciliation'`)).rows[0].n,2);
  const downgraded=await currentDowngradeSubscription();
  assert.equal(downgraded.plan_version,'starter-test-v1');
  assert.equal(downgraded.amount_paise,99900);

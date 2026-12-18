@@ -28,6 +28,7 @@ const {
 } = require('../services/whatsapp.service');
 const { appendChatLog } = require('../services/analytics.service');
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
+const { requireWorkspacePermission, isWorkspaceTeamMode } = require('../middleware/workspacePermission.middleware');
 const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { getLastInboundMessageTimestamp, isReplyWindowOpen } = require('../services/customerReplyWindow.service');
@@ -186,8 +187,11 @@ router.post(
   '/send',
   requireClerkAuth,
   (req, res, next) => { if (requireInteractiveClerkSession(req, res)) next(); },
-  requireBrandAccess,
-  requireBillingChannel('whatsapp'),
+  requireWorkspacePermission('conversation.reply', {
+    workspaceFrom: (req) => req.body?.brandId,
+    replyTarget: (req) => ({ channel: 'whatsapp', customerId: req.body?.to })
+  }),
+  requireBillingChannel('whatsapp', { manualReply: true }),
   asyncHandler(async (req, res) => {
     const { to, text, brandId } = req.body || {};
 
@@ -218,9 +222,11 @@ router.post(
         });
       }
 
-      await require('../services/conversationHandoff.service').setConversationHandoff({
+      const verifyTeamAccess = isWorkspaceTeamMode();
+      const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
         brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId, paused: true
-      });
+      }, { verifyTeamAccess, manualReply: true });
+      if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
       const sendResult = await sendWhatsAppMessage({
         phoneNumberId: connection.phoneNumberId,
         to,
@@ -250,7 +256,8 @@ router.post(
           knowledgeConfidence: 0,
           isFallback: false,
           responseTimeMs: null,
-          providerMessageId
+          providerMessageId,
+          ...(verifyTeamAccess ? { actorUserId: req.auth.userId } : {})
         });
       } catch (logErr) {
         console.error(`[whatsapp.routes] Failed to log manual send for brand=${brandId}, to=${to}:`, logErr);
