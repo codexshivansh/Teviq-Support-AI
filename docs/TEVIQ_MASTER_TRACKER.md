@@ -254,3 +254,5 @@ Independent Goal 1 read-only follow-up confirmed the stale reservation surfaced 
 Goal 2 hosted Platform Owner browser transfer passed for request, recipient decline, sender cancellation and recipient acceptance with fresh MFA. The new owner gained the Staff access screen and the former owner’s refreshed screen and subsequent API calls reflected reduced authority. Verified real-owner provenance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 inbox contention passed across independent sessions on disposable PostgreSQL. Read-only isolated staging inspection confirmed the deployed claim and transition function bodies match the tested SQL. Hosted worker execution and Meta delivery still require separate evidence. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted downgrade notice API acceptance passed with synthetic provider observation, owner-only visibility, redacted evidence, duplicate observation and read receipt replay, and preserved read history after cancellation. Isolated fixture cleanup was verified. Provider-effective downgrade remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
