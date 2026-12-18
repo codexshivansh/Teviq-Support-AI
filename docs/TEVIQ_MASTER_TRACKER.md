@@ -197,3 +197,5 @@ Goal 2 staged backend `f9a1aca` and dashboard `97b478a`. The isolated database a
 Hosted Clerk smoke testing verified the existing authenticated billing path and the disabled team gates. Vercel Preview now carries the workspace flag scoped to staging only. The matching isolated Render flag and authenticated team journey remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 added recipient-scoped in-app team activity with durable read receipts. Local tests and the guarded dashboard build passed. Isolated staging Supabase applied `20261218172350` and passed rollback verification. Authenticated staging rollout still requires the matching Render flag. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted paid ownership transfer passed on a scoped synthetic workspace. The former owner lost billing authority, the successor created a Razorpay Test Mode renewal at the retained paid-through date, and the test mandate closed with zero charges. Provider capture after successor authorization, platform MFA acceptance and remaining delivery checks are separate acceptance items. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
