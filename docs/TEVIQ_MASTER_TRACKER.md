@@ -256,3 +256,5 @@ Goal 2 hosted Platform Owner browser transfer passed for request, recipient decl
 Goal 2 inbox contention passed across independent sessions on disposable PostgreSQL. Read-only isolated staging inspection confirmed the deployed claim and transition function bodies match the tested SQL. Hosted worker execution and Meta delivery still require separate evidence. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted downgrade notice API acceptance passed with synthetic provider observation, owner-only visibility, redacted evidence, duplicate observation and read receipt replay, and preserved read history after cancellation. Isolated fixture cleanup was verified. Provider-effective downgrade remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave permission override acceptance passed for owner-only changes, immediate Manager Knowledge and Analytics authorization, Starter fallback, and clearing a stored inactive override. The downgrade was synthetic. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
