@@ -99,8 +99,11 @@ function renewalRecoveryEligible(s, now=Date.now()) {
   !s.subscription_refund_review_required && Boolean(s.provider_subscription_id);
 }
 async function renewalRecoveryLink({brandId,userId},{db,gateway}) {
- const readCurrent=()=>result(db.from('billing_subscriptions').select('*')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const transferBilling=process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true' &&
+  require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
+ const readCurrent=()=>result(transferBilling
+  ? require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'*')
+  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  const snapshot=await readCurrent();
  if(!renewalRecoveryEligible(snapshot))return null;
  const remote=await readMandate(gateway,snapshot);

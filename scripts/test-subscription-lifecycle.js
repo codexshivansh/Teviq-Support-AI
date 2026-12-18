@@ -145,6 +145,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -215,6 +216,19 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    [transferId])).rows[0].accepted_billing_fingerprint,freshDigest);
  assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='transfer-test'"))
    .rows[0].owner_user_id,'transfer-original');
+ const paidTransferSubscription=(await db.query(
+   "select id,paid_until from billing_subscriptions where brand_id='transfer-test'")).rows[0];
+ const successorRenewalId=randomUUID();
+ const reserveSuccessorRenewal=actor=>db.query(`select create_workspace_owner_renewal_intent(
+   'transfer-test',$1,$2,$3,'renewal-autopay-2026-11-21-v1','sub_TransferFixture','completed',$4,null,null,null)`,
+  [actor,paidTransferSubscription.id,successorRenewalId,paidTransferSubscription.paid_until]);
+ await db.exec('savepoint prior_owner_renewal');
+ await assert.rejects(reserveSuccessorRenewal('transfer-original'),/renewal_not_ready/);
+ await db.exec('rollback to savepoint prior_owner_renewal; release savepoint prior_owner_renewal');
+ await reserveSuccessorRenewal('transfer-successor');
+ assert.deepEqual((await db.query(`select consenting_user_id,old_provider_subscription_id
+   from billing_mandate_replacements where id=$1`,[successorRenewalId])).rows[0],
+  {consenting_user_id:'transfer-successor',old_provider_subscription_id:'sub_TransferFixture'});
  await db.exec('rollback to savepoint paid_transfer_acceptance; release savepoint paid_transfer_acceptance');
 
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');

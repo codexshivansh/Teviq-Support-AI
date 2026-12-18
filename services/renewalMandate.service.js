@@ -45,6 +45,13 @@ function sameCancellation(subscription,intent){
  return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&
   (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
 }
+function workspaceOwnerRenewalEnabled(){
+ return process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true' &&
+  require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
+}
+function readWorkspaceOwnerRenewal(db,brandId,userId){
+ return require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'*');
+}
 async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
@@ -55,14 +62,19 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  if(targetPlanId!==undefined&&!reactivation&&!downgrade)throw new Error('renewal_plan_change_unavailable');
  if(!reactivation&&!downgrade&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
- let s=await billing.result(db.from('billing_subscriptions').select('*')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ const workspaceOwnerFlow=workspaceOwnerRenewalEnabled();
+ let s=await billing.result(workspaceOwnerFlow
+  ? readWorkspaceOwnerRenewal(db,brandId,userId)
+  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ if(!s)throw new Error('renewal_not_ready');
  const downgradeTarget=downgrade?plans.find(plan=>plan.id===targetPlanId&&plan.amount_paise<s.amount_paise&&plan.currency===s.currency):null;
  if(downgrade&&!downgradeTarget)throw new Error('invalid_downgrade_plan');
  const existing=await openIntent(db,s.id);
  if(existing){
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
-  if(existing.downgrade_plan&&existing.downgrade_owner_user_id!==userId)throw new Error('renewal_not_ready');
+  if(workspaceOwnerFlow
+   ? (existing.consenting_user_id||s.owner_user_id)!==userId
+   : existing.downgrade_plan&&existing.downgrade_owner_user_id!==userId)throw new Error('renewal_not_ready');
   if(targetPlanId!==undefined&&targetPlanId!==existing.plan_version)throw new Error('reactivation_plan_already_selected');
   if(activeHandoff!==Boolean(existing.downgrade_handoff_started_at)||downgrade!==Boolean(existing.downgrade_plan)||reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
   if(Date.now()>=Date.parse(publicState(existing).authorizationDeadlineAt))
@@ -101,16 +113,18 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   p_id:s.id,p_replacement:id,p_consent:consentVersion,p_provider:s.provider_subscription_id,
   p_status:remote.status,p_paid_until:s.paid_until||null,p_cancel_requested_at:s.cancel_requested_at||null,p_cancelled_at:s.cancelled_at||null
  };
- if(downgrade){
-  await billing.result(db.rpc('create_scheduled_subscription_downgrade',{
-   ...args,p_owner:userId,p_plan:{...downgradeTarget,provider_plan_id:await billing.verifiedProviderPlan(downgradeTarget,gateway)}
+ const changingReactivationPlan=reactivation&&targetPlanId!==undefined&&targetPlanId!==s.plan_version;
+ const target=downgradeTarget||(changingReactivationPlan?plans.find(plan=>plan.id===targetPlanId):null);
+ if(changingReactivationPlan&&!target)throw new Error('invalid_reactivation_plan');
+ const plan=target?{...target,provider_plan_id:await billing.verifiedProviderPlan(target,gateway)}:null;
+ if(workspaceOwnerFlow){
+  await billing.result(db.rpc('create_workspace_owner_renewal_intent',{
+   ...args,p_brand:brandId,p_actor:userId,p_plan:plan
   }));
- }else if(reactivation && targetPlanId!==undefined && targetPlanId!==s.plan_version){
-  const target=plans.find(plan=>plan.id===targetPlanId);
-  if(!target)throw new Error('invalid_reactivation_plan');
-  await billing.result(db.rpc('create_expired_reactivation_with_plan',{
-   ...args,p_plan:{...target,provider_plan_id:await billing.verifiedProviderPlan(target,gateway)}
-  }));
+ }else if(downgrade){
+  await billing.result(db.rpc('create_scheduled_subscription_downgrade',{...args,p_owner:userId,p_plan:plan}));
+ }else if(changingReactivationPlan){
+  await billing.result(db.rpc('create_expired_reactivation_with_plan',{...args,p_plan:plan}));
  }else{
   const createIntent=reactivation?'create_expired_subscription_reactivation':'create_verified_renewal_mandate_intent';
   await billing.result(db.rpc(createIntent,args));
@@ -238,7 +252,7 @@ function failedDowngradeInvoice(intent,history){
 
 function hasDowngradeRecoveryEvidence(s,intent,userId){
  return Boolean(s && intent?.downgrade_plan && intent.downgrade_failed_invoice_id &&
-  intent.downgrade_owner_user_id===userId && intent.provider_subscription_id &&
+  (workspaceOwnerRenewalEnabled()?intent.consenting_user_id||intent.downgrade_owner_user_id:intent.downgrade_owner_user_id)===userId && intent.provider_subscription_id &&
   ['pending','halted'].includes(intent.provider_status) && closedMandateCanRenew(s) &&
   sameCancellation(s,intent) && !intent.cancel_requested_at &&
   s.provider_subscription_id===intent.old_provider_subscription_id &&
@@ -251,8 +265,9 @@ function hasDowngradeRecoveryEvidence(s,intent,userId){
 
 async function downgradeRecoveryLink({brandId,userId},deps=billing.dependencies()){
  const {db,gateway}=deps;
- const readSubscription=()=>billing.result(db.from('billing_subscriptions').select('*')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const readSubscription=()=>billing.result(workspaceOwnerRenewalEnabled()
+  ? readWorkspaceOwnerRenewal(db,brandId,userId)
+  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
  const subscription=await readSubscription();
  if(!subscription)return null;
  const intent=await openIntent(db,subscription.id);
@@ -372,8 +387,10 @@ async function applyFirstSamePlanRenewal(subscription,intent,remote,{db,gateway}
  return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
 async function refresh({brandId,userId},deps=billing.dependencies()){
- const s=await billing.result(deps.db.from('billing_subscriptions').select('*')
-  .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ const s=await billing.result(workspaceOwnerRenewalEnabled()
+  ? readWorkspaceOwnerRenewal(deps.db,brandId,userId)
+  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ if(!s)throw new Error('renewal_not_ready');
  return reconcileReplacement(s,deps);
 }
 async function refreshProviderReplacement({subscriptionId,replacementId},deps=billing.dependencies()){
