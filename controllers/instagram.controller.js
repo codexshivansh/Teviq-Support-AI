@@ -1,3 +1,4 @@
+const { manualReplyReservationsEnabled, dispatchWorkspaceManualReply } = require("../services/workspaceManualReply.service");
 const { disconnectWorkspaceTeamChannel } = require("../services/workspaceChannelOwnership.service");
 const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 const connectionStore = require("../integrations/instagram/instagramConnection.store");
@@ -92,18 +93,32 @@ async function sendManualReply(req, res) {
 
   const accessToken = decryptValue(connection.access_token_encrypted);
   const verifyTeamAccess = isWorkspaceTeamMode();
-  const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
-    brandId: verifyTeamAccess ? req.params.brandId : brand.brandId,
-    channel: 'instagram', customerId, actorId: req.auth.userId, paused: true
-  }, { verifyTeamAccess, manualReply: true });
-  if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
-  const result = await sendInstagramMessage({
-    instagramAccountId: connection.instagram_user_id,
-    to: customerId,
-    text,
-    accessToken
+  const send = () => sendInstagramMessage({
+    instagramAccountId: connection.instagram_user_id, to: customerId, text, accessToken
   });
-  const providerMessageId = result?.message_id || result?.message?.mid || null;
+  const messageIdFrom = (result) => result?.message_id || result?.message?.mid || result?.messageId || null;
+  let providerMessageId;
+  if (manualReplyReservationsEnabled()) {
+    try {
+      const result = await dispatchWorkspaceManualReply({
+        brandId: brand.brandId, channel: "instagram", customerId, actorId: req.auth.userId,
+        requestId: req.body?.requestId, text, send, messageIdFrom
+      });
+      if (result.replayed) return res.json({ ok: true, messageId: result.messageId, replayed: true });
+      providerMessageId = result.messageId;
+    } catch (error) {
+      return res.status(error.statusCode || 503).json({
+        ok: false, error: error.code || 'reply_reservation_unavailable', message: error.message
+      });
+    }
+  } else {
+    const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
+      brandId: verifyTeamAccess ? req.params.brandId : brand.brandId,
+      channel: 'instagram', customerId, actorId: req.auth.userId, paused: true
+    }, { verifyTeamAccess, manualReply: true });
+    if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
+    providerMessageId = messageIdFrom(await send());
+  }
   if (providerMessageId) await require('../services/channelMessageInbox.service').recordProviderMessageAccepted({
     channel: 'instagram', accountId: connection.instagram_user_id, messageId: providerMessageId, brandId: brand.brandId, customerId
   }).catch(() => {});
@@ -133,7 +148,7 @@ async function sendManualReply(req, res) {
     });
   }
 
-  return res.json({ ok: true, messageId: result?.message_id || result?.messageId || null });
+  return res.json({ ok: true, messageId: providerMessageId });
 }
 
 async function oauthCallback(req, res) {

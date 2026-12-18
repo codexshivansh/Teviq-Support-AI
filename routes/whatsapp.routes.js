@@ -1,3 +1,4 @@
+const { manualReplyReservationsEnabled, dispatchWorkspaceManualReply } = require("../services/workspaceManualReply.service");
 const { disconnectWorkspaceTeamChannel } = require("../services/workspaceChannelOwnership.service");
 const { requireBillingChannel } = require('../middleware/billingChannel.middleware');
 /**
@@ -228,17 +229,31 @@ router.post(
       }
 
       const verifyTeamAccess = isWorkspaceTeamMode();
-      const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
-        brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId, paused: true
-      }, { verifyTeamAccess, manualReply: true });
-      if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
-      const sendResult = await sendWhatsAppMessage({
-        phoneNumberId: connection.phoneNumberId,
-        to,
-        text,
-        accessToken: connection.accessToken
+      const send = () => sendWhatsAppMessage({
+        phoneNumberId: connection.phoneNumberId, to, text, accessToken: connection.accessToken
       });
-      const providerMessageId = sendResult?.messages?.[0]?.id || null;
+      const messageIdFrom = (result) => result?.messages?.[0]?.id || null;
+      let providerMessageId;
+      if (manualReplyReservationsEnabled()) {
+        try {
+          const result = await dispatchWorkspaceManualReply({
+            brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId,
+            requestId: req.body?.requestId, text, send, messageIdFrom
+          });
+          if (result.replayed) return res.json({ ok: true, messageId: result.messageId, replayed: true });
+          providerMessageId = result.messageId;
+        } catch (error) {
+          return res.status(error.statusCode || 503).json({
+            ok: false, error: error.code || 'reply_reservation_unavailable', message: error.message
+          });
+        }
+      } else {
+        const handoff = await require('../services/conversationHandoff.service').setConversationHandoff({
+          brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId, paused: true
+        }, { verifyTeamAccess, manualReply: true });
+        if (verifyTeamAccess && !handoff) return res.status(403).json({ error: 'workspace_access_denied' });
+        providerMessageId = messageIdFrom(await send());
+      }
       if (providerMessageId) await recordProviderMessageAccepted({ channel: 'whatsapp', accountId: connection.phoneNumberId,
         messageId: providerMessageId, brandId, customerId: to }).catch(() => {});
 
@@ -268,7 +283,7 @@ router.post(
         console.error(`[whatsapp.routes] Failed to log manual send for brand=${brandId}, to=${to}:`, logErr);
       }
 
-      return res.json({ ok: true, messageId: sendResult?.messages?.[0]?.id || null });
+      return res.json({ ok: true, messageId: providerMessageId });
     } catch (error) {
       console.error(`[whatsapp.routes] Manual send failed for brand=${brandId}:`, error);
       if (error.code === 'whatsapp_connection_ambiguous') {
