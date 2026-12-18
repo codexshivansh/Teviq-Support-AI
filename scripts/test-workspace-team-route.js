@@ -76,6 +76,12 @@ async function main() {
     connect: () => ({
       rpc(name, args) {
         calls++;
+        if (name === "read_workspace_team_activity_analytics") {
+          assert.equal(args.p_actor, "verified-user");
+          assert.equal(args.p_after_actor, "previous");
+          return { data: args.p_brand_id === "owned"
+            ? { startAt: "2026-11-18", endAt: "2026-12-18", contributors: [] } : null };
+        }
         if (name === "workspace_transfer_acceptance_context") {
           assert.equal(args.p_actor, "transfer-recipient");
           return { data: args.p_brand === "owned" ? transferContext : null };
@@ -284,6 +290,14 @@ async function main() {
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
+    const analytics = brand => fetch(new URL(
+      `/api/workspace-team/${brand}/activity-analytics?after=previous&actor=forged`, url
+    ), { headers });
+    const report = await analytics("owned");
+    assert.equal(report.status, 200);
+    assert.equal(report.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await report.json(), { startAt: "2026-11-18", endAt: "2026-12-18", contributors: [], next: null });
+    assert.equal((await analytics("unowned")).status, 403);
     env.ISOLATED_TEST_DASHBOARD_URL = "https://staging.example";
     env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED = "true";
     const accept = (brand, session = "clerk") => fetch(new URL(

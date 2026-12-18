@@ -51,6 +51,32 @@ function createWorkspaceTeamRouter({
     }
   });
 
+  router.get("/:brandId/activity-analytics", async (req, res) => {
+    const { brandId } = req.params;
+    const { after } = req.query;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)
+        || (after !== undefined && (typeof after !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(after)))) {
+      return res.status(400).json({ error: "invalid_team_analytics_cursor" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_workspace_team_activity_analytics", {
+        p_brand_id: brandId, p_actor: req.auth.userId, p_after_actor: after ?? null
+      });
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "team_analytics_unavailable" });
+      if (!Array.isArray(data?.contributors) || typeof data.startAt !== "string" || typeof data.endAt !== "string") {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      return res.json({
+        startAt: data.startAt, endAt: data.endAt, contributors: data.contributors,
+        next: data.contributors.length === 50 ? data.contributors.at(-1).actorId : null
+      });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   router.get("/activity", async (req, res) => {
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
