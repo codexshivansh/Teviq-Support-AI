@@ -70,17 +70,21 @@ function enabled() {
   return process.env.NODE_ENV === 'staging' && process.env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true' && billing.enabled();
 }
 
-async function loadUpgrade({ brandId, userId, quoteId }, deps) {
+async function loadUpgrade({ brandId, userId, quoteId }, deps, subscriptionId) {
   if (!enabled()) throw new Error('paid_upgrade_unavailable');
   if (!UUID.test(quoteId || '')) throw new Error('invalid_upgrade_quote');
   const { db, gateway } = deps || billing.dependencies();
   if (!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId || '')) throw new Error('test_credentials_required');
 
-  const readSubscription = () => billing.result(db.from('billing_subscriptions').select('*')
-    .eq('brand_id', brandId).eq('owner_user_id', userId).single());
+  const readSubscription = () => {
+    const query = db.from('billing_subscriptions').select('*');
+    return billing.result((subscriptionId ? query.eq('id', subscriptionId)
+      : query.eq('brand_id', brandId).eq('owner_user_id', userId)).single());
+  };
   const subscription = await readSubscription();
   const quote = await billing.result(db.from('billing_paid_upgrade_quotes').select('*')
-    .eq('id', quoteId).eq('subscription_id', subscription.id).eq('owner_user_id', userId).single());
+    .eq('id', quoteId).eq('subscription_id', subscription.id)
+    .eq('owner_user_id', subscriptionId ? subscription.owner_user_id : userId).single());
   const readIntent = () => billing.result(db.from('billing_paid_upgrade_intents').select('*')
     .eq('quote_id', quote.id).eq('subscription_id', subscription.id).single());
   return { db, gateway, subscription, quote, readIntent, readSubscription };
@@ -241,6 +245,14 @@ async function verifyAuthorization(owner, deps) {
   return readAndRecordAuthorization(owner, await loadUpgrade(owner, deps));
 }
 
+async function verifyProviderAuthorization({ subscriptionId, quoteId, providerId }, deps) {
+  if (!subscriptionId || !SUBSCRIPTION_ID.test(providerId || '')) throw new Error('paid_upgrade_provider_binding_required');
+  const context = await loadUpgrade({ quoteId }, deps, subscriptionId);
+  return readAndRecordAuthorization({
+    brandId: context.subscription.brand_id, userId: context.quote.owner_user_id
+  }, context, providerId);
+}
+
 async function readBoundMandate({ gateway, quote }, intent) {
   if (!SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) throw new Error('paid_upgrade_mandate_not_bound');
   const remote = await gateway.get(intent.provider_subscription_id);
@@ -259,10 +271,13 @@ async function requireAuthorizedMandate({ gateway, quote }, intent, remote) {
   return remote;
 }
 
-async function readAndRecordAuthorization(owner, context) {
+async function readAndRecordAuthorization(owner, context, expectedProviderId) {
   const { brandId, userId } = owner;
   const { db, quote, readIntent } = context;
   const intent = await readIntent();
+  if (expectedProviderId && intent.provider_subscription_id !== expectedProviderId) {
+    throw new Error('paid_upgrade_mandate_evidence_mismatch');
+  }
   if (intent.abort_requested_at) throw new Error('paid_upgrade_intent_closed');
   if (intent.closed_unstarted_at || !SUBSCRIPTION_ID.test(intent.provider_subscription_id || '')) {
     throw new Error('paid_upgrade_mandate_not_bound');
@@ -512,10 +527,11 @@ function prorationClosureArgs(identity, link) {
   return { ...identity, p_link: link.id, p_status: link.status, p_paid: link.amount_paid, p_terminal_at: iso(terminalAt) };
 }
 
-async function reconcileProrationEvent(owner, { linkId, isPaymentEvent }, deps) {
-  const context = await loadUpgrade(owner, deps);
-  const { db, gateway, quote, readIntent } = context;
-  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+async function reconcileProrationEvent({ subscriptionId, quoteId, linkId, isPaymentEvent }, deps) {
+  if (!subscriptionId) throw new Error('paid_upgrade_provider_binding_required');
+  const context = await loadUpgrade({ quoteId }, deps, subscriptionId);
+  const { db, gateway, quote, readIntent, subscription } = context;
+  const identity = { p_quote: quote.id, p_brand: subscription.brand_id, p_owner: quote.owner_user_id };
   const intent = await readIntent();
   if (!intent.proration_claimed_at ||
       (intent.proration_link_id && intent.proration_link_id !== linkId)) {
@@ -719,7 +735,7 @@ async function recover(owner, deps) {
 }
 
 module.exports = {
-  enabled, prepare, preparePredecessorHold, verifyAuthorization, authorizationSession, prepareProration,
+  enabled, prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, authorizationSession, prepareProration,
   prorationCheckoutUrl, verifyProrationCapture,
   readFinancialAdjustmentLink, reconcileProrationEvent, abort, applyVerifiedUpgrade, recover
 };

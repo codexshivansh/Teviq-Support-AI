@@ -41,11 +41,10 @@ async function reconcile({ event, rawBody, eventId }) {
 
   const intent = await findIntent(db, link.id, link.reference_id);
   if (!intent?.proration_claimed_at) return 200;
-  const subscription = await billing.result(db.from('billing_subscriptions')
-    .select('brand_id,owner_user_id').eq('id', intent.subscription_id).single());
   const result = await upgrade.reconcileProrationEvent({
-    brandId: subscription.brand_id, userId: subscription.owner_user_id, quoteId: intent.quote_id
-  }, { linkId: link.id, isPaymentEvent: PAYMENT_EVENTS.has(event.event) }, deps);
+    subscriptionId: intent.subscription_id, quoteId: intent.quote_id,
+    linkId: link.id, isPaymentEvent: PAYMENT_EVENTS.has(event.event)
+  }, deps);
   await billing.result(db.rpc('record_paid_upgrade_webhook_receipt', {
     p_quote: intent.quote_id, p_subscription: intent.subscription_id, p_link: link.id, p_event: event.event,
     p_digest: digest, p_result: result,

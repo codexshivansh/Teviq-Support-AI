@@ -6,7 +6,7 @@ const billing = require('../services/subscriptionBilling.service');
 const webhooks = require('../services/paidUpgradeWebhook.service');
 const { stagingEnabled, createRecoveryWorker } = require('../services/paidUpgradeRecoveryWorker.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { prepare, preparePredecessorHold, verifyAuthorization, prepareProration, verifyProrationCapture,
+const { prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, prepareProration, verifyProrationCapture,
   authorizationSession, prorationCheckoutUrl, abort, applyVerifiedUpgrade, recover } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
@@ -464,7 +464,18 @@ function fixture() {
   assert.equal(fresh.state.dbWrites.some(w=>w.name==='record_paid_upgrade_mandate_authorization'),false);
   // Provider Test Mode read-back for an authenticated probe returned no invoices.
   fresh.state.invoices=[];
-  const verified=await verify();
+  const signedBinding = { subscriptionId, quoteId, providerId: validRemote.id };
+  const requestCount = fresh.state.requests.length;
+  const writeCount = fresh.state.dbWrites.length;
+  await assert.rejects(verifyProviderAuthorization({
+    ...signedBinding, subscriptionId: randomUUID()
+  }, fresh.deps), /fixture_not_found/);
+  await assert.rejects(verifyProviderAuthorization({
+    ...signedBinding, providerId: 'sub_Foreign'
+  }, fresh.deps), /paid_upgrade_mandate_evidence_mismatch/);
+  assert.equal(fresh.state.requests.length, requestCount);
+  assert.equal(fresh.state.dbWrites.length, writeCount);
+  const verified = await verifyProviderAuthorization(signedBinding, fresh.deps);
   assert.ok(verified.authorization.mandate_authorization_verified_at);
   assert.equal(verified.status,'authenticated');
   fresh.state.invoices=[{id:'inv_Nominal',subscription_id:validRemote.id,status:'paid',

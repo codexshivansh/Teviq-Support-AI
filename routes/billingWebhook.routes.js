@@ -20,10 +20,8 @@ async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, re
   if (mandates.length !== 1) throw new Error('paid_upgrade_history_not_ready');
   if (mandate.kind === upgradeMandateHistory.PENDING_CANDIDATE) {
     if (eventType !== 'subscription.authenticated') throw new Error('paid_upgrade_history_not_ready');
-    const owner = await result(db.from('billing_subscriptions').select('brand_id,owner_user_id')
-      .eq('id', mandate.subscription_id).single());
-    const { authorization } = await paidUpgradeMandate.verifyAuthorization({
-      brandId: owner.brand_id, userId: owner.owner_user_id, quoteId: mandate.quote_id
+    const { authorization } = await paidUpgradeMandate.verifyProviderAuthorization({
+      subscriptionId: mandate.subscription_id, quoteId: mandate.quote_id, providerId: id
     }, { db, gateway });
     if (authorization?.provider_subscription_id !== id) throw new Error('paid_upgrade_authorization_pending');
     return true;
