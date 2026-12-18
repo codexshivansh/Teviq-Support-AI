@@ -111,6 +111,8 @@ Render `96db635` and the canonical Vercel staging preview `5f709a2` surface unco
 
 The founder-authorized Razorpay Support request for G1-08 was submitted in Test Mode as ticket `22437699` under Integrations Support. The dashboard and acknowledgment email confirm receipt. Razorpay estimates a status update in 4–8 business hours. The hourly device heartbeat `8b94f210-cc79-4993-8198-b6763d4056fc` monitors this ticket in the current chat and resumes only the scoped staging test when provider evidence permits. [Founder action and submitted request](TEVIQ_FOUNDER_ACTIONS.md)
 
+The separate first-debit QA attempt `sub_UDEw0GHbtBvyO4` reached `expired` in Razorpay Test Mode and isolated Supabase before activation. An authenticated owner read on Render `96db635` returned HTTP 200 with `retryRequired=true` and trial eligibility `available`. Payment history returned zero entries. The exact subscription had zero paid cycles, invoice captures, usage cycles, trial activation or paid access. This verifies unapproved setup expiry and retry eligibility. A fresh authorized test is still required for scheduled first-debit acceptance. [Founder action G1-02](TEVIQ_FOUNDER_ACTIONS.md)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
