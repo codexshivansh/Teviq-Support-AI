@@ -268,3 +268,5 @@ Goal 2 hosted Team activity verified separation across two real Clerk Developmen
 Goal 2 Team activity now loads older history using recipient-scoped cursors. Isolated staging passed the database rollback fixture, and local HTTP, integrated lifecycle and browser regression passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave Team activity pagination passed for older rows, persistent read receipts and cross-recipient cursor and mutation denial. Razorpay ticket #22437699 still shows only acknowledgment. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave inbox teammate filtering passed for two teammates and unassigned. Signed-in API checks verified assigned-only agent reads and denied cross-teammate and cross-workspace filter requests. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
