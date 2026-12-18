@@ -252,3 +252,5 @@ Goal 2 hosted verification passed for scoped subscription support rendering and 
 Independent Goal 1 read-only follow-up confirmed the stale reservation surfaced by the staging monitor is still in unknown state on Website and has no persisted Groq receipt. It remains held pending reconciliation evidence. The Goal 2 temporary staging gates were restored and verified with fresh MFA.
 
 Goal 2 hosted Platform Owner browser transfer passed for request, recipient decline, sender cancellation and recipient acceptance with fresh MFA. The new owner gained the Staff access screen and the former owner’s refreshed screen and subsequent API calls reflected reduced authority. Verified real-owner provenance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 inbox contention passed across independent sessions on disposable PostgreSQL. Read-only isolated staging inspection confirmed the deployed claim and transition function bodies match the tested SQL. Hosted worker execution and Meta delivery still require separate evidence. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
