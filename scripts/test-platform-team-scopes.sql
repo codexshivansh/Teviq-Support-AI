@@ -11,8 +11,8 @@ insert into public.platform_team_members (
   ('platform-support-fixture', 'support_staff', 'active', 'fixture', 'fixture', now()),
   ('platform-owner-fixture', 'platform_owner', 'active', 'fixture', 'fixture', now()),
   ('platform-suspended-fixture', 'support_staff', 'suspended', 'fixture', 'fixture', now());
-insert into public.client_workspace_owners (owner_user_id, brand_id)
-values ('customer-owner-fixture', 'scope-active');
+insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+values ('customer-owner-fixture', 'scope-active', 'customer-owner-fixture');
 insert into public.platform_team_workspace_scopes (
   user_id, brand_id, granted_by, evidence_reference, granted_at, expires_at, revoked_at
 ) values
@@ -208,6 +208,28 @@ begin
   if (select count(*) from public.platform_team_members where role = 'platform_owner' and status = 'active') <> 2
      or (select count(*) from public.platform_team_member_audit where actor_user_id = 'transfer-recipient') <> 2 then
     raise exception 'Transfer must preserve owner count and audit exactly two changes';
+  end if;
+end $$;
+set local role service_role;
+do $$
+declare
+  events jsonb := public.list_platform_team_audit('transfer-recipient', null, null);
+begin
+  if events is null or not exists (
+    select from jsonb_array_elements(events) as event
+    where event->>'action' = 'platform.member.updated'
+  ) or not exists (
+    select from jsonb_array_elements(events) as event
+    where event->>'action' = 'workspace.scope.revoked'
+  ) or public.list_platform_team_audit('platform-owner-fixture', null, null) is not null then
+    raise exception 'Expected both audit streams and denial for the former owner';
+  end if;
+end $$;
+reset role;
+do $$
+begin
+  if has_function_privilege('authenticated', 'public.list_platform_team_audit(text,timestamptz,uuid)', 'execute') then
+    raise exception 'Client role should not execute platform audit RPC';
   end if;
 end $$;
 rollback;

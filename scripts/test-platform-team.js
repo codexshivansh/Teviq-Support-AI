@@ -117,6 +117,9 @@ async function main() {
       if (name === "list_platform_workspace_grants") {
         return { data: httpRole === "platform_owner" ? [{ scopeId: args.p_after }] : null };
       }
+      if (name === "list_platform_team_audit") {
+        return { data: [{ action: "workspace.scope.revoked" }] };
+      }
       if (name === "list_platform_team_members") return { data: httpRole === "platform_owner" ? [] : null };
       return { data: name === "platform_team_role"
         ? httpRole : [{ brandId: "assigned", name: "Assigned" }] };
@@ -142,7 +145,19 @@ async function main() {
     });
     assert.equal((await grant()).status, 403);
     assert.equal((await fetch(`${base}/workspace-scopes`)).status, 403);
+    assert.equal((await fetch(`${base}/audit`)).status, 403);
     httpRole = "platform_owner";
+    assert.equal((await fetch(`${base}/audit?beforeAt=2026-12-18T12:00:00Z`)).status, 400);
+    const beforeAt = "2026-12-18T12:00:00.123456Z";
+    const beforeId = "00000000-0000-0000-0000-000000000001";
+    const audit = await fetch(`${base}/audit?beforeAt=${beforeAt}&beforeId=${beforeId}&actor=spoofed`);
+    assert.equal(audit.status, 200);
+    assert.equal(audit.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await audit.json(), { events: [{ action: "workspace.scope.revoked" }], next: null });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "list_platform_team_audit",
+      args: { p_actor: "actor", p_before_at: beforeAt, p_before_id: beforeId }
+    });
     assert.equal((await fetch(`${base}/workspace-scopes?after=invalid`)).status, 400);
     const cursor = "00000000-0000-0000-0000-000000000001";
     const grantPage = await fetch(`${base}/workspace-scopes?after=${cursor}&actor=spoofed`);

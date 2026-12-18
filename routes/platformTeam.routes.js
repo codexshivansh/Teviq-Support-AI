@@ -71,6 +71,37 @@ function createPlatformTeamRouter({ env = process.env, connect = createClient, l
     }
   });
 
+  router.get("/audit", async (req, res) => {
+    if (req.platformTeamRole !== "platform_owner") {
+      return res.status(403).json({ error: "platform_owner_required" });
+    }
+    const { beforeAt, beforeId } = req.query;
+    const hasCursor = beforeAt !== undefined || beforeId !== undefined;
+    if (hasCursor && (typeof beforeAt !== "string" || typeof beforeId !== "string"
+        || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(beforeAt)
+        || !Number.isFinite(Date.parse(beforeAt))
+        || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(beforeId))) {
+      return res.status(400).json({ error: "invalid_audit_cursor" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_platform_team_audit", {
+        p_actor: req.auth.userId, p_before_at: beforeAt ?? null, p_before_id: beforeId ?? null
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (data === null) return res.status(403).json({ error: "platform_owner_required" });
+      const last = data.length === 50 ? data.at(-1) : null;
+      return res.json({
+        events: data,
+        next: last ? { beforeAt: last.occurredAt, beforeId: last.eventId } : null
+      });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/workspace-scopes", async (req, res) => {
     if (req.platformTeamRole !== "platform_owner") {
       return res.status(403).json({ error: "platform_owner_required" });
