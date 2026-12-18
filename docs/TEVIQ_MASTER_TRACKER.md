@@ -258,3 +258,5 @@ Goal 2 inbox contention passed across independent sessions on disposable Postgre
 Goal 2 hosted downgrade notice API acceptance passed with synthetic provider observation, owner-only visibility, redacted evidence, duplicate observation and read receipt replay, and preserved read history after cancellation. Isolated fixture cleanup was verified. Provider-effective downgrade remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave permission override acceptance passed for owner-only changes, immediate Manager Knowledge and Analytics authorization, Starter fallback, and clearing a stored inactive override. The downgrade was synthetic. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave acceptance confirmed the scheduled seat downgrade notice and persistent read receipt in Team activity. Actual provider-effective downgrade remains open. Razorpay ticket #22437699 still shows only acknowledgment. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
