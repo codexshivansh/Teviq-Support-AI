@@ -242,3 +242,5 @@ Goal 1 hosted stale-usage review passed authentication, malformed and duplicate 
 Goal 1 checked the signed-in Groq project's seven-day log export for the historical 3,880-token staging hold. The earliest returned request postdated the hold by over 15 hours, so no billable or non-billable outcome was inferred and no accounting row was changed. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
 Goal 2 hosted browser workspace switching verified owner-to-agent billing denial and assigned inbox isolation in the same Clerk session. Returning to the owner workspace cleared the other workspace's conversation. Synthetic fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted browser suspension verified the next inbox request was denied and polling cleared the open conversation and revoked workspace. The remaining owned workspace loaded automatically, while the original conversation remained in the suspending owner's unassigned queue. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
