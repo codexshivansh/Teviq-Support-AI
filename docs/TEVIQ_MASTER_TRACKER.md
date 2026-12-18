@@ -286,3 +286,5 @@ Goal 2 hosted member lifecycle passed for seat-gated reactivation, removal, audi
 Goal 2 dashboard staging candidate `8a4fff0` exposes confirmed workspace member removal in Settings through the existing protected API. Local Brave verified cancel, confirm and roster, seat and audit refresh. Hosted removal control acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave verified Settings suspend, seat-gated reactivation, keyboard focus and cancellation in the removal confirmation, confirmed removal, and preservation of conversation history. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave verified Manager-to-Viewer revocation and restoration in the same signed-in session, including inbox clearing, Analytics denial and owner audit attribution. Razorpay #22437699 still showed acknowledgment only. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
