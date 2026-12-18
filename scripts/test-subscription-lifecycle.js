@@ -140,6 +140,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218205000_reserve_workspace_owner_recharge.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218210000_request_workspace_owner_subscription_cancellation.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -1320,6 +1321,17 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   .rows.map(row=>row.actor_user_id),['downgrade-owner','successor']);
  assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='downgrade'"))
   .rows[0].owner_user_id,'downgrade-owner');
+ const requestOwnerCancellation=async actor=>(await db.query(
+  "select request_workspace_owner_subscription_cancellation('downgrade',$1) as subscription",
+  [actor])).rows[0].subscription;
+ assert.equal(await requestOwnerCancellation('downgrade-owner'),null);
+ assert.equal(await requestOwnerCancellation('other-owner'),null);
+ const cancellation=await requestOwnerCancellation('successor');
+ assert.ok(cancellation.cancel_requested_at);
+ assert.equal(cancellation.owner_user_id,'downgrade-owner');
+ assert.equal((await requestOwnerCancellation('successor')).cancel_requested_at,cancellation.cancel_requested_at);
+ assert.ok((await db.query('select cancel_requested_at from billing_mandate_replacements where id=$1',
+  [downgradeIntent])).rows[0].cancel_requested_at);
  await db.exec('rollback to savepoint workspace_caps_transfer; release savepoint workspace_caps_transfer');
  console.log('PASS workspace spending caps follow the current owner and preserve billing attribution');
  assert.equal((await db.query(`select set_workspace_team_downgrade_retention(

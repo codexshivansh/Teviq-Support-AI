@@ -185,15 +185,30 @@ for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async
  try{
  const deps=service.dependencies();
  const brandId=req.params.brandId,userId=req.auth.userId;
- let s=await service.result(action==='cancel'
-  ? deps.db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId})
-  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const owner={brandId,userId};
+ const transferBilling=isWorkspaceTeamMode() &&
+  process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true';
+ const readSubscription=()=>transferBilling
+  ? readOwnerSubscription(deps.db,owner,'*')
+  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle();
+ const requestCancellation=()=>transferBilling
+  ? deps.db.rpc('request_workspace_owner_subscription_cancellation',{p_brand:brandId,p_actor:userId})
+  : deps.db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId});
+ let s=await service.result(action==='cancel'?requestCancellation():readSubscription());
  if(!s)return res.sendStatus(404);
  if(s.cancel_requested_at){
-  const refreshed=await renewal.refresh({brandId,userId},deps);
+  let refreshed;
+  if(transferBilling){
+   const replacement=await renewal.openIntent(deps.db,s.id);
+   if(replacement)refreshed=await renewal.refreshProviderReplacement({
+    subscriptionId:s.id,replacementId:replacement.id
+   },deps);
+  }else{
+   refreshed=await renewal.refresh(owner,deps);
+  }
   if(refreshed?.activated_at){
-   s=await service.result(deps.db.from('billing_subscriptions').select('*')
-    .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+   s=await service.result(readSubscription());
+   if(!s)return res.sendStatus(404);
   }
  }
  s=await service.reconcile(s,deps);res.json({subscription:service.publicState(s)});
