@@ -350,4 +350,38 @@ begin
     raise exception 'Verified reply did not persist one attributed transcript';
   end if;
 end $$;
+insert into public.workspace_team_members(brand_id, user_id, role, status)
+values ('team-test-a', 'transfer-recipient', 'admin', 'active'),
+       ('team-test-a', 'transfer-alternate', 'manager', 'active');
+set local role service_role;
+do $$
+declare
+  first_request uuid;
+  second_request uuid;
+begin
+  if public.request_workspace_ownership_transfer('team-test-a', 'team-owner', 'transfer-recipient') is not null
+     or public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'team-member') is not null
+     or public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'team-new-owner') is not null
+     or has_function_privilege('authenticated', 'public.request_workspace_ownership_transfer(text,text,text)', 'execute') then
+    raise exception 'Unauthorized workspace transfer request';
+  end if;
+
+  first_request := public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'transfer-recipient');
+  if first_request is null or first_request is distinct from
+      public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'transfer-recipient')
+     or public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'transfer-alternate') is not null
+     or public.cancel_workspace_ownership_transfer('team-test-b', 'transfer-recipient', first_request)
+     or public.cancel_workspace_ownership_transfer('team-test-a', 'transfer-alternate', first_request)
+     or not public.cancel_workspace_ownership_transfer('team-test-a', 'transfer-recipient', first_request) then
+    raise exception 'Workspace transfer request scope, replay or cancellation failed';
+  end if;
+
+  second_request := public.request_workspace_ownership_transfer('team-test-a', 'team-new-owner', 'transfer-alternate');
+  if second_request is null or second_request = first_request
+     or public.workspace_team_role('team-new-owner','team-test-a') is distinct from 'owner'
+     or public.workspace_team_role('transfer-alternate','team-test-a') is distinct from 'manager' then
+    raise exception 'Workspace transfer request changed ownership or blocked a valid replacement';
+  end if;
+end $$;
+reset role;
 rollback;
