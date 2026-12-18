@@ -105,6 +105,8 @@ Render staging environment deploy `dep-dciftrmgekts73etodcg` succeeded on `81b33
 
 The exact Razorpay Test Mode staging webhook editor offers no token events. A control search found the existing captured-payment event, and all 23 subscriptions were read back. Dashboard and API both show the old UPI order still attempted and the exact payment failed with zero captured paise. The bound customer has no token to revoke. The authenticated staging refresh reports closure unconfirmed. [Founder action G1-08](TEVIQ_FOUNDER_ACTIONS.md)
 
+Hosted run `50268857064` completed on Render `81b3306` with the QA Auto Top-up recovery gate enabled. It checked three subscriptions and ran all five wallet recovery queues without errors or debit recovery. The exact attempted Standard Checkout was already inside its background polling interval, with the next read scheduled at 10:08 UTC. Independent isolated database read-back confirmed disabled consent, no late payment or terminal token evidence, and zero automatic debit reservations for the QA workspace. Provider authorization and revocation acceptance remain open. [Hosted scheduler run](https://github.com/codexshivansh/Teviq-Support-AI/actions/runs/50268857064)
+
 ## Shared acceptance and release gates
 
 - Keep staging isolated. Match the provider account/mode, deployment, tenant, migration and feature flags to each evidence record. Treat sandbox captures, local fixtures and signed provider-originated hosted events as separate evidence.
