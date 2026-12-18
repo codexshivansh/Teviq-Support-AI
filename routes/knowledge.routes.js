@@ -17,7 +17,7 @@ const {
 } = require("../controllers/knowledge.controller");
 const { knowledgeUpload } = require("../knowledge/upload.service");
 const { asyncHandler } = require("../middleware/asyncHandler");
-const { requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
+const { isWorkspaceTeamMode, requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
 
 const router = express.Router();
 const readKnowledge = requireWorkspacePermission("knowledge.read");
@@ -29,6 +29,9 @@ router.post(
   knowledgeUpload.single("document"),
   asyncHandler(uploadKnowledgeDocument)
 );
+router.get("/:brandId/access",
+  (_req, res, next) => isWorkspaceTeamMode() ? next() : res.sendStatus(404),
+  readKnowledge, (_req, res) => res.status(204).end());
 router.get("/:brandId/documents", readKnowledge, asyncHandler(listKnowledgeDocuments));
 router.post("/:brandId/documents", writeKnowledge, asyncHandler(saveTextDocument));
 router.get("/:brandId/documents/:documentId", readKnowledge, asyncHandler(getKnowledgeDocumentText));
