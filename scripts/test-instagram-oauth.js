@@ -12,6 +12,7 @@ process.env.SUPABASE_SERVICE_ROLE_KEY = "test-service-role-key";
 const originalFetch = global.fetch;
 let savedState;
 let savedConnection;
+let exchanges = 0;
 const responses = [
   { access_token: "short-lived-token", user_id: "ig-user-789" },
   { access_token: "long-lived-token", expires_in: 5184000 },
@@ -20,7 +21,11 @@ const responses = [
 
 global.fetch = async (input, options = {}) => {
   const url = new URL(String(input));
-  if (url.hostname === "supabase.example.test" && url.pathname.endsWith("/instagram_oauth_states")) {
+  if (url.hostname === "127.0.0.1" && url.pathname.endsWith("/rpc/workspace_team_role")) {
+    assert.deepEqual(JSON.parse(options.body), { p_brand_id: "teviq", p_user_id: "user-1" });
+    return new Response(JSON.stringify("admin"), { status: 200, headers: { "content-type": "application/json" } });
+  }
+  if (["supabase.example.test", "127.0.0.1"].includes(url.hostname) && url.pathname.endsWith("/instagram_oauth_states")) {
     if (options.method === "POST") {
       savedState = JSON.parse(options.body);
       return new Response("[]", { status: 201 });
@@ -31,6 +36,7 @@ global.fetch = async (input, options = {}) => {
     return new Response("[]", { status: 200 });
   }
   if (url.hostname === "api.instagram.com" && url.pathname.endsWith("/oauth/access_token")) {
+    exchanges += 1;
     assert.equal(options.method, "POST");
     assert.equal(new URLSearchParams(options.body).get("code"), "test-code");
     return new Response(JSON.stringify(responses.shift()), { status: 200 });
@@ -70,6 +76,14 @@ async function run() {
     assert.notEqual(savedConnection.access_token_encrypted, "long-lived-token");
     assert.ok(savedConnection.token_expires_at);
     assert.deepEqual(savedConnection.scopes, REQUIRED_SCOPES);
+    process.env.NODE_ENV = "test";
+    process.env.WORKSPACE_TEAM_STAGING_ENABLED = "true";
+    process.env.SUPABASE_URL = "http://127.0.0.1:54321";
+    const restarted = await beginOauth({ brandId: "teviq", clerkUserId: "user-1" });
+    await assert.rejects(completeOauth({
+      state: new URL(restarted.authorizationUrl).searchParams.get("state"), code: "other-code"
+    }), error => error.code === "workspace_access_denied");
+    assert.equal(exchanges, 1, "A former owner must be denied before exchange.");
     console.log("Instagram OAuth state, exchange, account identity, and encrypted persistence tests passed.");
   } finally {
     global.fetch = originalFetch;

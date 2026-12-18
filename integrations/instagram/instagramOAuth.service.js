@@ -1,3 +1,4 @@
+const { assertCanConnectWorkspaceChannel } = require("../../services/workspaceChannelOwnership.service");
 const crypto = require("node:crypto");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./instagramConnection.store");
@@ -153,7 +154,14 @@ async function completeOauth(query) {
     throw error;
   }
 
+  try {
+    await assertCanConnectWorkspaceChannel(oauthState.brand_id, oauthState.clerk_user_id);
+  } catch (error) {
+    error.returnPath = oauthState.return_path;
+    throw error;
+  }
   const authorization = await exchangeCode(code);
+  await assertCanConnectWorkspaceChannel(oauthState.brand_id, oauthState.clerk_user_id);
   const now = new Date().toISOString();
   const connection = await connectionStore.upsertConnection({
     brand_id: oauthState.brand_id,

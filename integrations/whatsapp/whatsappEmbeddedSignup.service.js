@@ -1,3 +1,4 @@
+const { assertCanConnectWorkspaceChannel } = require("../../services/workspaceChannelOwnership.service");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./whatsappConnection.store");
 
@@ -94,12 +95,14 @@ async function finishSignup({ brandId, clerkUserId, code, wabaId, phoneNumberId 
     throw error;
   }
 
+  await assertCanConnectWorkspaceChannel(brandId, clerkUserId);
   await graphRequest(
     new URL(`https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/subscribed_apps`),
     { method: "POST", headers: { Authorization: `Bearer ${accessToken}` } },
     "webhook subscription"
   );
 
+  await assertCanConnectWorkspaceChannel(brandId, clerkUserId);
   const now = new Date().toISOString();
   const connection = await connectionStore.upsertConnection({
     brand_id: brandId,

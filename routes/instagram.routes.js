@@ -10,15 +10,14 @@ const { enqueueChannelMessages, applyProviderMessageStatus } = require("../servi
 const { connect, disconnect, getStatus, oauthCallback, sendManualReply } = require("../controllers/instagram.controller");
 const { asyncHandler } = require("../middleware/asyncHandler");
 const { requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
-const { requireBrandAccess } = require("../middleware/brandAccess.middleware");
 const { requireClerkAuth } = require("../middleware/clerkAuth.middleware");
 
 const router = express.Router();
 
 router.get("/oauth/callback", asyncHandler(oauthCallback));
-router.get("/:brandId/status", requireClerkAuth, requireBrandAccess, asyncHandler(getStatus));
-router.post("/:brandId/connect", requireClerkAuth, requireBrandAccess, requireBillingChannel('instagram'), asyncHandler(connect));
-router.delete("/:brandId/connection", requireClerkAuth, requireBrandAccess, asyncHandler(disconnect));
+router.get("/:brandId/status", requireClerkAuth, requireWorkspacePermission("channels.status"), asyncHandler(getStatus));
+router.post("/:brandId/connect", requireClerkAuth, requireWorkspacePermission("channels.manage"), requireBillingChannel('instagram'), asyncHandler(connect));
+router.delete("/:brandId/connection", requireClerkAuth, requireWorkspacePermission("channels.manage"), asyncHandler(disconnect));
 router.post("/:brandId/send", requireClerkAuth, requireWorkspacePermission("conversation.reply", {
   replyTarget: (req) => ({ channel: "instagram", customerId: String(req.body?.customerId || "").trim() })
 }), requireBillingChannel('instagram', { manualReply: true }), asyncHandler(sendManualReply));

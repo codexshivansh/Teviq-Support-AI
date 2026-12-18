@@ -9,6 +9,8 @@ const permissionRoles = new Map([
   ["conversation.assign", new Set(["owner", "admin", "manager"])],
   ["conversation.handoff", new Set(["owner", "admin", "manager"])],
   ["subscription.entitlements", new Set(["owner", "admin", "manager", "agent", "viewer"])],
+  ["channels.manage", new Set(["owner"])],
+  ["channels.status", new Set(["owner", "admin", "manager", "agent"])],
   ["billing.owner", new Set(["owner"])],
   ["workspace.settings", new Set(["owner", "admin"])],
   ["knowledge.write", new Set(["owner", "admin"])]

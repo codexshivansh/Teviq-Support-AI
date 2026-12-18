@@ -60,6 +60,8 @@ async function main() {
     assert.equal((await check("knowledge.write")).status, knowledgeAllowed ? 200 : 403);
     assert.deepEqual(await check("workspace.settings"), { status: knowledgeAllowed ? 200 : 403, cache: "private, no-store" });
     assert.equal((await check("subscription.entitlements")).status, candidate && candidate !== "teviq_admin" ? 200 : 403);
+    assert.equal((await check("channels.manage")).status, candidate === "owner" ? 200 : 403);
+    assert.equal((await check("channels.status")).status, analyticsAllowed || candidate === "agent" ? 200 : 403);
     assert.deepEqual(await check("billing.owner"), { status: candidate === "owner" ? 200 : 403, cache: "private, no-store" });
   }
 

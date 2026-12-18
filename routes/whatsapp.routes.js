@@ -29,7 +29,6 @@ const {
 const { appendChatLog } = require('../services/analytics.service');
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
 const { requireWorkspacePermission, isWorkspaceTeamMode } = require('../middleware/workspacePermission.middleware');
-const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { getLastInboundMessageTimestamp, isReplyWindowOpen } = require('../services/customerReplyWindow.service');
 const whatsappConnectionStore = require('../integrations/whatsapp/whatsappConnection.store');
@@ -129,7 +128,7 @@ function requireInteractiveClerkSession(req, res) {
   return true;
 }
 
-router.get('/:brandId/status', requireClerkAuth, requireBrandAccess, asyncHandler(async (req, res) => {
+router.get('/:brandId/status', requireClerkAuth, requireWorkspacePermission("channels.status"), asyncHandler(async (req, res) => {
   const connections = await whatsappConnectionStore.listConnectionsByBrand(req.params.brandId, { activeOnly: true });
   return res.json({
     provider: 'whatsapp',
@@ -141,7 +140,7 @@ router.get('/:brandId/status', requireClerkAuth, requireBrandAccess, asyncHandle
   });
 }));
 
-router.post('/:brandId/complete', requireClerkAuth, requireBrandAccess, requireBillingChannel('whatsapp'), asyncHandler(async (req, res) => {
+router.post('/:brandId/complete', requireClerkAuth, requireWorkspacePermission("channels.manage"), requireBillingChannel('whatsapp'), asyncHandler(async (req, res) => {
   if (!requireInteractiveClerkSession(req, res)) return;
   const { code, wabaId, phoneNumberId } = req.body || {};
   const connection = await whatsappEmbeddedSignup.finishSignup({
@@ -154,7 +153,7 @@ router.post('/:brandId/complete', requireClerkAuth, requireBrandAccess, requireB
   return res.json({ ok: true, connected: true, connection });
 }));
 
-router.delete('/:brandId/connection', requireClerkAuth, requireBrandAccess, asyncHandler(async (req, res) => {
+router.delete('/:brandId/connection', requireClerkAuth, requireWorkspacePermission("channels.manage"), asyncHandler(async (req, res) => {
   if (!requireInteractiveClerkSession(req, res)) return;
   await whatsappConnectionStore.disconnectBrand(req.params.brandId);
   return res.json({ ok: true, connected: false });
@@ -180,7 +179,7 @@ async function getLastCustomerMessageTimestamp({ brandId, customerId }) {
  * conversations.routes.js: requireClerkAuth populates req.auth (whatsapp.routes.js
  * is mounted with no auth in server.js, since /webhook must stay public for
  * Meta to call — so auth is applied per-route here, not at the router mount),
- * then requireBrandAccess checks the signed-in user is allowed to act on
+ * then workspace authorization checks the signed-in user is allowed to act on
  * the given brandId.
  */
 router.post(
