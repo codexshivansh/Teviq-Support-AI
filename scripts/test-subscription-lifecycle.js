@@ -143,6 +143,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218210000_request_workspace_owner_subscription_cancellation.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218211000_workspace_transfer_billing_blockers.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -175,6 +176,35 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.deepEqual(await billingBlockers('transfer-original'),['checkout_unresolved']);
 
  await db.exec('rollback to savepoint transfer_billing_handoff; release savepoint transfer_billing_handoff');
+ await db.exec(`savepoint paid_transfer_acceptance;
+   insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+     provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,
+     consent_version,provider_status,last_checked_at,trial_started_at,trial_ends_at,access_started_at,paid_until)
+   values(gen_random_uuid(),'transfer-test','transfer-original','starter-test-v1','plan_TransferFixture',
+     'sub_TransferFixture',99900,'INR','["widget"]',10,1000,'test','completed',now(),
+     date_trunc('second',now())-interval '4 days',date_trunc('second',now())-interval '18 hours',
+     date_trunc('second',now())-interval '90 hours',date_trunc('second',now())+interval '30 days');`);
+ const paidDigest=async ()=>(await db.query(`select workspace_transfer_billing_snapshot(
+   'transfer-test','transfer-original')->>'fingerprint' as fingerprint`)).rows[0].fingerprint;
+ const acceptPaid=async (fingerprint, checkedAt)=>(await db.query(
+   "select accept_workspace_ownership_transfer('transfer-test','transfer-successor',$1,$2,$3) as outcome",
+   [transferId,fingerprint,checkedAt])).rows[0].outcome;
+ const digestBeforeChange=await paidDigest();
+ const checkedAt=new Date(Date.now()-1000);
+ assert.equal(await acceptPaid(digestBeforeChange,new Date(Date.now()-180000)),'billing_handoff_required');
+ await db.exec("update billing_subscriptions set consent_version='changed' where brand_id='transfer-test'");
+ assert.equal(await acceptPaid(digestBeforeChange,checkedAt),'subscription_billing_state_changed');
+ const freshDigest=await paidDigest();
+ await db.exec("update billing_subscriptions set renewal_charge_review_required=true where brand_id='transfer-test'");
+ assert.equal(await acceptPaid(freshDigest,checkedAt),'billing_handoff_required');
+ await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='transfer-test'");
+ assert.equal(await acceptPaid(freshDigest,checkedAt),'accepted');
+ assert.equal((await db.query('select accepted_billing_fingerprint from workspace_ownership_transfer_requests where id=$1',
+   [transferId])).rows[0].accepted_billing_fingerprint,freshDigest);
+ assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='transfer-test'"))
+   .rows[0].owner_user_id,'transfer-original');
+ await db.exec('rollback to savepoint paid_transfer_acceptance; release savepoint paid_transfer_acceptance');
+
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'accepted');
  assert.deepEqual((await db.query(`select workspace_team_role('transfer-original','transfer-test') as former,
