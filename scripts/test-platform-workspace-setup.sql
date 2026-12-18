@@ -11,18 +11,17 @@ insert into public.instagram_connections (brand_id,instagram_user_id,access_toke
 values ('platform-setup-assigned','platform-setup-ig-fixture','fixture-confidential-value');
 insert into public.whatsapp_connections (brand_id,phone_number_id,is_active,access_token_encrypted)
 values ('platform-setup-other','platform-setup-wa-fixture',true,'fixture-confidential-value');
+insert into public.platform_team_workspace_scopes (user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+values ('platform-setup-operator','platform-setup-assigned','platform-setup-owner','fixture',
+        now() - interval '1 minute', now() + interval '1 day');
 set local role service_role;
 do $$
 declare
   owner_id text := 'platform-setup-owner';
-  operator_id text := 'platform-setup-operator';
   assigned text := 'platform-setup-assigned';
 begin
   if public.read_platform_workspace_setup_status(owner_id,assigned) is not null then
     raise exception 'Owner gained access without grant';
-  end if;
-  if public.grant_platform_team_workspace_scope(owner_id,operator_id,assigned,now() + interval '1 day','fixture') is null then
-    raise exception 'Scope grant failed';
   end if;
 end;
 $$;

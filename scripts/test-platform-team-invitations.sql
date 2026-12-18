@@ -56,9 +56,6 @@ declare
   events jsonb := public.list_platform_team_invitations('platform-invite-test-owner',null);
   states text[];
 begin
-  if public.platform_team_role('platform-invite-test-recipient') is distinct from 'technical_admin' then
-    raise exception 'Expected accepted staff role on the next statement';
-  end if;
   select array_agg(distinct event->>'status' order by event->>'status') into states
     from jsonb_array_elements(events) event;
   if states is distinct from array['accepted','expired','pending','revoked']
@@ -74,6 +71,14 @@ begin
 end;
 $$;
 reset role;
+do $$
+begin
+  if not exists (
+    select from public.platform_team_members
+    where user_id = 'platform-invite-test-recipient' and role = 'technical_admin' and status = 'active'
+  ) then raise exception 'Expected accepted staff membership'; end if;
+end;
+$$;
 update public.platform_team_members
   set role = 'support_staff' where user_id = 'platform-invite-test-owner';
 set local role service_role;

@@ -125,7 +125,6 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-workspace-team-downgrade.sql',
   'test-workspace-team-operational-access.sql',
   'test-workspace-team-manual-channel.sql',
-  'test-platform-team-scopes.sql',
   'test-workspace-team-activity.sql'
  ]) {
   const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
@@ -147,6 +146,31 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
+ for (const migration of [
+  '20261218221000_platform_team_audit_directory.sql',
+  '20261218222000_platform_team_invitations.sql',
+  '20261218223000_platform_invitation_email_outbox.sql',
+  '20261218224000_platform_invitation_audit.sql',
+  '20261218225000_platform_workspace_setup_status.sql',
+  '20261218230000_workspace_team_activity_analytics.sql'
+ ]) {
+  await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
+ }
+ for (const fixture of [
+  'test-platform-team-scopes.sql',
+  'test-platform-team-invitations.sql',
+  'test-platform-invitation-email.sql',
+  'test-platform-invitation-audit.sql',
+  'test-platform-workspace-setup.sql',
+  'test-workspace-team-activity-analytics.sql'
+ ]) {
+  const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
+  try {
+   await db.exec(sql);
+  } catch (error) {
+   throw new Error(`Team migration fixture failed (${fixture}): ${error.message}`, { cause: error });
+  }
+ }
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
