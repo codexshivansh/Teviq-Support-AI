@@ -182,6 +182,18 @@ begin
     raise exception 'Explicit null should clear the edited setting';
   end if;
 end $$;
+do $$
+begin
+  if public.confirm_workspace_team_setup('team-test-a', 'install', 'team-member') is not null
+     or public.confirm_workspace_team_setup('team-test-b', 'install', 'team-owner') is not null
+     or has_function_privilege('authenticated', 'public.confirm_workspace_team_setup(text,text,text)', 'execute') then
+    raise exception 'Unauthorized setup progress write';
+  end if;
+  if public.confirm_workspace_team_setup('team-test-a', 'install', 'team-owner')->>'widget_installed_at' is null
+     or public.confirm_workspace_team_setup('team-test-a', 'live', 'team-owner')->>'live_message_confirmed_at' is null then
+    raise exception 'Workspace owner setup confirmation failed';
+  end if;
+end $$;
 reset role;
 
 do $$

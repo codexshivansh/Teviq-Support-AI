@@ -95,12 +95,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0016_add_channel_to_chat_logs.sql',
   '0030_add_conversation_handoffs.sql',
   '0035_add_chat_log_provider_message_id.sql',
+  '0044_workspace_setup_progress.sql',
+  '0050_verify_setup_ai_reply.sql',
   '20261218162622_team_access_foundation.sql',
   '20261218172350_workspace_team_activity.sql',
   '20261218172741_workspace_team_conversation_assignees.sql',
   '20261218180000_platform_grant_directory.sql',
   '20261218181000_workspace_conversation_member_filter.sql',
-  '20261218182000_workspace_brand_settings_write.sql'
+  '20261218182000_workspace_brand_settings_write.sql',
+  '20261218183000_workspace_setup_role_guard.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }

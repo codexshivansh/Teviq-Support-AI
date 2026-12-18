@@ -1,6 +1,6 @@
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
-const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
+const { requireWorkspacePermission, isWorkspaceTeamMode } = require('../middleware/workspacePermission.middleware');
 const { asyncHandler } = require('../middleware/asyncHandler');
 
 const router = express.Router();
@@ -25,7 +25,7 @@ function format(row) {
   };
 }
 
-router.use('/:brandId', requireBrandAccess, (req, res, next) => {
+router.use('/:brandId', requireWorkspacePermission('subscription.entitlements'), (req, res, next) => {
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'clerk_session_required' });
   next();
 });
@@ -41,10 +41,12 @@ router.get('/:brandId', asyncHandler(async (req, res) => {
 router.put('/:brandId/:flag', asyncHandler(async (req, res) => {
   const field = FIELDS[req.params.flag];
   if (!field) return res.status(400).json({ error: 'invalid_setup_flag' });
-  const { data, error } = await db().rpc('confirm_workspace_setup', {
-    p_brand_id: req.params.brandId,
-    p_flag: req.params.flag
-  });
+  const teamMode = isWorkspaceTeamMode();
+  const args = { p_brand_id: req.params.brandId, p_flag: req.params.flag };
+  if (teamMode) args.p_actor = req.auth.userId;
+  const { data, error } = await db().rpc(
+    teamMode ? 'confirm_workspace_team_setup' : 'confirm_workspace_setup', args
+  );
   if (error?.message?.includes('Installation is not confirmed')) {
     return res.status(409).json({ error: 'installation_not_confirmed' });
   }
@@ -52,6 +54,7 @@ router.put('/:brandId/:flag', asyncHandler(async (req, res) => {
     return res.status(409).json({ error: 'ai_reply_not_verified' });
   }
   if (error) throw error;
+  if (teamMode && !data) return res.status(403).json({ error: 'workspace_access_denied' });
   res.json({ flags: format(data) });
 }));
 
