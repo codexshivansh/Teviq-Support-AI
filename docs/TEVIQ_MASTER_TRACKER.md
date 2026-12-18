@@ -300,3 +300,5 @@ Goal 2 hosted Brave verified complete read-only Knowledge content for delegated 
 Goal 2 Knowledge revalidates ongoing workspace access and removes cached content and drafts on denial. Staging permission endpoint deployed before the dashboard candidate was pushed. Focused tests and local Brave passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave Knowledge revocation passed for denial after a tab return, removal of previously open content and fresh recovery after regrant. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 dashboard staging candidate `6d951c8` removes stale Analytics and Overview snapshots after delegated access changes. Local Brave verified masking during tab-return rechecks and clearing on denial. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
