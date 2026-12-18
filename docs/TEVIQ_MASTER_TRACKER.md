@@ -308,3 +308,5 @@ Goal 2 hosted Brave Analytics and Overview permission revocation passed with rea
 Goal 2 hosted automated inbox claim contention passed with twelve service-role contenders and the active staging worker. Both channels preserved conversation order and rejected stale worker writes. Actual WhatsApp and Instagram sandbox delivery remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted indexing and retrieval passed for all six draft Team FAQs in a dedicated synthetic workspace. Edit, deletion and same-session denial after Admin demotion passed. Official Teviq workspace retrieval remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 Team FAQ staging command is ready for the verified official workspace. Its read-only preflight confirmed the isolated staging database still has no active official Teviq workspace. The rollout dependency is recorded under G2-02. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
