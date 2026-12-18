@@ -372,16 +372,26 @@ async function applyFirstSamePlanRenewal(subscription,intent,remote,{db,gateway}
  return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
 async function refresh({brandId,userId},deps=billing.dependencies()){
- const {db,gateway}=deps;
- const s=await billing.result(db.from('billing_subscriptions').select('*')
+ const s=await billing.result(deps.db.from('billing_subscriptions').select('*')
   .eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ return reconcileReplacement(s,deps);
+}
+async function refreshProviderReplacement({subscriptionId,replacementId},deps=billing.dependencies()){
+ if(!subscriptionId||!replacementId)throw new Error('renewal_provider_binding_required');
+ const s=await billing.result(deps.db.from('billing_subscriptions').select('*')
+  .eq('id',subscriptionId).maybeSingle());
+ if(!s)return null;
+ return reconcileReplacement(s,deps,replacementId);
+}
+async function reconcileReplacement(s,deps,expectedReplacementId){
+ const {db,gateway}=deps;
  let intent=await openIntent(db,s.id);
- if(!intent)return null;
+ if(!intent||(expectedReplacementId&&intent.id!==expectedReplacementId))return null;
  if(intent.downgrade_handoff_started_at&&!intent.downgrade_create_claimed_at)return advanceActiveDowngrade(s,intent,deps);
  if(s.cancel_requested_at&&!intent.cancel_requested_at&&!sameCancellation(s,intent)){
-  await billing.result(db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId}));
+  await billing.result(db.rpc('request_subscription_cancellation',{p_brand:s.brand_id,p_owner:s.owner_user_id}));
   intent=await openIntent(db,s.id);
-  if(!intent)return null;
+  if(!intent||(expectedReplacementId&&intent.id!==expectedReplacementId))return null;
  }
  if(!intent.provider_subscription_id){
   const recovered=await gateway.recoverRenewal(intent.id);
@@ -450,4 +460,4 @@ async function refresh({brandId,userId},deps=billing.dependencies()){
  }
  return intent;
 }
-module.exports={CONSENT,DOWNGRADE_CONSENT,ACTIVE_DOWNGRADE_CONSENT,downgradeEnabled,activeDowngradeEnabled,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,matchesScheduledReplacement,publicState,openIntent,downgradeRecoveryLink,start,refresh};
+module.exports={CONSENT,DOWNGRADE_CONSENT,ACTIVE_DOWNGRADE_CONSENT,downgradeEnabled,activeDowngradeEnabled,REACTIVATION_CONSENT,reactivationEnabled,matchesReactivation,matchesScheduledReplacement,publicState,openIntent,downgradeRecoveryLink,start,refresh,refreshProviderReplacement};

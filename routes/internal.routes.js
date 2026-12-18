@@ -43,9 +43,9 @@ router.post('/reconcile-billing', asyncHandler(async (req, res) => {
   for (const replacement of replacements) {
     let refreshed = false;
     try {
-      const owner = await service.result(deps.db.from('billing_subscriptions')
-        .select('brand_id,owner_user_id').eq('id', replacement.subscription_id).single());
-      await renewal.refresh({ brandId: owner.brand_id, userId: owner.owner_user_id }, deps);
+      await renewal.refreshProviderReplacement({
+        subscriptionId: replacement.subscription_id, replacementId: replacement.id
+      }, deps);
       refreshed = true;
     } catch {
       // Continue processing other mandates and surface this attempt as pending.

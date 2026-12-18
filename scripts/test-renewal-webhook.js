@@ -58,7 +58,7 @@ const db = {
       then(resolve) {
         const has = (key, value) => filters.some(([field, expected]) => field === key && expected === value);
         let data = null;
-        if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_replacement')) data = { subscription_id: 'local' };
+        if (table === 'billing_mandate_replacements' && has('provider_subscription_id', 'sub_replacement')) data = { id: 'replacement', subscription_id: 'local' };
         if (table === 'billing_mandate_replacements' && has('old_provider_subscription_id', 'sub_old')) data = {
           subscription_id: 'local', provider_plan_id:'plan_fixture',
           previous_cancelled_at:oldWasCancelled ? archivedEnd : null
@@ -103,10 +103,11 @@ const gateway = {
   },
 };
 billing.dependencies = () => ({ db, gateway });
-renewal.refresh = async ({ brandId, userId }) => {
-  assert.equal(brandId, 'client');
-  assert.equal(userId, 'owner');
+renewal.refreshProviderReplacement = async ({ subscriptionId, replacementId }) => {
+  assert.equal(subscriptionId, 'local');
+  assert.equal(replacementId, 'replacement');
   refreshed++;
+  return { id: replacementId };
 };
 
 (async () => {

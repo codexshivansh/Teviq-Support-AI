@@ -95,7 +95,7 @@ router.post('/', async (req, res) => {
       if (!subscription) {
         if (await reconcileUpgradeMandateHistory(id, req.body.event, deps, service.result)) return await acknowledge();
         const renewal = require('../services/renewalMandate.service');
-        const replacement = await service.result(deps.db.from('billing_mandate_replacements').select('subscription_id')
+        const replacement = await service.result(deps.db.from('billing_mandate_replacements').select('id,subscription_id')
           .eq('provider_subscription_id',id).is('activated_at',null).is('closed_at',null).maybeSingle());
         if (!replacement) {
           const historical = await service.result(deps.db.from('billing_mandate_replacements')
@@ -162,9 +162,10 @@ router.post('/', async (req, res) => {
           }
           return await acknowledge();
         }
-        const owner = await service.result(deps.db.from('billing_subscriptions').select('brand_id,owner_user_id')
-          .eq('id',replacement.subscription_id).single());
-        await renewal.refresh({brandId:owner.brand_id,userId:owner.owner_user_id},deps);
+        const observed = await renewal.refreshProviderReplacement({
+          subscriptionId: replacement.subscription_id, replacementId: replacement.id
+        }, deps);
+        if (!observed) return res.sendStatus(503);
         return await acknowledge();
       }
       await service.reconcile(subscription, deps);

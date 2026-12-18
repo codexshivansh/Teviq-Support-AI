@@ -169,7 +169,11 @@ billing.reconcile=async (row,_deps,options)=>{
  }finally{Date.now=realNow;}
  await renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps);
  assert.equal(createCount,1,'retry must reuse the recorded intent');
- const pending=await renewal.refresh({brandId:'client',userId:'owner'},deps);
+ assert.equal(await renewal.refreshProviderReplacement({
+  subscriptionId:s.id,replacementId:'stale-replacement'
+ },deps),null);
+ assert.equal(intent.provider_subscription_id,null,'a stale provider event must not advance a newer mandate');
+ const pending=await renewal.refreshProviderReplacement({subscriptionId:s.id,replacementId:intent.id},deps);
  assert.equal(pending.provider_subscription_id,'sub_recovered');
  assert.equal(s.provider_subscription_id,'sub_old','created replacement must not switch access');
  for(const status of ['active','pending','halted','completed']){
