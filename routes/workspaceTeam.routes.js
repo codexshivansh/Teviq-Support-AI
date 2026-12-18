@@ -434,6 +434,9 @@ function createWorkspaceTeamRouter({
         } : params;
         const { data, error } = await db.rpc(rpc, rpcParams);
         if (error) {
+          if (error.code === "PT429" && error.message === "team_invitation_rate_limited") {
+            return res.status(429).json({ error: error.message });
+          }
           if (error.code === "PT409" && reservationErrors.has(error.message)) {
             return res.status(409).json({ error: error.message });
           }

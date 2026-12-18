@@ -159,7 +159,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218233000_preserve_workspace_invitation_expiry.sql',
   '20261218234000_filter_platform_team_members.sql',
   '20261218235000_platform_team_member_counts.sql',
-  '20261219000000_add_scoped_platform_inbox_diagnostics.sql'
+  '20261219000000_add_scoped_platform_inbox_diagnostics.sql',
+  '20261219001000_workspace_invitation_rate_limit.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -173,7 +174,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-workspace-transfer-activity.sql',
   'test-workspace-downgrade-activity.sql',
   'test-workspace-invitation-expiry-activity.sql',  'test-platform-team-member-filter.sql',
-  'test-platform-team-member-counts.sql'
+  'test-platform-team-member-counts.sql',
+  'test-workspace-invitation-rate-limit.sql'
  ]) {
   const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
   try {

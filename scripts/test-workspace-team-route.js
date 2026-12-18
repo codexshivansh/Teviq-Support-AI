@@ -53,6 +53,7 @@ async function main() {
   app.use(express.json());
   app.use((req, res, next) => {
     req.auth = { userId: "verified-user", sessionType: req.get("x-test-session") };
+    if (req.get("x-test-invitation-rate-limit")) req.auth.userId = "rate-limit-fixture";
     if (req.get("x-transfer-session")) {
       req.auth.userId = "transfer-recipient";
       req.auth.sessionId = "transfer-session";
@@ -147,6 +148,9 @@ async function main() {
           return { data: args.p_brand_id === "owned" };
         }
         if (name === "reserve_workspace_team_invitation" || name === "replace_workspace_team_invitation") {
+          if (args.p_actor === "rate-limit-fixture") {
+            return { error: { code: "PT429", message: "team_invitation_rate_limited" } };
+          }
           assert.equal(args.p_actor, "verified-user");
           assert.equal(args.p_brand_id, "owned");
           if (name === "reserve_workspace_team_invitation") {
@@ -294,6 +298,11 @@ async function main() {
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
+    const limited = await fetch(inviteUrl("owned", `${id}/resend`), {
+      method: "POST", headers: { ...headers, "x-test-invitation-rate-limit": "true" }
+    });
+    assert.equal(limited.status, 429);
+    assert.deepEqual(await limited.json(), { error: "team_invitation_rate_limited" });
     assert.equal((await readEvent("transfer-ended:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 204);
     assert.equal((await readEvent("transfer-created:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 404);
     assert.equal((await readEvent("transfer-ended:bad")).status, 400);
