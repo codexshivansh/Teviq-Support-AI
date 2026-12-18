@@ -236,3 +236,5 @@ Goal 2 hosted workspace invitation rate-limit acceptance verified one issuance a
 Goal 2 hosted role-specific setup acceptance verified onboarding for scoped Operations, inbox flags for scoped Technical Admin, owner-without-grant denial, and a fresh authorization read after synthetic visibility changes. Fixture cleanup and staging gate restoration passed. Razorpay ticket #22437699 still showed only its acknowledgment in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 1 added keyset pagination to the protected stale funded-usage review so older holds cannot hide later ones. Isolated staging verified the index and read-only cursor traversal. The existing historical hold stays open pending request-specific provider evidence. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
+Goal 1 hosted stale-usage review passed authentication, malformed and duplicate cursor rejection, and read-only traversal. The historical 3,880-token reservation remains unknown with no local provider receipt. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
