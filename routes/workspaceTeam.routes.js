@@ -125,7 +125,18 @@ function createWorkspaceTeamRouter({
       });
       if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
       if (data === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
-      return res.json({ blockers: data });
+      if (data.length > 0) return res.json({ blockers: data });
+      const billing = require("../services/subscriptionBilling.service");
+      const { readOwnerSubscription } = require("../services/subscriptionOwnerRead.service");
+      const subscription = await billing.result(readOwnerSubscription(db, {
+        brandId: req.params.brandId, userId: req.auth.userId
+      }, "*"));
+      if (!subscription) return res.json({ blockers: [] });
+      const { verifyTransferMandateClosure } = require("../services/billingFinancialEvidence.service");
+      const closed = await verifyTransferMandateClosure({
+        subscription, db, gateway: billing.dependencies().gateway, result: billing.result
+      });
+      return res.json({ blockers: closed ? [] : ["subscription_provider_closure_unverified"] });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });
     }

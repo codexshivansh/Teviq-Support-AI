@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {inspectSubscriptionMandates}=require('../services/billingFinancialEvidence.service');
+const {inspectSubscriptionMandates,verifyTransferMandateClosure}=require('../services/billingFinancialEvidence.service');
 (async()=>{
  const start='2026-11-01T00:00:00Z',next='2026-12-01T00:00:00Z';
  const subscription={id:'local',provider_subscription_id:'sub_current',provider_plan_id:'plan_one',trial_ends_at:start,provider_start_at:next,currency:'INR'};
@@ -21,6 +21,21 @@ const {inspectSubscriptionMandates}=require('../services/billingFinancialEvidenc
  assert.deepEqual(new Set(inspected),new Set(['sub_old','sub_attempt','sub_current']));
  assert.equal(report.mandates.find(item=>item.subscriptionId==='sub_old').paidInvoices[0].refundedPaise,99900);
  assert.equal(report.resolutionVerified,false);
+ const terminalGateway={...gateway,keyId:'rzp_test_fixture',
+  get:async id=>({...await gateway.get(id),status:'completed'}),
+  invoices:async()=>({items:[],complete:true})};
+ const verifyTransfer=(changes={})=>verifyTransferMandateClosure({
+  subscription:{...subscription,provider_status:'completed',amount_paise:99900},db,result,
+  gateway:{...terminalGateway,...changes}
+ });
+ assert.equal(await verifyTransfer(),true);
+ assert.equal(await verifyTransfer({keyId:'rzp_live_fixture'}),false);
+ assert.equal(await verifyTransfer({get:async id=>({...await terminalGateway.get(id),
+  status:id==='sub_attempt'?'active':'completed'})}),false);
+ assert.equal(await verifyTransfer({invoices:async id=>({complete:true,items:id==='sub_old'
+  ? [{id:'inv_pending',subscription_id:id,status:'issued',amount:500,amount_paid:0}] : []})}),false);
+ await assert.rejects(verifyTransfer({invoices:async()=>({items:[],complete:false})}),/completely inspected/);
+
  tables.billing_mandate_replacements.push({old_provider_subscription_id:'sub_current',provider_subscription_id:null});
  await assert.rejects(inspect(),/identity recovery/);tables.billing_mandate_replacements.pop();
  tables.billing_subscription_payments.push({invoice_id:'inv_unknown',provider_subscription_id:'sub_unknown'});

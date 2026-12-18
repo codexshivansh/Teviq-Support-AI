@@ -38,7 +38,7 @@ async function readUnpostedUpgradeRefunds({db,result,subscriptionId,upgradeIds})
  if(!Array.isArray(rows)||rows.length>=201)throw evidenceError('Unposted refunds exceed the review limit.');
  return rows;
 }
-async function inspectCurrentMandate({subscription,gateway,ledger,budget={remaining:100},upgradeMandate=false}) {
+async function inspectCurrentMandate({subscription,gateway,ledger,budget={remaining:100},upgradeMandate=false,transfer=false}) {
  const history=await gateway.invoices(subscription.provider_subscription_id);
  if(!Array.isArray(history?.items)||history.complete!==true||history.items.length>100)
   throw evidenceError('Invoice history could not be completely inspected within the review limit. Escalate for review.');
@@ -54,7 +54,8 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
   seenInvoices.add(invoice.id);
   if(invoice.status!=='paid'){
    if(recorded.has(invoice.id))nonPaidLedgerInvoiceIds.push(invoice.id);
-   if(upgradeMandate && renewalInvoiceUnresolved(invoice,subscription.amount_paise))unresolvedInvoiceIds.push(invoice.id);
+   if((upgradeMandate && renewalInvoiceUnresolved(invoice,subscription.amount_paise)) ||
+      (transfer && (!['expired','cancelled','deleted'].includes(invoice.status)||invoice.amount_paid!==0)))unresolvedInvoiceIds.push(invoice.id);
    continue;
   }
   if(!/^pay_[a-zA-Z0-9]+$/.test(invoice.payment_id||'')||seenPayments.has(invoice.payment_id))
@@ -63,6 +64,7 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
   const payment=await gateway.payment(invoice.payment_id);
   if(payment?.id!==invoice.payment_id||!invoice.order_id||payment.order_id!==invoice.order_id||
    !Number.isSafeInteger(payment.amount)||payment.amount<=0||payment.amount!==invoice.amount||
+   (transfer && (invoice.amount_paid!==payment.amount||invoice.amount_due!==0||payment.invoice_id!==invoice.id))||
    (upgradeMandate && (invoice.amount_paid!==payment.amount || invoice.amount_due!==0 ||
     (payment.invoice_id!=null && payment.invoice_id!==invoice.id)))||
    payment.currency!==invoice.currency||payment.currency!==subscription.currency||
@@ -90,9 +92,9 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
  }
  return {scope:'current_mandate_only',complete:true,invoiceCount:history.items.length,
   paidInvoices:invoices,missingProviderInvoiceIds:ledger.filter(row=>!seenInvoices.has(row.invoice_id)).map(row=>row.invoice_id),
-  nonPaidLedgerInvoiceIds,...(upgradeMandate?{unresolvedInvoiceIds}:{}),resolutionVerified:false};
+  nonPaidLedgerInvoiceIds,...((upgradeMandate||transfer)?{unresolvedInvoiceIds}:{}),resolutionVerified:false};
 }
-async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
+async function inspectSubscriptionMandates({subscription,gateway,db,result,transfer=false}) {
  const [archive,replacements,ledger,upgrades]=await Promise.all([
   result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_mandate_replacements').select('id,subscription_id,created_at,old_provider_subscription_id,provider_subscription_id,provider_plan_id,plan_version,scheduled_start_at,activated_at,closed_at,previous_provider_plan_id,previous_provider_start_at,previous_amount_paise,reactivation_plan,reactivation_checkout_expires_at,downgrade_plan').eq('subscription_id',subscription.id).limit(21)),
@@ -163,7 +165,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
   if(upgrade)upgradeHistory.verifyIdentity(remote,upgrade);
   const mandateLedger=ledger.filter(row=>row.provider_subscription_id===mandate.id);
   const financial=await inspectCurrentMandate({subscription:{...subscription,provider_subscription_id:mandate.id,amount_paise:mandate.amount},gateway,
-   ledger:mandateLedger,budget,upgradeMandate:Boolean(upgrade)});
+   ledger:mandateLedger,budget,upgradeMandate:Boolean(upgrade),transfer});
   for(const invoice of financial.paidInvoices){
    if(paymentIds.has(invoice.paymentId)||invoiceIds.has(invoice.invoiceId))throw evidenceError('Payment evidence was reused across mandates.');
    paymentIds.add(invoice.paymentId);invoiceIds.add(invoice.invoiceId);
@@ -195,4 +197,19 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result}) {
  return {scope:'recorded_subscription_mandates',complete:true,mandates:snapshots,
   invoiceCount:100-budget.remaining,resolutionVerified:false};
 }
-module.exports={inspectCurrentMandate,inspectSubscriptionMandates};
+async function verifyTransferMandateClosure({subscription,gateway,db,result}) {
+ if(!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||''))return false;
+ const evidence=await inspectSubscriptionMandates({subscription,gateway,db,result,transfer:true});
+ return evidence.mandates.some(mandate=>mandate.subscriptionId===subscription.provider_subscription_id &&
+  mandate.status===subscription.provider_status) && evidence.mandates.every(mandate=>
+  ['cancelled','completed','expired'].includes(mandate.status) &&
+  !mandate.chargeReviewRequired && !mandate.refundReviewRequired &&
+  !mandate.missingProviderInvoiceIds.length && !mandate.nonPaidLedgerInvoiceIds.length &&
+  !mandate.unresolvedInvoiceIds.length && mandate.paidInvoices.every(invoice=>
+   invoice.ledgerStatus==='matches'
+    ? (!invoice.refundAudit||invoice.refundAudit.status==='matches') && !invoice.unpostedRefundAudit
+    : invoice.ledgerStatus==='outside_recurring_ledger' && invoice.paymentStatus==='refunded' &&
+      invoice.refundedPaise===invoice.amountPaise
+  ));
+}
+module.exports={inspectCurrentMandate,inspectSubscriptionMandates,verifyTransferMandateClosure};
