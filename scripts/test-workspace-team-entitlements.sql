@@ -181,6 +181,11 @@ begin
      or not exists (select from public.workspace_invitation_email_outbox where invitation_id = replacement_id) then
     raise exception 'Invitation resend did not replace the encrypted queue entry';
   end if;
+  if not public.list_workspace_team_pending_invitations('team-seat-owner', 'team-seat-test')
+      @> jsonb_build_array(jsonb_build_object('id', replacement_id, 'emailDelivery', 'queued'))
+     or public.list_workspace_team_pending_invitations('invitee', 'team-seat-test') is not null then
+    raise exception 'Invitation delivery status escaped owner scope or was missing';
+  end if;
   if public.claim_workspace_invitation_email('team-seat-test', 'delivered@resend.dev', lease)
       is distinct from replacement_id then
     raise exception 'Invitation email claim was not bound to the queued invitation';

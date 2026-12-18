@@ -230,7 +230,11 @@ function createWorkspaceTeamRouter({
       if (data === null) {
         return res.status(403).json({ error: "workspace_access_denied" });
       }
-      return res.json({ invitations: data });
+      const config = workspaceInvitationEmailConfig(env);
+      return res.json({
+        invitations: data,
+        ...(config?.brand === req.params.brandId ? { emailTestRecipient: config.recipient } : {})
+      });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });
     }
