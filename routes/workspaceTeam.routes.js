@@ -95,7 +95,7 @@ function createWorkspaceTeamRouter({
   router.put("/activity/:eventId/read", async (req, res) => {
     const eventId = req.params.eventId;
     const [kind, id, extra] = eventId.split(":");
-    if (extra !== undefined || !["member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended"].includes(kind) || !invitationIdPattern.test(id || "")) {
+    if (extra !== undefined || !["member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled"].includes(kind) || !invitationIdPattern.test(id || "")) {
       return res.status(400).json({ error: "invalid_activity_id" });
     }
     try {

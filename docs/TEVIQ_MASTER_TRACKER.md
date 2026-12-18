@@ -212,3 +212,5 @@ Goal 2 hosted Growth activity reporting passed for a synthetic Clerk manager, cr
 Goal 2 hosted transfer notification verification passed for the exact owner and recipient, outsider denial, and independent replay-safe read receipts on a synthetic accepted transfer. Full local billing regression passed with the new activity fixture. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Starter manual invitations passed for owner authorization, replacement, verified-email matching, browser acceptance, replay denial, three-seat reservation and seat release after revocation. Synthetic workspace and invitation rows were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted downgrade retention passed for owner selection and pre-effective seat preservation. A staging rollback fixture applied matching synthetic payment evidence and confirmed deterministic retained seats, suspension audit records and excess-invite reconciliation. Actual provider-effective downgrade acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
