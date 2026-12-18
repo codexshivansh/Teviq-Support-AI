@@ -10,6 +10,7 @@ const reservationErrors = new Set([
 ]);
 
 const { isBillingTestDatabaseConfigured } = require("../config/env");
+const { workspaceInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 
 function createWorkspaceTeamRouter({
   env = process.env,
@@ -247,6 +248,16 @@ function createWorkspaceTeamRouter({
         return res.status(400).json({ error: "invalid_invitation_details" });
       }
 
+      const delivery = req.body?.delivery ?? "manual";
+      if (!["manual", "email"].includes(delivery)) {
+        return res.status(400).json({ error: "invalid_invitation_delivery" });
+      }
+      const emailConfig = delivery === "email" ? workspaceInvitationEmailConfig(env) : null;
+      if (delivery === "email" && (!emailConfig || emailConfig.brand !== brandId ||
+          (!replace && email !== emailConfig.recipient))) {
+        return res.status(503).json({ error: "invitation_email_unavailable" });
+      }
+
       const token = randomBytes(32).toString("base64url");
       const params = {
         p_brand_id: brandId,
@@ -256,10 +267,14 @@ function createWorkspaceTeamRouter({
       };
       try {
         const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-        const { data, error } = await db.rpc(
-          replace ? "replace_workspace_team_invitation" : "reserve_workspace_team_invitation",
-          params
-        );
+        const rpc = emailConfig ? "queue_workspace_team_invitation_email"
+          : replace ? "replace_workspace_team_invitation" : "reserve_workspace_team_invitation";
+        const rpcParams = emailConfig ? {
+          ...params, p_invitation_id: invitationId ?? null, p_email: replace ? null : email,
+          p_role: replace ? null : role, p_test_recipient: emailConfig.recipient,
+          p_encrypted_code: encryptInvitationCode(token, params.p_token_hash, emailConfig.key)
+        } : params;
+        const { data, error } = await db.rpc(rpc, rpcParams);
         if (error) {
           if (error.code === "PT409" && reservationErrors.has(error.message)) {
             return res.status(409).json({ error: error.message });
@@ -269,7 +284,8 @@ function createWorkspaceTeamRouter({
         if (typeof data !== "string" || !invitationIdPattern.test(data)) {
           return res.status(403).json({ error: "invitation_unavailable" });
         }
-        return res.status(201).json({ invitationId: data, token });
+        return res.status(201).json(emailConfig
+          ? { invitationId: data, delivery: "queued" } : { invitationId: data, token });
       } catch {
         return res.status(503).json({ error: "workspace_access_unavailable" });
       }

@@ -146,6 +146,45 @@ begin
 end $$;
 reset role;
 
+do $$
+declare
+  original_id uuid;
+  replacement_id uuid;
+  envelope constant jsonb := '{"version":1,"ciphertext":"fixture"}';
+begin
+  if public.queue_workspace_team_invitation_email(
+    'team-seat-test', 'team-seat-owner', repeat('bc',32), null,
+    'customer@example.invalid', 'viewer', 'delivered@resend.dev', envelope
+  ) is not null or has_table_privilege('authenticated', 'public.workspace_invitation_email_outbox', 'select')
+    or has_table_privilege('service_role', 'public.workspace_invitation_email_outbox', 'select') then
+    raise exception 'Invitation email outbox accepted an unapproved recipient or direct read';
+  end if;
+
+  original_id := public.queue_workspace_team_invitation_email(
+    'team-seat-test', 'team-seat-owner', repeat('bc',32), null,
+    'delivered@resend.dev', 'viewer', 'delivered@resend.dev', envelope
+  );
+  if original_id is null or not exists (
+    select from public.workspace_invitation_email_outbox where invitation_id = original_id and encrypted_code = envelope
+  ) then
+    raise exception 'Invitation and outbox row were not saved together';
+  end if;
+
+  replacement_id := public.queue_workspace_team_invitation_email(
+    'team-seat-test', 'team-seat-owner', repeat('bd',32), original_id,
+    null, null, 'delivered@resend.dev', envelope
+  );
+  if replacement_id is null or replacement_id = original_id
+     or exists (select from public.workspace_invitation_email_outbox where invitation_id = original_id)
+     or not exists (select from public.workspace_invitation_email_outbox where invitation_id = replacement_id) then
+    raise exception 'Invitation resend did not replace the encrypted queue entry';
+  end if;
+  perform public.revoke_workspace_team_invitation('team-seat-test', 'team-seat-owner', replacement_id);
+  if exists (select from public.workspace_invitation_email_outbox where invitation_id = replacement_id) then
+    raise exception 'Revoked invitation retained encrypted delivery payload';
+  end if;
+end $$;
+
 set local role service_role;
 do $$
 declare
