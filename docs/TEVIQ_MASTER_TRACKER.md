@@ -222,3 +222,5 @@ Goal 2 hosted Platform Team dashboard acceptance passed with fresh Clerk Develop
 Goal 2 hosted seat reservation contention now covers Starter, Standard and Growth. Isolated Starter and Growth fixtures capped concurrent reservations at 3 and 10 total seats and were removed. Focused workspace and channel regressions and all 16 dashboard tests passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 removed the pricing-shortcut interception for team seat questions. Focused multilingual routing and offline retrieval tests passed. Isolated staging has no canonical Teviq workspace or owner claim, so the official AI Brain write and retrieval remain pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted manual-reply reservation contention passed for WhatsApp and Instagram, including exactly-once attributed transcript finalization and denial of fresh and replayed agent claims after suspension. All synthetic shared-database fixtures were removed. Provider delivery stays open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
