@@ -27,6 +27,18 @@ const { PGlite } = require('@electric-sql/pglite');
     const claimedBrand = (await db.query('select brand_id from public.client_workspace_owners where owner_user_id=$1', ['owner'])).rows[0].brand_id;
     await assert.rejects(create('another-owner', claimedBrand));
     await create('another-owner', 'third-brand');
+    await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
+    await db.query('update public.client_workspace_owners set owner_user_id=$1 where brand_id=$2',
+      ['another-owner', claimedBrand]);
+    const claims = (await db.query(
+      'select brand_id, provisioned_by_user_id from public.client_workspace_owners where owner_user_id=$1 order by created_at, brand_id',
+      ['another-owner']
+    )).rows;
+    assert.equal(claims.length, 2);
+    assert.equal(claims.find(claim => claim.brand_id === claimedBrand).provisioned_by_user_id, 'owner');
+    await assert.rejects(create('owner', 'duplicate-after-transfer'), { code: '23505' });
+    await assert.rejects(create('another-owner', 'duplicate-existing-owner'), { code: '23505' });
+    assert.equal((await db.query('select count(*)::int as n from public.brands')).rows[0].n, 2);
     await db.query('delete from public.brands where id=$1', ['third-brand']);
     assert.equal((await db.query('select count(*)::int as n from public.client_workspace_owners')).rows[0].n, 1);
 

@@ -135,6 +135,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    throw new Error(`Team migration fixture failed (${fixture}): ${error.message}`, { cause: error });
   }
  }
+ await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
  console.log('PASS complete team migration against the subscription lifecycle schema and workspace/platform fixtures');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
@@ -1235,8 +1236,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
     new Date(anchor.getTime()+30*86400000),anchor,true]);
  await expectDowngradeRejection(()=>applyDowngrade(oldPeriod),/requires_review/);
 
- await db.exec(`insert into client_workspace_owners (owner_user_id, brand_id)
-  values ('downgrade-owner', 'downgrade') on conflict (brand_id) do nothing;
+ await db.exec(`insert into client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+  values ('downgrade-owner', 'downgrade', 'downgrade-owner') on conflict (brand_id) do nothing;
   insert into workspace_team_members (brand_id, user_id, role, status, created_at)
   select 'downgrade', 'retention-member-' || n, 'agent', 'active', now() + n * interval '1 second'
   from generate_series(1,4) n;`);

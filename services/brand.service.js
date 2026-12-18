@@ -256,7 +256,7 @@ async function getClientWorkspaceForOwner(ownerUserId) {
     error.statusCode = 503;
     throw error;
   }
-  const response = await fetch(`${config.url}/rest/v1/client_workspace_owners?owner_user_id=eq.${encodeURIComponent(ownerUserId)}&select=brand_id&limit=1`, {
+  const response = await fetch(`${config.url}/rest/v1/client_workspace_owners?owner_user_id=eq.${encodeURIComponent(ownerUserId)}&select=brand_id&order=created_at.asc,brand_id.asc&limit=1`, {
     headers: getHeaders(),
     signal: AbortSignal.timeout(8000)
   });
