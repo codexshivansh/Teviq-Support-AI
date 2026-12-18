@@ -284,3 +284,5 @@ Goal 2 hosted invitation expiry passed for capacity release at the simulated 48-
 Goal 2 hosted member lifecycle passed for seat-gated reactivation, removal, audit and preserved conversation history. The Goal 2 acceptance matrix and founder tracker now reflect verified synthetic Platform Owner acceptance and the remaining real-owner and provider gates. The full local billing integration suite passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 dashboard staging candidate `8a4fff0` exposes confirmed workspace member removal in Settings through the existing protected API. Local Brave verified cancel, confirm and roster, seat and audit refresh. Hosted removal control acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave verified Settings suspend, seat-gated reactivation, keyboard focus and cancellation in the removal confirmation, confirmed removal, and preservation of conversation history. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
