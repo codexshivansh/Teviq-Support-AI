@@ -7,7 +7,7 @@ const webhooks = require('../services/paidUpgradeWebhook.service');
 const { stagingEnabled, createRecoveryWorker } = require('../services/paidUpgradeRecoveryWorker.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const { prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, prepareProration, verifyProrationCapture,
-  authorizationSession, prorationCheckoutUrl, abort, applyVerifiedUpgrade, recover } = require('../services/paidUpgradeMandate.service');
+  authorizationSession, prorationCheckoutUrl, abort, applyVerifiedUpgrade, recover, recoverClaimedUpgrade } = require('../services/paidUpgradeMandate.service');
 
 const quoteId = randomUUID();
 const subscriptionId = randomUUID();
@@ -535,10 +535,14 @@ function fixture() {
   const lostAuthorizationCallback=fixture();
   await lostAuthorizationCallback.run();
   await preparePredecessorHold(owner,lostAuthorizationCallback.deps);
-  assert.equal(await recover(owner,lostAuthorizationCallback.deps),'waiting');
+  const beforeUnboundRecovery = lostAuthorizationCallback.state.requests.length;
+  await assert.rejects(recoverClaimedUpgrade({ quoteId: randomUUID() }, lostAuthorizationCallback.deps),
+    /fixture_not_found/);
+  assert.equal(lostAuthorizationCallback.state.requests.length, beforeUnboundRecovery);
+  assert.equal(await recoverClaimedUpgrade({ quoteId }, lostAuthorizationCallback.deps), 'waiting');
   assert.equal(lostAuthorizationCallback.state.intent.mandate_authorization_verified_at,undefined);
   lostAuthorizationCallback.state.remote={...authenticated};
-  assert.equal(await recover(owner,lostAuthorizationCallback.deps),'waiting');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },lostAuthorizationCallback.deps),'waiting');
   assert.ok(lostAuthorizationCallback.state.intent.mandate_authorization_verified_at);
   assert.equal(lostAuthorizationCallback.state.paymentLink,undefined,'a recovered mandate cannot create a payment');
   assert.equal(lostAuthorizationCallback.state.intent.applied_at,undefined);
@@ -670,10 +674,10 @@ function fixture() {
   }
   const missedCapture=await capturedWithoutWebhook();
   assert.equal(missedCapture.state.intent.proration_outcome,undefined);
-  assert.equal(await recover(owner,missedCapture.deps),'done');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },missedCapture.deps),'done');
   assert.ok(missedCapture.state.intent.applied_at);
   const cancelledDuringPayment=await capturedWithoutWebhook({customerCancelled:true});
-  assert.equal(await recover(owner,cancelledDuringPayment.deps),'review');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },cancelledDuringPayment.deps),'review');
   assert.equal(cancelledDuringPayment.state.intent.proration_outcome,'captured');
   assert.equal(cancelledDuringPayment.state.intent.paid_handoff_hold_reason,'customer_cancelled');
   assert.ok(cancelledDuringPayment.state.intent.paid_handoff_candidate_closed_at);
@@ -681,14 +685,14 @@ function fixture() {
   assert.equal(cancelledDuringPayment.state.requests.some(r=>r.path.endsWith('/sub_Previous/cancel')||r.path.endsWith('/resume')),false);
   const missedClosure=await pausedUpgrade();
   await prepareProration(owner,paymentTerms,missedClosure.deps);
-  assert.equal(await recover(owner,missedClosure.deps),'waiting');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },missedClosure.deps),'waiting');
   Object.assign(missedClosure.state.paymentLink,{status:'cancelled',cancelled_at:missedClosure.state.paymentLink.created_at});
-  assert.equal(await recover(owner,missedClosure.deps),'done');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },missedClosure.deps),'done');
   assert.equal(missedClosure.state.intent.abort_predecessor_outcome,'active');
   const partialWithoutWebhook=await pausedUpgrade();
   await prepareProration(owner,paymentTerms,partialWithoutWebhook.deps);
   Object.assign(partialWithoutWebhook.state.paymentLink,{status:'partially_paid',amount_paid:1});
-  assert.equal(await recover(owner,partialWithoutWebhook.deps),'review');
+  assert.equal(await recoverClaimedUpgrade({ quoteId },partialWithoutWebhook.deps),'review');
   assert.ok(partialWithoutWebhook.state.intent.proration_partial_review_at);
   assert.equal(partialWithoutWebhook.state.intent.paid_handoff_hold_reason,'partial_payment');
   assert.ok(partialWithoutWebhook.state.intent.paid_handoff_candidate_closed_at);

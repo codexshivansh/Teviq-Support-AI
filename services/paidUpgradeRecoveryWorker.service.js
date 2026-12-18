@@ -19,7 +19,7 @@ function stagingEnabled(env) {
     Boolean(env.RAZORPAY_KEY_SECRET);
 }
 
-function createRecoveryWorker({ db, gateway, recover = upgrade.recover, now = Date.now, report = console.error }) {
+function createRecoveryWorker({ db, gateway, recover = upgrade.recoverClaimedUpgrade, now = Date.now, report = console.error }) {
   let running = false;
   let stopped = false;
 
@@ -33,7 +33,7 @@ function createRecoveryWorker({ db, gateway, recover = upgrade.recover, now = Da
         if (!job) break;
         let result;
         try {
-          result = await recover({ brandId: job.brand_id, userId: job.owner_user_id, quoteId: job.quote_id }, { db, gateway });
+          result = await recover({ quoteId: job.quote_id }, { db, gateway });
         } catch {
           result = now() >= Date.parse(job.period_end) + OVERDUE_REVIEW_MS ? 'review' : 'retry';
         }

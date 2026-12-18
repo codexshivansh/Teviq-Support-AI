@@ -461,7 +461,11 @@ async function verifyBoundProrationCapture(context, identity, bound) {
 
 async function applyVerifiedUpgrade(owner, deps) {
   if (process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true') throw new Error('paid_upgrade_usage_cycle_unavailable');
-  const context = await loadUpgrade(owner, deps);
+  return applyLoadedUpgrade(owner, await loadUpgrade(owner, deps));
+}
+
+async function applyLoadedUpgrade(owner, context) {
+  if (process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true') throw new Error('paid_upgrade_usage_cycle_unavailable');
   const { db, gateway, quote, readIntent, readSubscription } = context;
   const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
   const intent = await readIntent();
@@ -615,7 +619,10 @@ async function ensureCandidateClosed({ gateway, quote }, intent) {
 }
 
 async function abort(owner, deps) {
-  const context = await loadUpgrade(owner, deps);
+  return abortLoadedUpgrade(owner, await loadUpgrade(owner, deps));
+}
+
+async function abortLoadedUpgrade(owner, context) {
   const { db, gateway, quote, readSubscription } = context;
   const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
   let intent = await billing.result(db.rpc('request_paid_upgrade_abort', identity));
@@ -679,7 +686,7 @@ async function recoverPaidHandoff(owner, context, identity) {
   const intent = await billing.result(db.rpc('hold_unapplicable_paid_upgrade', identity));
   if (intent.applied_at) return 'done';
   if (!intent.paid_handoff_hold_at) {
-    await applyVerifiedUpgrade(owner, context);
+    await applyLoadedUpgrade(owner, context);
     return 'done';
   }
   // A held checkout cannot switch tiers. Stop its future mandate only when
@@ -694,7 +701,22 @@ async function recoverPaidHandoff(owner, context, identity) {
 }
 
 async function recover(owner, deps) {
-  const context = await loadUpgrade(owner, deps);
+  return recoverLoadedUpgrade(owner, await loadUpgrade(owner, deps));
+}
+
+async function recoverClaimedUpgrade({ quoteId }, deps) {
+  if (!enabled()) throw new Error('paid_upgrade_unavailable');
+  if (!UUID.test(quoteId || '')) throw new Error('invalid_upgrade_quote');
+  const binding = await billing.result(deps.db.from('billing_paid_upgrade_quotes')
+    .select('subscription_id').eq('id', quoteId).single());
+  if (!binding?.subscription_id) throw new Error('paid_upgrade_provider_binding_required');
+  const context = await loadUpgrade({ quoteId }, deps, binding.subscription_id);
+  return recoverLoadedUpgrade({
+    brandId: context.subscription.brand_id, userId: context.quote.owner_user_id
+  }, context);
+}
+
+async function recoverLoadedUpgrade(owner, context) {
   const { db, gateway, quote, readIntent, subscription } = context;
   const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
   let intent = await readIntent();
@@ -730,12 +752,12 @@ async function recover(owner, deps) {
     }
   }
   if (!dueToAbort) return 'waiting';
-  await abort(owner, context);
+  await abortLoadedUpgrade(owner, context);
   return 'done';
 }
 
 module.exports = {
   enabled, prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, authorizationSession, prepareProration,
   prorationCheckoutUrl, verifyProrationCapture,
-  readFinancialAdjustmentLink, reconcileProrationEvent, abort, applyVerifiedUpgrade, recover
+  readFinancialAdjustmentLink, reconcileProrationEvent, abort, applyVerifiedUpgrade, recover, recoverClaimedUpgrade
 };
