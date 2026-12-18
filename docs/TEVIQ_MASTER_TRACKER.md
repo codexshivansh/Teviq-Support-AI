@@ -238,3 +238,5 @@ Goal 2 hosted role-specific setup acceptance verified onboarding for scoped Oper
 Goal 1 added keyset pagination to the protected stale funded-usage review so older holds cannot hide later ones. Isolated staging verified the index and read-only cursor traversal. The existing historical hold stays open pending request-specific provider evidence. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
 Goal 1 hosted stale-usage review passed authentication, malformed and duplicate cursor rejection, and read-only traversal. The historical 3,880-token reservation remains unknown with no local provider receipt. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
+
+Goal 1 checked the signed-in Groq project's seven-day log export for the historical 3,880-token staging hold. The earliest returned request postdated the hold by over 15 hours, so no billable or non-billable outcome was inferred and no accounting row was changed. [Billing tracker](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
