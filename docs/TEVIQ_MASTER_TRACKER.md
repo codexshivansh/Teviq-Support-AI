@@ -274,3 +274,5 @@ Goal 2 hosted Brave inbox teammate filtering passed for two teammates and unassi
 Goal 2 hosted Brave reassignment passed for immediate API enforcement, live agent inbox removal and restoration, owner audit attribution and agent mutation denial. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave Website takeover and resume passed for persistence, exact actor/thread audit and denied agent and cross-workspace mutations. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 dashboard staging candidate `dc15faa` prevents delayed handoff reads from replacing a newer pause or resume result. Local Brave reproduced the response ordering with controlled responses and passed the regression. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
