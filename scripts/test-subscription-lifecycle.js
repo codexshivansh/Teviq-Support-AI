@@ -142,6 +142,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218205000_reserve_workspace_owner_recharge.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218210000_request_workspace_owner_subscription_cancellation.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218211000_workspace_transfer_billing_blockers.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -1332,8 +1333,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   [actor])).rows[0].subscription;
  assert.equal(await requestOwnerCancellation('downgrade-owner'),null);
  assert.equal(await requestOwnerCancellation('other-owner'),null);
+ const readTransferSnapshot=async actor=>(await db.query(
+  "select workspace_transfer_billing_snapshot('downgrade',$1) as snapshot",[actor])).rows[0].snapshot;
+ assert.equal(await readTransferSnapshot('downgrade-owner'),null);
+ const priorTransferSnapshot=await readTransferSnapshot('successor');
+ assert.match(priorTransferSnapshot.fingerprint,/^[a-f0-9]{64}$/);
+ assert.equal((await readTransferSnapshot('successor')).fingerprint,priorTransferSnapshot.fingerprint);
  const cancellation=await requestOwnerCancellation('successor');
  assert.ok(cancellation.cancel_requested_at);
+ assert.notEqual((await readTransferSnapshot('successor')).fingerprint,priorTransferSnapshot.fingerprint);
  const successorBlockers=(await db.query(
   "select workspace_transfer_billing_blockers('downgrade','successor') as blockers")).rows[0].blockers;
  assert.ok(successorBlockers.includes('replacement_mandate_unresolved'));

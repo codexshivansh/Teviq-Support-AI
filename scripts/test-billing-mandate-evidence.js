@@ -6,7 +6,11 @@ const {inspectSubscriptionMandates,verifyTransferMandateClosure}=require('../ser
  const tables={billing_subscription_attempt_archive:[{provider_subscription_id:'sub_attempt',trial_ends_at:'2026-10-01T00:00:00Z'}],
   billing_mandate_replacements:[{old_provider_subscription_id:'sub_old',provider_subscription_id:'sub_current',provider_plan_id:'plan_one',scheduled_start_at:next,activated_at:next}],
   billing_subscription_payments:[],billing_subscription_refund_events:[]};
- const db={from(table){return {select(){return this;},eq(key,value){assert.equal(key,'subscription_id');assert.equal(value,'local');return this;},
+ const db={rpc(name,args){
+  assert.equal(name,'list_paid_upgrade_mandates');
+  assert.equal(args.p_subscription,'local');
+  return Promise.resolve({data:[],error:null});
+ },from(table){return {select(){return this;},eq(key,value){assert.equal(key,'subscription_id');assert.equal(value,'local');return this;},
   in(key,values){assert.equal(table,'billing_subscription_refund_events');assert.equal(key,'payment_id');assert.deepEqual(values,['pay_old']);return this;},
   order(){return this;},limit(){return Promise.resolve({data:tables[table],error:null});}};}};
  const result=async query=>{const response=await query;if(response.error)throw response.error;return response.data;};

@@ -127,15 +127,22 @@ function createWorkspaceTeamRouter({
       if (data === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
       if (data.length > 0) return res.json({ blockers: data });
       const billing = require("../services/subscriptionBilling.service");
-      const { readOwnerSubscription } = require("../services/subscriptionOwnerRead.service");
-      const subscription = await billing.result(readOwnerSubscription(db, {
-        brandId: req.params.brandId, userId: req.auth.userId
-      }, "*"));
-      if (!subscription) return res.json({ blockers: [] });
+      const args = { p_brand: req.params.brandId, p_actor: req.auth.userId };
+      const readSnapshot = () => billing.result(db.rpc("workspace_transfer_billing_snapshot", args));
+      const snapshot = await readSnapshot();
+      if (!snapshot) return res.json({ blockers: [] });
       const { verifyTransferMandateClosure } = require("../services/billingFinancialEvidence.service");
       const closed = await verifyTransferMandateClosure({
-        subscription, db, gateway: billing.dependencies().gateway, result: billing.result
+        subscription: snapshot.subscription, db, gateway: billing.dependencies().gateway, result: billing.result
       });
+      const [latest, blockers] = await Promise.all([
+        readSnapshot(), billing.result(db.rpc("workspace_transfer_billing_blockers", args))
+      ]);
+      if (blockers === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      if (blockers.length > 0) return res.json({ blockers });
+      if (latest?.fingerprint !== snapshot.fingerprint) {
+        return res.json({ blockers: ["subscription_billing_state_changed"] });
+      }
       return res.json({ blockers: closed ? [] : ["subscription_provider_closure_unverified"] });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });

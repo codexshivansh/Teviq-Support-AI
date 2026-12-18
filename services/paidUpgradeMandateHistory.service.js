@@ -9,8 +9,8 @@ function evidenceError(message) {
   return Object.assign(new Error(message), { statusCode: 409 });
 }
 
-async function listMandates({ db, result, subscriptionId = null, providerId = null }) {
-  if (!upgrade.enabled()) return [];
+async function listMandates({ db, result, subscriptionId = null, providerId = null, transfer = false }) {
+  if (!transfer && !upgrade.enabled()) return [];
   const mandates = await result(db.rpc('list_paid_upgrade_mandates', {
     p_subscription: subscriptionId, p_provider: providerId
   }));

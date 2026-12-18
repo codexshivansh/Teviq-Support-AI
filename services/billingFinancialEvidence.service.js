@@ -99,7 +99,7 @@ async function inspectSubscriptionMandates({subscription,gateway,db,result,trans
   result(db.from('billing_subscription_attempt_archive').select('provider_subscription_id,trial_ends_at,provider_plan_id,amount_paise').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_mandate_replacements').select('id,subscription_id,created_at,old_provider_subscription_id,provider_subscription_id,provider_plan_id,plan_version,scheduled_start_at,activated_at,closed_at,previous_provider_plan_id,previous_provider_start_at,previous_amount_paise,reactivation_plan,reactivation_checkout_expires_at,downgrade_plan').eq('subscription_id',subscription.id).limit(21)),
   result(db.from('billing_subscription_payments').select('invoice_id,payment_id,amount_paise,provider_subscription_id,period_start,period_end').eq('subscription_id',subscription.id).limit(101)),
-  upgradeHistory.listMandates({db,result,subscriptionId:subscription.id})
+  upgradeHistory.listMandates({db,result,subscriptionId:subscription.id,transfer})
  ]);
  if(!Array.isArray(archive)||!Array.isArray(replacements)||!Array.isArray(ledger)||archive.length>=21||replacements.length>=21||ledger.length>=101)
   throw evidenceError('Recorded mandate history exceeds the review limit.');
