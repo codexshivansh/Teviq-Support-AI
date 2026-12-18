@@ -4,6 +4,16 @@ const { getClerkClient } = require("../services/clerkMetadata.service");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const activityKinds = new Set([
+  "member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled"
+]);
+
+function isActivityEventId(value) {
+  if (typeof value !== "string") return false;
+  const [kind, id, extra] = value.split(":");
+  return extra === undefined && activityKinds.has(kind) && invitationIdPattern.test(id || "");
+}
+
 const inviteRoles = new Set(["admin", "manager", "agent", "viewer"]);
 const reservationErrors = new Set([
   "team_paid_cycle_required", "team_invitation_exists", "team_seat_limit_reached"
@@ -78,15 +88,21 @@ function createWorkspaceTeamRouter({
   });
 
   router.get("/activity", async (req, res) => {
+    const { after } = req.query;
+    if (after !== undefined && !isActivityEventId(after)) {
+      return res.status(400).json({ error: "invalid_activity_cursor" });
+    }
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("list_workspace_team_activity", {
-        p_user_id: req.auth.userId
+      const { data, error } = await db.rpc("page_workspace_team_activity", {
+        p_user_id: req.auth.userId, p_after: after ?? null
       });
-      if (error || !Array.isArray(data)) {
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (data === null) return res.status(404).json({ error: "activity_not_found" });
+      if (!Array.isArray(data?.activity) || (data.next !== null && !isActivityEventId(data.next))) {
         return res.status(503).json({ error: "workspace_access_unavailable" });
       }
-      return res.json({ activity: data });
+      return res.json({ activity: data.activity, next: data.next });
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });
     }
@@ -94,8 +110,7 @@ function createWorkspaceTeamRouter({
 
   router.put("/activity/:eventId/read", async (req, res) => {
     const eventId = req.params.eventId;
-    const [kind, id, extra] = eventId.split(":");
-    if (extra !== undefined || !["member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled"].includes(kind) || !invitationIdPattern.test(id || "")) {
+    if (!isActivityEventId(eventId)) {
       return res.status(400).json({ error: "invalid_activity_id" });
     }
     try {

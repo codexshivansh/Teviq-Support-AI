@@ -96,9 +96,9 @@ async function main() {
           transferContext = { accepted: true };
           return { data: "accepted" };
         }
-        if (name === "list_workspace_team_activity") {
-          assert.deepEqual(args, { p_user_id: "verified-user" });
-          return { data: [] };
+        if (name === "page_workspace_team_activity") {
+          assert.equal(args.p_user_id, "verified-user");
+          return { data: args.p_after === null ? { activity: [], next: null } : null };
         }
         if (name === "mark_workspace_team_activity_read") {
           assert.equal(args.p_user_id, "verified-user");
@@ -278,7 +278,12 @@ async function main() {
 
     const activityUrl = new URL("/api/workspace-team/activity?userId=other", url);
     const activity = await fetch(activityUrl, { headers });
-    assert.deepEqual(await activity.json(), { activity: [] });
+    assert.deepEqual(await activity.json(), { activity: [], next: null });
+    const after = "member:228f3986-1f35-4895-860d-4ac5b400a9ba";
+    activityUrl.searchParams.set("after", after);
+    assert.equal((await fetch(activityUrl, { headers })).status, 404);
+    activityUrl.searchParams.append("after", after);
+    assert.equal((await fetch(activityUrl, { headers })).status, 400);
     const readEvent = (eventId) => fetch(new URL(`/api/workspace-team/activity/${eventId}/read`, url), {
       method: "PUT", headers
     });
@@ -294,7 +299,7 @@ async function main() {
     assert.equal((await request("clerk")).status, 503);
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
-    assert.equal(calls, 20);
+    assert.equal(calls, 21);
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
