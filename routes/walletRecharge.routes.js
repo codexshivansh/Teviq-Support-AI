@@ -15,7 +15,7 @@ router.get('/:brandId/quote',async(req,res)=>{
  if(!/^\d+$/.test(req.query.netPaise||''))return res.status(400).json({message:'Enter a valid recharge amount.'});
  try{
   const {db}=wallet.dependencies();
-  const subscription=await wallet.ownerSubscription(db,req.params.brandId,req.auth.userId);
+  const subscription=await wallet.quoteSubscription(db,req.params.brandId,req.auth.userId);
   if(!subscription)return res.sendStatus(404);
   await wallet.ensureRechargeEligible(db,subscription,req.params.brandId);
   return res.json({quote:wallet.quote(Number(req.query.netPaise))});

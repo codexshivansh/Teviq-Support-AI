@@ -62,6 +62,15 @@ async function ownerSubscription(db,brandId,userId){
  return result(db.from('billing_subscriptions').select('id,paid_until')
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
 }
+function workspaceOwnerRechargeEnabled(){
+ return process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true' &&
+  require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
+}
+function quoteSubscription(db,brandId,userId){
+ return workspaceOwnerRechargeEnabled()
+  ? result(require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'id,paid_until'))
+  : ownerSubscription(db,brandId,userId);
+}
 async function ensureRechargeEligible(db,subscription,brandId){
  if(!subscription?.paid_until)throw new Error('paid_subscription_required');
  if(Date.parse(subscription.paid_until)>Date.now())return;
@@ -75,11 +84,26 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
  const price=quote(netPaise);
  if(expectedTotalPaise!==price.totalPaise||expectedTaxBps!==price.taxBps)
   throw new Error('recharge_quote_changed');
- const subscription=await ownerSubscription(db,brandId,userId);
- if(!subscription)throw new Error('workspace_not_owned');
- await ensureRechargeEligible(db,subscription,brandId);
- const existing=await result(db.from('ai_wallet_recharges').select('*').eq('brand_id',brandId)
-  .in('status',['intent','order_created']).maybeSingle());
+ const id=randomUUID();
+ let existing;
+ if(workspaceOwnerRechargeEnabled()){
+  const reservation=await result(db.rpc('reserve_workspace_owner_recharge',{
+   p_brand:brandId,p_actor:userId,p_recharge:id,p_net:price.netPaise,p_tax:price.taxPaise,p_total:price.totalPaise
+  }));
+  if(!reservation)throw new Error('workspace_not_owned');
+  if(reservation.outcome==='existing' && reservation.recharge)existing=reservation.recharge;
+  else if(reservation.outcome==='paid_subscription_required')throw new Error('paid_subscription_required');
+  else if(reservation.outcome!=='reserved')throw new Error('recharge_creation_requires_review');
+ }else{
+  const subscription=await ownerSubscription(db,brandId,userId);
+  if(!subscription)throw new Error('workspace_not_owned');
+  await ensureRechargeEligible(db,subscription,brandId);
+  existing=await result(db.from('ai_wallet_recharges').select('*').eq('brand_id',brandId)
+   .in('status',['intent','order_created']).maybeSingle());
+  if(!existing)await result(db.from('ai_wallet_recharges').insert({id,brand_id:brandId,
+   owner_user_id:userId,net_paise:price.netPaise,tax_paise:price.taxPaise,
+   total_paise:price.totalPaise,currency:'INR',status:'intent'}));
+ }
  if(existing){
   if(existing.owner_user_id!==userId||existing.net_paise!==price.netPaise||
      existing.tax_paise!==price.taxPaise||existing.total_paise!==price.totalPaise)
@@ -87,10 +111,6 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
   if(existing.review_required||!existing.provider_order_id)throw new Error('recharge_creation_requires_review');
   return existing;
  }
- const id=randomUUID();
- await result(db.from('ai_wallet_recharges').insert({id,brand_id:brandId,
-  owner_user_id:userId,net_paise:price.netPaise,tax_paise:price.taxPaise,
-  total_paise:price.totalPaise,currency:'INR',status:'intent'}));
  // A timeout may have created the provider order. Keep the intent for review;
  // never issue a second chargeable order for an ambiguous first attempt.
  const remote=await gateway.createOrder({id,amount_paise:price.totalPaise,currency:'INR'});
@@ -180,7 +200,10 @@ async function reconcileOpenRecharge(deps){
   .eq('brand_id',brandId).eq('status','order_created').maybeSingle());
  const report={recovered:0,pending:0,errors:0};
  if(!row)return report;
- if((row.review_required && !canInspectRefund(row))||!await ownerSubscription(deps.db,brandId,row.owner_user_id)){
+ const readSubscription=()=>workspaceOwnerRechargeEnabled()
+  ? result(deps.db.from('billing_subscriptions').select('id').eq('brand_id',brandId).maybeSingle())
+  : ownerSubscription(deps.db,brandId,row.owner_user_id);
+ if((row.review_required && !canInspectRefund(row))||!await readSubscription()){
   report.errors=1;
   return report;
  }
@@ -194,4 +217,4 @@ async function reconcileOpenRecharge(deps){
  }
  return report;
 }
-module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,refreshForWorkspaceOwner,ownerSubscription,ensureRechargeEligible,reconcileOpenRecharge};
+module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,refreshForWorkspaceOwner,ownerSubscription,quoteSubscription,ensureRechargeEligible,reconcileOpenRecharge};

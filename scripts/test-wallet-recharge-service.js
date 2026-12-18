@@ -58,6 +58,13 @@ const db={
   };return q;
  },
  rpc:async(name,args)=>{
+  if(name==='reserve_workspace_owner_recharge'){
+   if(args.p_brand!=='a'||args.p_actor!=='new-owner')return {data:null,error:null};
+   if(recharge)return {data:{outcome:'existing',recharge},error:null};
+   recharge={id:args.p_recharge,brand_id:args.p_brand,owner_user_id:args.p_actor,status:'intent',currency:'INR',
+    net_paise:args.p_net,tax_paise:args.p_tax,total_paise:args.p_total};
+   return {data:{outcome:'reserved'},error:null};
+  }
   if(name==='billing_grace_eligible'){
    assert.equal(args.p_brand,'a');
    return {data:grace&&args.p_channel==='widget',error:null};
@@ -203,5 +210,22 @@ const gateway={
  assert.ok(refunded.uncredited_refunded_at);
  await assert.rejects(wallet.refresh({brandId:'a',userId:'owner-a',rechargeId:recharge.id,expectedPaymentId:'pay_Different'},deps),/recharge_payment_verification_pending/);
  assert.equal(posted,2,'refunded uncredited payments never add principal');
+ process.env.WORKSPACE_TEAM_STAGING_ENABLED='true';
+ process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED='true';
+ recharge=null;
+ await assert.rejects(createWithQuote(),/workspace_not_owned/);
+ assert.equal(createCalls,2);
+ const [createdBySuccessor,retry]=await Promise.allSettled([
+  createWithQuote({userId:'new-owner'}),createWithQuote({userId:'new-owner'})
+ ]);
+ assert.equal(createdBySuccessor.value.owner_user_id,'new-owner');
+ assert.match(retry.reason.message,/recharge_creation_requires_review/);
+ assert.equal(createCalls,3);
+ assert.equal((await createWithQuote({userId:'new-owner'})).id,createdBySuccessor.value.id);
+ fullyRefunded=false;
+ individualStatus='captured';
+ assert.deepEqual(await wallet.reconcileOpenRecharge(deps),{...empty,recovered:1});
+ assert.equal(recharge.owner_user_id,'new-owner');
+ assert.equal(subscription.owner_user_id,'owner-a');
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
 })().catch(error=>{console.error(error);process.exitCode=1});

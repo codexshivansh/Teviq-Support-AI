@@ -139,6 +139,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218205000_reserve_workspace_owner_recharge.sql', 'utf8'));
  await db.exec(`begin;
    insert into public.brands(id,brand_name) values ('transfer-test','Transfer QA'),('transfer-other','Other QA');
    insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
@@ -1306,6 +1307,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec("update client_workspace_owners set owner_user_id='successor' where brand_id='downgrade'");
  assert.equal((await updateOwnerCaps('downgrade-owner')).rows[0].brand,null);
  assert.equal((await updateOwnerCaps('successor')).rows[0].brand,'downgrade');
+ const reserveOwnerRecharge=actor=>db.query(
+  "select reserve_workspace_owner_recharge('downgrade',$1,$2,10000,1800,11800) as reservation",
+  [actor,randomUUID()]);
+ assert.equal((await reserveOwnerRecharge('downgrade-owner')).rows[0].reservation,null);
+ assert.equal((await reserveOwnerRecharge('successor')).rows[0].reservation.outcome,'reserved');
+ const existingOwnerRecharge=(await reserveOwnerRecharge('successor')).rows[0].reservation;
+ assert.equal(existingOwnerRecharge.outcome,'existing');
+ assert.equal(existingOwnerRecharge.recharge.owner_user_id,'successor');
+
  assert.deepEqual((await db.query("select actor_user_id from ai_spending_policy_audit where brand_id='downgrade' order by actor_user_id"))
   .rows.map(row=>row.actor_user_id),['downgrade-owner','successor']);
  assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='downgrade'"))
