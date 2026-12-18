@@ -1,6 +1,6 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
-const {requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
+const {isWorkspaceTeamMode,requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
 const {readOwnerSubscription}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
@@ -119,12 +119,20 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
    !validTimezone)return res.sendStatus(400);
  try{
   const {db}=service.dependencies();
+  const args={
+   p_brand:req.params.brandId,p_actor:req.auth.userId,p_daily:body.dailyCapSubpaise,
+   p_cycle:body.cycleCapSubpaise,p_timezone:body.businessTimezone
+  };
+  if(isWorkspaceTeamMode() && process.env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED==='true'){
+   const policy=await service.result(db.rpc('update_workspace_owner_spending_caps',args));
+   if(!policy?.brand_id)return res.sendStatus(404);
+   const {daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at}=policy;
+   return res.json({spendingCaps:{daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at}});
+  }
   const owner=await service.result(db.from('billing_subscriptions').select('id')
    .eq('brand_id',req.params.brandId).eq('owner_user_id',req.auth.userId).maybeSingle());
   if(!owner)return res.sendStatus(404);
-  await service.result(db.rpc('update_ai_spending_caps',{
-   p_brand:req.params.brandId,p_actor:req.auth.userId,p_daily:body.dailyCapSubpaise,
-   p_cycle:body.cycleCapSubpaise,p_timezone:body.businessTimezone}));
+  await service.result(db.rpc('update_ai_spending_caps',args));
   const policy=await service.result(db.from('ai_spending_policies')
    .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
    .eq('brand_id',req.params.brandId).single());

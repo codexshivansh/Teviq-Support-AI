@@ -136,6 +136,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   }
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
  console.log('PASS complete team migration against the subscription lifecycle schema and workspace/platform fixtures');
  {
   const firstRenewalId=randomUUID(),firstReplacementId=randomUUID();
@@ -1241,6 +1242,24 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   insert into workspace_team_members (brand_id, user_id, role, status, created_at)
   select 'downgrade', 'retention-member-' || n, 'agent', 'active', now() + n * interval '1 second'
   from generate_series(1,4) n;`);
+ const updateOwnerCaps = actor => db.query(
+  "select update_workspace_owner_spending_caps('downgrade',$1,25,50,'Asia/Kolkata')->>'brand_id' as brand",
+  [actor]);
+ await db.exec('savepoint workspace_caps_transfer');
+ assert.equal((await updateOwnerCaps('downgrade-owner')).rows[0].brand,'downgrade');
+ assert.equal((await updateOwnerCaps('unrelated-account')).rows[0].brand,null);
+ await db.exec('savepoint direct_caps_access; set local role authenticated');
+ await assert.rejects(updateOwnerCaps('downgrade-owner'), /permission denied/);
+ await db.exec('rollback to savepoint direct_caps_access');
+ await db.exec("update client_workspace_owners set owner_user_id='successor' where brand_id='downgrade'");
+ assert.equal((await updateOwnerCaps('downgrade-owner')).rows[0].brand,null);
+ assert.equal((await updateOwnerCaps('successor')).rows[0].brand,'downgrade');
+ assert.deepEqual((await db.query("select actor_user_id from ai_spending_policy_audit where brand_id='downgrade' order by actor_user_id"))
+  .rows.map(row=>row.actor_user_id),['downgrade-owner','successor']);
+ assert.equal((await db.query("select owner_user_id from billing_subscriptions where brand_id='downgrade'"))
+  .rows[0].owner_user_id,'downgrade-owner');
+ await db.exec('rollback to savepoint workspace_caps_transfer; release savepoint workspace_caps_transfer');
+ console.log('PASS workspace spending caps follow the current owner and preserve billing attribution');
  assert.equal((await db.query(`select set_workspace_team_downgrade_retention(
   'downgrade','downgrade-owner',$1,array['retention-member-4']) as saved`,[downgradeIntent])).rows[0].saved,true);
  // Move the full fixture boundary into the past to simulate the next cycle.
