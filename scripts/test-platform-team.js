@@ -116,6 +116,7 @@ async function main() {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
           websiteInstallationConfirmed: true, whatsappConnected: false, instagramConnected: true,
           inboxReview: { whatsapp: false, instagram: true, hidden: "fixture-secret" },
+          subscriptionSupport: "review_required",
           onboarding: { playgroundConfirmed: true, liveMessageConfirmed: false, hidden: "fixture-secret" },
           providerCredential: "fixture-secret"
         } : null };
@@ -183,10 +184,12 @@ async function main() {
     assert.deepEqual(diagnostics.inboxReview, { whatsapp: false, instagram: true });
     assert.equal(JSON.stringify(diagnostics).includes("fixture-secret"), false);
     assert.equal(diagnostics.onboarding, undefined);
+    assert.equal(diagnostics.subscriptionSupport, undefined);
     httpRole = "operations_manager";
     const operations = await (await fetch(`${base}/workspaces/assigned/setup`)).json();
     assert.deepEqual(operations.onboarding, { playgroundConfirmed: true, liveMessageConfirmed: false });
     assert.equal(operations.inboxReview, undefined);
+    assert.equal(operations.subscriptionSupport, "review_required");
     assert.equal(JSON.stringify(operations).includes("fixture-secret"), false);
     httpRole = "support_staff";
     const grant = () => fetch(`${base}/workspace-scopes`, {

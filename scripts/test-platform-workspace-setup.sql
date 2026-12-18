@@ -31,7 +31,7 @@ declare
   result jsonb := public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned');
 begin
   if result->'onboarding' is distinct from '{"playgroundConfirmed": true, "liveMessageConfirmed": false}'::jsonb
-     or result ? 'inboxReview'
+     or result ? 'inboxReview' or result->>'subscriptionSupport' is distinct from 'no_subscription'
      or public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-other') is not null then
     raise exception 'Operations onboarding view must follow its role and current workspace grant';
   end if;
@@ -42,7 +42,7 @@ declare
 begin
   if result->'inboxReview' is distinct from '{"whatsapp": false, "instagram": true}'::jsonb
      or result::text like '%fixture-confidential-value%'
-     or result::text like '%qa-customer%' or result ? 'onboarding'
+     or result::text like '%qa-customer%' or result ? 'onboarding' or result ? 'subscriptionSupport'
      or public.read_platform_workspace_setup_status('platform-setup-technician','platform-setup-other') is not null then
     raise exception 'Technical inbox diagnostics escaped the current workspace or disclosed event data';
   end if;
@@ -68,7 +68,7 @@ begin
   if result is null or result->>'brandId' <> assigned or result->>'websiteInstallationConfirmed' <> 'true'
      or result->>'instagramConnected' <> 'true' or result->>'whatsappConnected' <> 'false'
      or result::text like '%fixture-confidential-value%'
-     or result ? 'inboxReview' or result ? 'onboarding'
+     or result ? 'inboxReview' or result ? 'onboarding' or result ? 'subscriptionSupport'
      or public.read_platform_workspace_setup_status(operator_id,'platform-setup-other') is not null then
     raise exception 'Workspace setup data or scope isolation incorrect';
   end if;
@@ -93,4 +93,49 @@ begin
   end if;
 end;
 $$;
+insert into public.billing_subscriptions (
+  id, brand_id, owner_user_id, plan_version, provider_plan_id, provider_subscription_id,
+  amount_paise, currency, features, max_calls_per_day, max_tokens_per_day, consent_version,
+  trial_started_at, trial_ends_at, access_started_at
+) values ('504abb25-9509-44c6-a348-97c30f56e373','platform-setup-assigned','platform-setup-billing-actor',
+  'starter-test-v1','fixture-private-plan','fixture-private-mandate',99900,'INR','["widget"]',30,30000,'fixture',
+  now()-interval '33 days',now()-interval '30 days',now()-interval '33 days');
+
+do $$
+declare
+  result jsonb;
+begin
+  if public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned')->>'subscriptionSupport'
+    is distinct from 'awaiting_verified_paid_period' then
+    raise exception 'Setup without a verified paid period exposed a misleading state';
+  end if;
+  insert into public.billing_subscription_payments
+    (payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+  values ('fixture-private-payment','fixture-private-invoice','504abb25-9509-44c6-a348-97c30f56e373',
+    now()-interval '30 days',now()-interval '1 day',99900,'fixture-private-mandate');
+  update public.billing_subscriptions set paid_until=now()-interval '1 day'
+  where id='504abb25-9509-44c6-a348-97c30f56e373';
+  if public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned')->>'subscriptionSupport'
+    is distinct from 'ended_verified_paid_period' then
+    raise exception 'An elapsed paid period must be reported as ended';
+  end if;
+  insert into public.billing_subscription_payments
+    (payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+  values ('fixture-private-renewal','fixture-private-renewal-invoice','504abb25-9509-44c6-a348-97c30f56e373',
+    now()-interval '1 day',now()+interval '29 days',99900,'fixture-private-mandate');
+  update public.billing_subscriptions set paid_until=now()+interval '29 days'
+  where id='504abb25-9509-44c6-a348-97c30f56e373';
+  result := public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned');
+  if result->>'subscriptionSupport' is distinct from 'current_verified_paid_period'
+    or result::text like '%fixture-private%' or result::text like '%99900%' then
+    raise exception 'Role-scoped subscription support state exposed financial details or lacked verified evidence';
+  end if;
+  update public.billing_subscriptions set subscription_refund_review_required=true
+  where id='504abb25-9509-44c6-a348-97c30f56e373';
+  if public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned')->>'subscriptionSupport'
+    is distinct from 'review_required' then
+    raise exception 'Financial review must take precedence';
+  end if;
+end $$;
+
 rollback;

@@ -7,6 +7,10 @@ const { createClient } = require("@supabase/supabase-js");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const subscriptionSupportStates = new Set([
+  "review_required", "awaiting_verified_paid_period", "current_verified_paid_period",
+  "ended_verified_paid_period", "no_subscription"
+]);
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
 function createPlatformTeamRouter({
@@ -180,9 +184,12 @@ function createPlatformTeamRouter({
       const showReview = ["platform_owner", "technical_admin"].includes(req.platformTeamRole) &&
         typeof review?.whatsapp === "boolean" && typeof review.instagram === "boolean";
       const onboarding = data.onboarding;
-      const showOnboarding = ["platform_owner", "cofounder_admin", "operations_manager"].includes(req.platformTeamRole) &&
+      const canSupportOnboarding = ["platform_owner", "cofounder_admin", "operations_manager"].includes(req.platformTeamRole);
+      const showOnboarding = canSupportOnboarding &&
         typeof onboarding?.playgroundConfirmed === "boolean" && typeof onboarding.liveMessageConfirmed === "boolean";
       return res.json({
+        ...(canSupportOnboarding && subscriptionSupportStates.has(data.subscriptionSupport)
+          ? { subscriptionSupport: data.subscriptionSupport } : {}),
         ...(showOnboarding ? { onboarding: {
           playgroundConfirmed: onboarding.playgroundConfirmed, liveMessageConfirmed: onboarding.liveMessageConfirmed
         } } : {}),
