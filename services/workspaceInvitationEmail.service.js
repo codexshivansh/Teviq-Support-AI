@@ -47,7 +47,24 @@ function decryptInvitationCode(envelope, tokenHash, key) {
   return code;
 }
 
-function createWorkspaceInvitationEmailWorker({ db, config, send = sendTestEmail, report = console.error }) {
+function platformInvitationEmailConfig(env) {
+  const recipient = env.PLATFORM_INVITATION_EMAIL_STAGING_TO;
+  const providerKey = env.PLATFORM_INVITATION_RESEND_API_KEY;
+  const encodedKey = env.PLATFORM_INVITATION_EMAIL_ENCRYPTION_KEY || "";
+  if (env.NODE_ENV !== "staging" || env.PLATFORM_INVITATION_EMAIL_STAGING_ENABLED !== "true" ||
+      env.PLATFORM_TEAM_STAGING_ENABLED !== "true" || env.BILLING_TEST_ENABLED !== "true" ||
+      !isBillingTestDatabaseConfigured(env) || !stagingRecipient.test(recipient || "") ||
+      env.ISOLATED_TEST_DASHBOARD_URL !== stagingDashboard || !providerKey?.startsWith("re_") ||
+      !/^[A-Za-z0-9+/]{43}=$/.test(encodedKey)) return null;
+  const key = Buffer.from(encodedKey, "base64");
+  if (key.length !== 32 || key.toString("base64") !== encodedKey) return null;
+  return { recipient, key, providerKey, invitationUrl: stagingDashboard + "/platform/team/invitation" };
+}
+
+function createInvitationEmailWorker({ db, config, send = sendTestEmail, report = console.error }, domain) {
+  const isPlatform = domain === "platform";
+  const subject = isPlatform ? "Platform staff invitation" : "Workspace invitation";
+  const audience = isPlatform ? "the Teviq platform team" : "a Teviq workspace";
   let running = false;
   async function rpc(name, params) {
     const { data, error } = await db.rpc(name, params);
@@ -57,30 +74,30 @@ function createWorkspaceInvitationEmailWorker({ db, config, send = sendTestEmail
 
   async function deliver(invitationId, lease, scope) {
     const lookup = { p_id: invitationId, p_lease: lease };
-    const payload = await rpc("read_workspace_invitation_email", { ...lookup, ...scope });
+    const payload = await rpc(`read_${domain}_invitation_email`, { ...lookup, ...scope });
     if (!payload) return;
     let code;
     try {
       code = decryptInvitationCode(payload.encryptedCode, payload.tokenHash, config.key);
     } catch {
-      await rpc("finish_workspace_invitation_email", { ...lookup, p_state: "needs_review", p_provider_id: null });
+      await rpc(`finish_${domain}_invitation_email`, { ...lookup, p_state: "needs_review", p_provider_id: null });
       return;
     }
     const result = await send({
       key: config.providerKey,
-      idempotencyKey: `teviq-staging-team-invite/${invitationId}`,
+      idempotencyKey: `teviq-staging-${isPlatform ? "platform" : "team"}-invite/${invitationId}`,
       body: {
         from: ALERT_FROM,
         to: [config.recipient],
-        subject: "Teviq Staging · Workspace invitation",
-        text: `You were invited to a Teviq workspace. Sign in with the invited email and paste this code at ${config.invitationUrl}.
+        subject: `Teviq Staging · ${subject}`,
+        text: `You were invited to ${audience}. Sign in with the invited email and paste this code at ${config.invitationUrl}.
 
 ${code}
 
 Invitation codes expire after 48 hours.`
       }
     });
-    await rpc("finish_workspace_invitation_email", {
+    await rpc(`finish_${domain}_invitation_email`, {
       ...lookup, p_state: result.status, p_provider_id: result.providerId ?? null
     });
   }
@@ -89,15 +106,15 @@ Invitation codes expire after 48 hours.`
     if (running) return;
     running = true;
     try {
-      const scope = { p_brand: config.brand, p_recipient: config.recipient };
+      const scope = { p_recipient: config.recipient, ...(!isPlatform ? { p_brand: config.brand } : {}) };
       for (let index = 0; index < 5; index++) {
         const lease = randomUUID();
-        const invitationId = await rpc("claim_workspace_invitation_email", { ...scope, p_lease: lease });
+        const invitationId = await rpc(`claim_${domain}_invitation_email`, { ...scope, p_lease: lease });
         if (!invitationId) break;
         await deliver(invitationId, lease, scope);
       }
     } catch {
-      report("[workspace-invitation-email] Delivery queue processing stopped. The lease will expire.");
+      report(`[${domain}-invitation-email] Delivery queue processing stopped. The lease will expire.`);
     } finally {
       running = false;
     }
@@ -106,17 +123,36 @@ Invitation codes expire after 48 hours.`
   return { drain };
 }
 
-function startWorkspaceInvitationEmailWorker(env = process.env) {
-  const config = workspaceInvitationEmailConfig(env);
+function createWorkspaceInvitationEmailWorker(options) {
+  return createInvitationEmailWorker(options, "workspace");
+}
+
+function createPlatformInvitationEmailWorker(options) {
+  return createInvitationEmailWorker(options, "platform");
+}
+
+function startInvitationEmailWorker(env, config, createWorker) {
   if (!config) return () => {};
   const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
   });
-  const worker = createWorkspaceInvitationEmailWorker({ db, config });
+  const worker = createWorker({ db, config });
   void worker.drain();
   const timer = setInterval(() => void worker.drain(), 60000);
   timer.unref();
   return () => clearInterval(timer);
 }
 
-module.exports = { workspaceInvitationEmailConfig, encryptInvitationCode, createWorkspaceInvitationEmailWorker, startWorkspaceInvitationEmailWorker };
+function startWorkspaceInvitationEmailWorker(env = process.env) {
+  return startInvitationEmailWorker(env, workspaceInvitationEmailConfig(env), createWorkspaceInvitationEmailWorker);
+}
+
+function startPlatformInvitationEmailWorker(env = process.env) {
+  return startInvitationEmailWorker(env, platformInvitationEmailConfig(env), createPlatformInvitationEmailWorker);
+}
+
+module.exports = {
+  workspaceInvitationEmailConfig, platformInvitationEmailConfig, encryptInvitationCode,
+  createWorkspaceInvitationEmailWorker, createPlatformInvitationEmailWorker,
+  startWorkspaceInvitationEmailWorker, startPlatformInvitationEmailWorker
+};

@@ -1,6 +1,7 @@
 const express = require("express");
 const { createHash, randomBytes } = require("node:crypto");
 const { rateLimit } = require("express-rate-limit");
+const { platformInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
@@ -58,20 +59,32 @@ function createPlatformTeamRouter({
     if (!invitationId && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !staffRoles.has(role))) {
       return res.status(400).json({ error: "invalid_invitation_details" });
     }
+    const delivery = req.body?.delivery ?? "manual";
+    if (!["manual", "email"].includes(delivery)) return res.status(400).json({ error: "invalid_invitation_delivery" });
+    const emailConfig = delivery === "email" ? platformInvitationEmailConfig(env) : null;
+    if (delivery === "email" && (!emailConfig || (!invitationId && email !== emailConfig.recipient))) {
+      return res.status(503).json({ error: "invitation_email_unavailable" });
+    }
     const token = randomBytes(32).toString("base64url");
+    const hash = createHash("sha256").update(token).digest("hex");
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("reserve_platform_team_invitation", {
-        p_actor: req.auth.userId, p_email: invitationId ? null : email,
-        p_role: invitationId ? null : role, p_replaces: invitationId ?? null,
-        p_credential_hash: createHash("sha256").update(token).digest("hex")
-      });
+      const details = { p_actor: req.auth.userId, p_email: invitationId ? null : email,
+        p_role: invitationId ? null : role };
+      const { data, error } = emailConfig
+        ? await db.rpc("queue_platform_team_invitation_email", {
+          ...details, p_token_hash: hash, p_invitation_id: invitationId ?? null,
+          p_test_recipient: emailConfig.recipient, p_encrypted_code: encryptInvitationCode(token, hash, emailConfig.key)
+        })
+        : await db.rpc("reserve_platform_team_invitation", {
+          ...details, p_replaces: invitationId ?? null, p_credential_hash: hash
+        });
       if (error) return res.status(503).json({ error: "platform_access_unavailable" });
       if (data === null) return res.status(409).json({ error: "invitation_unavailable" });
       if (typeof data !== "string" || !invitationIdPattern.test(data)) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
-      return res.status(201).json({ invitationId: data, token });
+      return res.status(201).json(emailConfig ? { invitationId: data, delivery: "queued" } : { invitationId: data, token });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
@@ -94,7 +107,11 @@ function createPlatformTeamRouter({
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
       if (data === null) return res.status(403).json({ error: "platform_owner_required" });
-      return res.json({ invitations: data, next: data.length === 50 ? data.at(-1).invitationId : null });
+      const emailConfig = platformInvitationEmailConfig(env);
+      return res.json({
+        invitations: data, next: data.length === 50 ? data.at(-1).invitationId : null,
+        ...(emailConfig ? { emailTestRecipient: emailConfig.recipient } : {})
+      });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
