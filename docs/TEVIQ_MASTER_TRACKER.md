@@ -228,3 +228,5 @@ Goal 2 hosted manual-reply reservation contention passed for WhatsApp and Instag
 Goal 2 verified hosted WhatsApp and Instagram reply guards for unauthenticated, unpaid, expired paid with a disconnected channel, and refund-review states. Synthetic billing evidence and sessions were removed. The provider dispatch path remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted multi-workspace billing isolation verified one Clerk owner reading two exact subscriptions and immediate loss of only the workspace whose synthetic claim changed. Ownership and historical billing attribution stayed separate, and fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Staff access browser acceptance verified owner-only counts, combined roster filters, filter-independent totals and refreshed suspension counts. Synthetic records were removed and signed-in checks verified the Platform Team staging gates restored to disabled. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
