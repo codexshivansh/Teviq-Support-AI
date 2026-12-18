@@ -21,7 +21,10 @@ router.use(asyncHandler(async (req, res, next) => {
   next();
 }));
 
-router.get('/issues', asyncHandler(async (req, res) => res.json(await listBillingIssues(service))));
+router.get('/issues', asyncHandler(async (_req, res) => {
+  res.set('Cache-Control', 'no-store');
+  return res.json(await listBillingIssues(service));
+}));
 router.get('/wallet-alert-delivery', asyncHandler(async (_req, res) => {
   const brand = process.env.BILLING_ALERT_EMAIL_STAGING_BRAND_ID;
   if (!require('../services/walletAlertEmail.service').isIsolatedEmailStaging(process.env) || !brand || brand === 'teviq') {

@@ -47,6 +47,11 @@ const autoTopupReviews = [{
   dispatch_claimed_at: new Date(now - 1000).toISOString()
 }];
 const topupAdjustment = { provider_id:'rfnd_TopupEvidence', provider_payment_id:'pay_Topup', kind:'refund', amount_paise:100 };
+const unresolvedCheckout = {
+  provider_order_id: 'order_ExpiredCheckout', checkout_expires_at: '2026-11-18T11:00:00.000Z',
+  mandate_expires_at: '2026-12-18T11:00:00.000Z'
+};
+let checkoutReviews = [unresolvedCheckout];
 const paidRecharge = { id:'77777777-1111-4111-8111-777777777777', brand_id:'wallet-qa', status:'paid',
   net_paise:10000, tax_paise:1800, total_paise:11800, currency:'INR', review_required:false,
   provider_order_id:'order_WalletPaid', provider_payment_id:'pay_WalletPaid', refund_reversed_at:null };
@@ -75,7 +80,35 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     assert.equal(name, 'wallet_alert_delivery_review');
     assert.deepEqual(args, { p_brand: 'email-fixture' });
     return { data: { alerts: [{ status: 'accepted', delivery_status: 'bounced' }], truncated: false } };
-  }, from(table) { return {
+  }, from(table) {
+  if (table === 'ai_wallet_auto_topup_registrations') {
+    const filters = [];
+    const query = {
+      select(columns) {
+        assert.equal(columns, 'provider_order_id,checkout_expires_at,mandate_expires_at,ai_wallet_auto_topup_consents!inner(brand_id)');
+        return this;
+      },
+      eq(...filter) { filters.push(['eq',...filter]); return this; },
+      is(...filter) { filters.push(['is',...filter]); return this; },
+      not(...filter) { filters.push(['not',...filter]); return this; },
+      lte(...filter) { filters.push(['lte',...filter]); return this; },
+      gt(...filter) { filters.push(['gt',...filter]); return this; },
+      order() { return this; },
+      async limit(limit) {
+        assert.equal(limit,51);
+        const at = new Date(now).toISOString();
+        assert.deepEqual(filters,[
+          ['eq','checkout_kind','standard_checkout'],['eq','ai_wallet_auto_topup_consents.brand_id','qa-mandate-brand'],
+          ['not','checkout_opened_at','is',null],['not','ai_wallet_auto_topup_consents.disabled_at','is',null],
+          ['is','ai_wallet_auto_topup_consents.verified_at',null],['is','ai_wallet_auto_topup_consents.provider_revoked_at',null],
+          ['is','late_token_closed_at',null],['lte','checkout_expires_at',at],['gt','mandate_expires_at',at]
+        ]);
+        return { data: checkoutReviews };
+      }
+    };
+    return query;
+  }
+  return {
   select(columns) {
     if (table === 'ai_wallet_auto_topup_reservations') {
       assert.doesNotMatch(columns,/consent_id|provider_customer_id|provider_token_id|recovery_lease_id/);
@@ -244,6 +277,30 @@ service.reconcile = async row => {
     const protectedRecovery=await fetch(url,{headers:{Authorization:'Bearer synthetic-test-secret'}});
     assert.deepEqual((await protectedRecovery.json()).paidUpgradeRecovery,{reviews:upgradeReviews,truncated:false});
     process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED = 'true';
+    process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND = 'qa-mandate-brand';
+    const mandateScan = await fetch(url, { headers: schedulerHeaders });
+    assert.deepEqual(await mandateScan.json(), {
+      scanned: data.scanned, truncated: false, issues: [...data.issues.map(({severity}) => ({severity})),{severity:'warning'}]
+    });
+    assert.equal((await fetch(adminUrl)).status,403);
+    const adminMandateScan = await fetch(adminUrl,{headers:{'x-test-user':'admin'}});
+    assert.equal(adminMandateScan.status,200);
+    assert.equal(adminMandateScan.headers.get('cache-control'),'no-store');
+    assert.deepEqual((await adminMandateScan.json()).walletMandateClosures,{
+      reviews:[{brandId:'qa-mandate-brand',providerOrderId:'order_ExpiredCheckout',
+        checkoutExpiredAt:unresolvedCheckout.checkout_expires_at,mandateExpiresAt:unresolvedCheckout.mandate_expires_at}],
+      truncated:false
+    });
+    checkoutReviews = Array(51).fill(unresolvedCheckout);
+    const bounded = await fetch(url,{headers:schedulerHeaders}).then(response=>response.json());
+    assert.equal(bounded.truncated,true);
+    assert.equal(bounded.issues.length,data.issues.length+50);
+    checkoutReviews = [];
+    const cleared = await fetch(url,{headers:schedulerHeaders}).then(response=>response.json());
+    assert.deepEqual(cleared,{scanned:data.scanned,truncated:false,issues:data.issues.map(({severity})=>({severity}))});
+    delete process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+    delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
     assert.equal(schedulerRun.status, 200);
     assert.deepEqual(await schedulerRun.json(), { checked: 1, pending: 0 });

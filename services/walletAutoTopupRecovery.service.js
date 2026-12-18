@@ -115,6 +115,33 @@ function createRecoveryWorker({ db, gateway, env = {}, reconcile = capture.recon
   return { drain, stop: () => { stopped = true; } };
 }
 
+async function listUnresolvedMandateCheckouts(db, env = process.env) {
+  const brandId = env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
+  if (!walletMandate.managementEnabled(brandId, env)) return null;
+
+  const checkedAt = new Date(Date.now()).toISOString();
+  const rows = await result(db.from('ai_wallet_auto_topup_registrations')
+    .select('provider_order_id,checkout_expires_at,mandate_expires_at,ai_wallet_auto_topup_consents!inner(brand_id)')
+    .eq('checkout_kind', 'standard_checkout')
+    .eq('ai_wallet_auto_topup_consents.brand_id', brandId)
+    .not('checkout_opened_at', 'is', null)
+    .not('ai_wallet_auto_topup_consents.disabled_at', 'is', null)
+    .is('ai_wallet_auto_topup_consents.verified_at', null)
+    .is('ai_wallet_auto_topup_consents.provider_revoked_at', null)
+    .is('late_token_closed_at', null)
+    .lte('checkout_expires_at', checkedAt).gt('mandate_expires_at', checkedAt)
+    .order('checkout_expires_at').order('provider_order_id').limit(REVIEW_PAGE_SIZE + 1));
+  return {
+    reviews: rows.slice(0, REVIEW_PAGE_SIZE).map(row => ({
+      brandId,
+      providerOrderId: row.provider_order_id,
+      checkoutExpiredAt: row.checkout_expires_at,
+      mandateExpiresAt: row.mandate_expires_at
+    })),
+    truncated: rows.length > REVIEW_PAGE_SIZE
+  };
+}
+
 async function listRecoveryReviews(db) {
   const rows = await result(db.from('ai_wallet_auto_topup_reservations')
     .select('id,brand_id,currency,total_paise,provider_order_id,dispatch_claimed_at,recovery_review_at,recovery_review_reason,recovery_next_at,financial_review_at,financial_review_reason')
@@ -144,4 +171,4 @@ function startWalletAutoTopupRecoveryWorker(env = process.env) {
   };
 }
 
-module.exports = { createRecoveryWorker, listRecoveryReviews, startWalletAutoTopupRecoveryWorker };
+module.exports = { createRecoveryWorker, listRecoveryReviews, listUnresolvedMandateCheckouts, startWalletAutoTopupRecoveryWorker };

@@ -95,9 +95,10 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   if (res.locals.billingScheduler) {
     return res.json({
       scanned: report.scanned,
-      truncated: report.truncated || Boolean(recovery?.truncated),
+      truncated: report.truncated || Boolean(recovery?.truncated || report.walletMandateClosures?.truncated),
       issues: [
         ...report.issues.map(({ severity }) => ({ severity })),
+        ...(report.walletMandateClosures?.reviews.map(() => ({ severity: 'warning' })) || []),
         ...(recovery?.reviews.map(() => ({ severity: 'critical' })) || [])
       ]
     });

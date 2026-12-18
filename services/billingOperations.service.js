@@ -1,4 +1,5 @@
 const { inspectSubscriptionMandates } = require('./billingFinancialEvidence.service');
+const { listUnresolvedMandateCheckouts } = require('./walletAutoTopupRecovery.service');
 const AUTHORIZATION_WARNING_MS = 2 * 60 * 60 * 1000;
 const FULL_TRIAL_MS = 72 * 60 * 60 * 1000;
 const RENEWAL_WARNING_MS = 3 * 24 * 60 * 60 * 1000;
@@ -59,11 +60,15 @@ function findBillingIssues(rows, now = Date.now()) {
 
 async function listBillingIssues(service, limit = 200) {
   const { db } = service.dependencies();
-  const rows = await service.result(db.rpc('billing_provider_subscription_candidates', {
-    p_limit: limit + 1, p_for_issues: true
-  }).select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,subscription_refund_review_required,paid_until,access_started_at,retry_required'));
+  const [rows, walletMandateClosures] = await Promise.all([
+    service.result(db.rpc('billing_provider_subscription_candidates', {
+      p_limit: limit + 1, p_for_issues: true
+    }).select('id,brand_id,provider_status,trial_ends_at,cancel_requested_at,cancelled_at,review_required,renewal_charge_review_required,subscription_refund_review_required,paid_until,access_started_at,retry_required')),
+    listUnresolvedMandateCheckouts(db)
+  ]);
   const scanned = rows.slice(0, limit);
-  return { scanned: scanned.length, truncated: rows.length > limit, issues: findBillingIssues(scanned) };
+  return { scanned: scanned.length, truncated: rows.length > limit, issues: findBillingIssues(scanned),
+    ...(walletMandateClosures ? { walletMandateClosures } : {}) };
 }
 
 const ACTIONS = new Set(['acknowledged', 'provider_checked', 'customer_contacted', 'escalated']);
