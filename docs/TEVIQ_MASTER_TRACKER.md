@@ -214,3 +214,5 @@ Goal 2 hosted transfer notification verification passed for the exact owner and 
 Goal 2 hosted Starter manual invitations passed for owner authorization, replacement, verified-email matching, browser acceptance, replay denial, three-seat reservation and seat release after revocation. Synthetic workspace and invitation rows were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted downgrade retention passed for owner selection and pre-effective seat preservation. A staging rollback fixture applied matching synthetic payment evidence and confirmed deterministic retained seats, suspension audit records and excess-invite reconciliation. Actual provider-effective downgrade acceptance remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 positive hosted platform API acceptance passed for Clerk MFA, owner-to-staff invites, replacement and replay denial, scoped status read, immediate scope revocation and protected audit. Synthetic grants and authenticator enrollments were removed and the staging platform gate was restored to disabled. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
