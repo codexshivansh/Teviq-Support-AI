@@ -288,3 +288,5 @@ Goal 2 dashboard staging candidate `8a4fff0` exposes confirmed workspace member 
 Goal 2 hosted Brave verified Settings suspend, seat-gated reactivation, keyboard focus and cancellation in the removal confirmation, confirmed removal, and preservation of conversation history. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave verified Manager-to-Viewer revocation and restoration in the same signed-in session, including inbox clearing, Analytics denial and owner audit attribution. Razorpay #22437699 still showed acknowledgment only. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Workspace Admin verification passed for operational settings and Knowledge access with owner-only billing, wallet, invitations and channel management denied. The same session lost elevated settings and Knowledge access after demotion. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
