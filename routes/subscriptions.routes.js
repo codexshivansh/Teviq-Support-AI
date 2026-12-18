@@ -1,6 +1,7 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {requireBrandAccess}=require('../middleware/brandAccess.middleware');
+const {requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
@@ -23,7 +24,7 @@ router.get('/:brandId/access',requireBrandAccess,async(req,res)=>{
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
-router.use('/:brandId',requireBrandAccess);
+router.use('/:brandId',requireWorkspacePermission('billing.owner'));
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
  res.set('Cache-Control','no-store');

@@ -58,6 +58,7 @@ async function main() {
     assert.equal((await check("conversation.handoff")).status, analyticsAllowed ? 200 : 403);
     assert.equal((await check("knowledge.read")).status, knowledgeAllowed ? 200 : 403);
     assert.equal((await check("knowledge.write")).status, knowledgeAllowed ? 200 : 403);
+    assert.deepEqual(await check("billing.owner"), { status: candidate === "owner" ? 200 : 403, cache: "private, no-store" });
   }
 
   role = "admin";
@@ -69,6 +70,7 @@ async function main() {
   assert.equal(observedScope.p_brand_id, "tenant-b");
   const callsBeforeDemo = calls;
   assert.equal((await check("analytics.read", "demo")).status, 403);
+  assert.equal((await check("billing.owner", "demo")).status, 403);
   assert.equal(calls, callsBeforeDemo);
   unavailable = true;
   assert.equal((await check("analytics.read")).status, 503);

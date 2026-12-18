@@ -8,6 +8,7 @@ const permissionRoles = new Map([
   ["conversation.read", new Set(["owner", "admin", "manager"])],
   ["conversation.assign", new Set(["owner", "admin", "manager"])],
   ["conversation.handoff", new Set(["owner", "admin", "manager"])],
+  ["billing.owner", new Set(["owner"])],
   ["knowledge.write", new Set(["owner", "admin"])]
 ]);
 
