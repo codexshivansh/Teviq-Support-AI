@@ -226,3 +226,5 @@ Goal 2 removed the pricing-shortcut interception for team seat questions. Focuse
 Goal 2 hosted manual-reply reservation contention passed for WhatsApp and Instagram, including exactly-once attributed transcript finalization and denial of fresh and replayed agent claims after suspension. All synthetic shared-database fixtures were removed. Provider delivery stays open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 verified hosted WhatsApp and Instagram reply guards for unauthenticated, unpaid, expired paid with a disconnected channel, and refund-review states. Synthetic billing evidence and sessions were removed. The provider dispatch path remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted multi-workspace billing isolation verified one Clerk owner reading two exact subscriptions and immediate loss of only the workspace whose synthetic claim changed. Ownership and historical billing attribution stayed separate, and fixtures were removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
