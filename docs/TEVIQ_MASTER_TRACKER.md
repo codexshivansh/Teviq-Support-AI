@@ -296,3 +296,5 @@ Goal 2 hosted staff access verified the trial, review and expiry boundaries with
 Goal 2 dashboard staging candidate `153a637` aligns Knowledge controls with delegated read permissions. Local Brave verified full read-only content for Manager and Viewer and retained Admin editing. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave verified complete read-only Knowledge content for delegated Manager and Viewer roles, HTTP write denial, grant revocation and Admin editor visibility. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 Knowledge revalidates ongoing workspace access and removes cached content and drafts on denial. Staging permission endpoint deployed before the dashboard candidate was pushed. Focused tests and local Brave passed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
