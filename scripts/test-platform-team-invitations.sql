@@ -74,10 +74,24 @@ begin
 end;
 $$;
 reset role;
+update public.platform_team_members
+  set role = 'support_staff' where user_id = 'platform-invite-test-owner';
+set local role service_role;
+do $$
+begin
+  if public.accept_platform_team_invitation(
+    'platform-invite-test-late-recipient', array['pending@example.invalid'], repeat('0',64)
+  ) or public.list_platform_team_invitations('platform-invite-test-owner',null) is not null then
+    raise exception 'Former owner authority survived demotion';
+  end if;
+end;
+$$;
+reset role;
 do $$
 begin
   if has_function_privilege('anon','public.reserve_platform_team_invitation(text,text,text,text,uuid)','execute')
      or has_function_privilege('authenticated','public.revoke_platform_team_invitation(text,uuid)','execute')
+     or has_function_privilege('authenticated','public.list_platform_team_invitations(text,uuid)','execute')
      or has_function_privilege('authenticated','public.accept_platform_team_invitation(text,text[],text)','execute') then
     raise exception 'Client role can call platform invitations';
   end if;
