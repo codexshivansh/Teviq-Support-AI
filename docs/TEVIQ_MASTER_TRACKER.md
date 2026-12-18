@@ -262,3 +262,5 @@ Goal 2 hosted Brave permission override acceptance passed for owner-only changes
 Goal 2 hosted Brave acceptance confirmed the scheduled seat downgrade notice and persistent read receipt in Team activity. Actual provider-effective downgrade remains open. Razorpay ticket #22437699 still shows only acknowledgment. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 dashboard staging candidate `bb346b4` clears standalone protected Team view state on an account switch. Local Brave verified that Team activity hides the previous account's data while the next request is pending. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Team activity verified separation across two real Clerk Development sessions using sign-out and sign-in. Clerk rejected a second concurrent session in that browser. The controlled local regression covers the in-place account-switch behavior. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
