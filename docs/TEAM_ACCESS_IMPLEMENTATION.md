@@ -324,3 +324,42 @@ Hosted Platform Team dashboard acceptance passed on isolated Render `77d6764` an
 Hosted invitation reservation contention now covers all three seat tiers. On isolated Supabase, 13 simultaneous service-role reservations competed for seats on each of two new synthetic paid workspaces. Starter reserved 2 and rejected 11 at the three-seat limit, while Growth reserved 9 and rejected 4 at the ten-seat limit. The committed counts included each owner and matched capacity. All overflow requests returned the seat-limit conflict. Both workspaces, usage cycles, synthetic subscriptions and invitations were removed. No email or provider payment was initiated. The previously verified Standard result covers its five-seat limit. This exercise covers concurrent reservation at the database boundary. Hosted invitation acceptance remains covered separately by the signed-in browser cases.
 
 The workspace permission, team route, Instagram manual reply, channel inbox, conversation delivery status and delivery-review regression suites passed, as did all 16 dashboard tests. The embedded inbox suite covers ordering and contention in its local database harness. Multi-process hosted inbox contention and live sandbox messaging delivery still require their own acceptance evidence. The local staging configuration has no Resend credential for the email simulator. Hosted delivery remains open.
+
+## Team access help and support draft
+
+Release this copy alongside verified Team access. Stage and test retrieval in the official Teviq workspace after its owner and workspace ID are verified. Keep revised prices and flexible channel copy in the Goal 3 release. The access policy statements below are draft copy for review.
+
+### Team access FAQs
+
+**How many people can join my workspace?** Starter includes 3 total seats, Standard includes 5, and Growth includes 10. Your workspace owner occupies a seat. A pending invitation reserves a seat until it expires, is revoked, or becomes a membership when accepted. Check Workspace Team for your current roster and available capacity.
+
+**How do I accept an invitation?** Sign in with the verified email address the invitation was issued to. Open the invitation page and use the latest code within 48 hours. If it expires or the owner revokes it, ask the owner for a new invitation. A replacement code invalidates the previous code.
+
+**Does each teammate need a subscription?** Your workspace shares one subscription, included AI usage and prepaid balance. Each teammate uses their own sign-in. Billing actions are restricted to the workspace owner.
+
+**Why can I see a conversation but someone else cannot?** Workspace roles and conversation assignment determine what each teammate can access. Agents see the conversations assigned to them. The connection, reply window and workspace access rules still apply when someone replies through a messaging channel.
+
+**What happens when our plan has fewer seats?** The owner can select which teammates to retain before an eligible downgrade takes effect. The existing seat allocation stays in force until the downgrade is verified and effective. Teammates over the new limit can lose access while the workspace keeps its conversation history.
+
+**How can the owner restore access for a suspended teammate?** Reactivation requires available seat capacity under the current eligible paid plan. Check pending invitations and current memberships in Workspace Team. Revoke an unused invitation if it is holding a seat needed for reactivation.
+
+### Draft access policy
+
+Workspace access is limited to authorized members and their assigned permissions. A workspace owner manages invitations, member access and billing. When a membership is suspended or removed, the recipient loses workspace access. Historical conversations and prior activity attribution remain with the workspace, subject to applicable retention rules.
+
+### Support triage
+
+| Report | Evidence to check | Support action |
+| --- | --- | --- |
+| Invitation fails | Workspace ID, invitation state and expiry, current inviter authority, and whether the account has the invited address verified | Ask the owner to replace an expired or revoked invitation. Keep credentials out of support tickets. |
+| Plan has capacity but invitation or reactivation is blocked | Current verified paid cycle, effective plan, occupied seats and outstanding reservations | Reconcile the roster against the current plan and surface any pending invitation holding a seat. |
+| Member lost access | Selected workspace, current membership state, role, permission and assignment. For a downgrade check its verified effective boundary and retention audit | Explain the matching state to an authorized workspace participant. Any new access requires the owner action through Workspace Team. |
+| Billing action fails after ownership transfer | Current owner claim, transfer audit, open checkout or provider review state | Use the transfer readiness checks and billing runbook before attempting a new mandate. Restrict provider evidence to the authorized operations channel. |
+| Email queued but recipient cannot find it | Queue state, provider acknowledgment and any available delivery evidence | Treat provider acceptance and mailbox delivery as distinct states. Follow the verified delivery workflow for reconciliation. |
+
+### Retrieval acceptance
+
+- Ask the official staging Teviq AI Brain for the three seat limits, owner inclusion, code expiry, replacements and downgrade behavior. Verify the answer uses the approved facts above.
+- Ask whether a teammate needs another subscription or whether an agent can view every conversation. Verify the answer describes shared billing and assignment-based agent access.
+- Ask about revised pricing and the pending Goal 3 channel policy. Confirm draft team copy has introduced neither revised prices nor flexible-channel availability into the current live knowledge.
+- Record the staging workspace ID, document revision, test prompts and grounded responses before coordinated release.
