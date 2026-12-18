@@ -1,4 +1,5 @@
-const { assertCanConnectWorkspaceChannel } = require("../../services/workspaceChannelOwnership.service");
+const { isWorkspaceTeamMode } = require("../../middleware/workspacePermission.middleware");
+const { assertCanConnectWorkspaceChannel, connectWorkspaceTeamChannel } = require("../../services/workspaceChannelOwnership.service");
 const crypto = require("node:crypto");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./instagramConnection.store");
@@ -163,7 +164,7 @@ async function completeOauth(query) {
   const authorization = await exchangeCode(code);
   await assertCanConnectWorkspaceChannel(oauthState.brand_id, oauthState.clerk_user_id);
   const now = new Date().toISOString();
-  const connection = await connectionStore.upsertConnection({
+  const payload = {
     brand_id: oauthState.brand_id,
     instagram_user_id: authorization.instagramUserId,
     username: authorization.username || null,
@@ -175,7 +176,10 @@ async function completeOauth(query) {
     updated_at: now,
     token_issued_at: now,
     token_expires_at: authorization.expiresIn ? new Date(Date.now() + authorization.expiresIn * 1000).toISOString() : null
-  });
+  };
+  const connection = isWorkspaceTeamMode()
+    ? await connectWorkspaceTeamChannel(oauthState.brand_id, oauthState.clerk_user_id, "instagram", payload)
+    : await connectionStore.upsertConnection(payload);
 
   return { connection: connectionStore.toPublicConnection(connection), returnPath: oauthState.return_path };
 }

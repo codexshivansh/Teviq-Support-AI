@@ -1,4 +1,5 @@
-const { assertCanConnectWorkspaceChannel } = require("../../services/workspaceChannelOwnership.service");
+const { isWorkspaceTeamMode } = require("../../middleware/workspacePermission.middleware");
+const { assertCanConnectWorkspaceChannel, connectWorkspaceTeamChannel } = require("../../services/workspaceChannelOwnership.service");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./whatsappConnection.store");
 
@@ -80,6 +81,15 @@ async function finishSignup({ brandId, clerkUserId, code, wabaId, phoneNumberId 
     throw error;
   }
 
+  if (isWorkspaceTeamMode()) {
+    const existing = await connectionStore.getConnectionByPhoneNumberId(phoneNumberId);
+    if (existing && existing.brand_id !== brandId) {
+      throw Object.assign(new Error("This WhatsApp number is already linked to another workspace."), {
+        code: "whatsapp_number_already_linked", statusCode: 409
+      });
+    }
+  }
+
   const { graphVersion } = getConfig();
   const accessToken = await exchangeCode(code);
   const phonesUrl = new URL(`https://graph.facebook.com/${graphVersion}/${encodeURIComponent(wabaId)}/phone_numbers`);
@@ -104,7 +114,7 @@ async function finishSignup({ brandId, clerkUserId, code, wabaId, phoneNumberId 
 
   await assertCanConnectWorkspaceChannel(brandId, clerkUserId);
   const now = new Date().toISOString();
-  const connection = await connectionStore.upsertConnection({
+  const payload = {
     brand_id: brandId,
     phone_number_id: String(phoneNumberId),
     waba_id: String(wabaId),
@@ -117,7 +127,10 @@ async function finishSignup({ brandId, clerkUserId, code, wabaId, phoneNumberId 
     installed_by_clerk_user_id: clerkUserId,
     connected_at: now,
     updated_at: now
-  });
+  };
+  const connection = isWorkspaceTeamMode()
+    ? await connectWorkspaceTeamChannel(brandId, clerkUserId, "whatsapp", payload)
+    : await connectionStore.upsertConnection(payload);
   return connectionStore.toPublicConnection(connection);
 }
 

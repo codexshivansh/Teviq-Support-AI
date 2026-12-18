@@ -262,4 +262,37 @@ begin
     raise exception 'Channel disconnect changed another workspace or failed to disconnect target';
   end if;
 end $$;
+set local role service_role;
+do $$
+declare
+  wa jsonb := '{"brand_id":"team-test-b","phone_number_id":"team-fixture-wa-a","access_token_encrypted":"fixture"}';
+  ig jsonb := '{"brand_id":"team-test-b","instagram_user_id":"team-fixture-ig-a","access_token_encrypted":"fixture","scopes":[]}';
+begin
+  if public.connect_workspace_team_channel('team-test-a', 'team-owner', 'whatsapp', wa) is not null
+     or public.connect_workspace_team_channel('team-test-b', 'team-new-owner', 'instagram', ig) is not null
+     or has_function_privilege('authenticated', 'public.connect_workspace_team_channel(text,text,text,jsonb)', 'execute') then
+    raise exception 'Unauthorized channel connect';
+  end if;
+  if public.connect_workspace_team_channel('team-test-a', 'team-new-owner', 'whatsapp', wa)->>'brand_id'
+       is distinct from 'team-test-a'
+     or public.connect_workspace_team_channel('team-test-a', 'team-new-owner', 'instagram', ig)->>'brand_id'
+       is distinct from 'team-test-a' then
+    raise exception 'Connection persistence did not bind to the authoritative workspace';
+  end if;
+  begin
+    perform public.connect_workspace_team_channel('team-test-a', 'team-new-owner', 'instagram',
+      ig || '{"instagram_user_id":"team-fixture-ig-b"}');
+    raise exception 'Foreign Instagram account was accepted';
+  exception when unique_violation then null;
+  end;
+  perform public.disconnect_workspace_team_channel('team-test-a', 'team-new-owner', 'whatsapp');
+  begin
+    perform public.connect_workspace_team_channel('team-test-a', 'team-new-owner', 'whatsapp',
+      wa || '{"phone_number_id":"team-fixture-wa-b"}');
+    raise exception 'Foreign WhatsApp number was accepted';
+  exception when sqlstate 'PT409' then
+    if sqlerrm <> 'whatsapp_number_already_linked' then raise; end if;
+  end;
+end $$;
+reset role;
 rollback;

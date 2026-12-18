@@ -42,4 +42,25 @@ async function disconnectWorkspaceTeamChannel(brandId, actorId, channel) {
   return data === true;
 }
 
-module.exports = { assertCanConnectWorkspaceChannel, disconnectWorkspaceTeamChannel };
+async function connectWorkspaceTeamChannel(brandId, actorId, channel, connection) {
+  const { data, error } = await workspaceChannelStore().rpc("connect_workspace_team_channel", {
+    p_brand_id: brandId, p_actor: actorId, p_channel: channel, p_connection: connection
+  });
+  if (error) {
+    const conflict = error.code === "PT409" || error.code === "23505";
+    throw Object.assign(new Error(conflict
+      ? "This workspace or provider account already has a conflicting connection."
+      : "The workspace connection could not be saved."), {
+      code: error.code === "PT409" ? error.message : conflict ? "channel_connection_conflict" : "workspace_access_unavailable",
+      statusCode: conflict ? 409 : 503
+    });
+  }
+  if (!data) {
+    throw Object.assign(new Error("Only the current workspace owner can connect a channel."), {
+      code: "workspace_access_denied", statusCode: 403
+    });
+  }
+  return data;
+}
+
+module.exports = { assertCanConnectWorkspaceChannel, disconnectWorkspaceTeamChannel, connectWorkspaceTeamChannel };
