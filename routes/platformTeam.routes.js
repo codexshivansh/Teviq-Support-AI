@@ -186,6 +186,21 @@ function createPlatformTeamRouter({
     }
   });
 
+  router.get("/member-counts", async (req, res) => {
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_platform_team_member_counts", { p_actor: req.auth.userId });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_owner_required" });
+      if (!["active", "suspended", "removed"].every(status => Number.isSafeInteger(data?.[status]) && data[status] >= 0)) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ active: data.active, suspended: data.suspended, removed: data.removed });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/members", async (req, res) => {
     const { after, role, status, userPrefix } = req.query;
     if (after !== undefined && (typeof after !== "string" || !/^[a-zA-Z0-9_-]{1,200}$/.test(after))) {

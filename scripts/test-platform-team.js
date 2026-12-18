@@ -135,6 +135,9 @@ async function main() {
       if (name === "list_platform_team_audit") {
         return { data: [{ action: "workspace.scope.revoked" }] };
       }
+      if (name === "read_platform_team_member_counts") {
+        return { data: httpRole === "platform_owner" ? { active: 55, suspended: 2, removed: 1 } : null };
+      }
       if (name === "filter_platform_team_members") {
         assert.equal(args.p_role, "support_staff");
         assert.equal(args.p_status, "active");
@@ -265,6 +268,9 @@ async function main() {
       args: { p_actor: "actor", p_member: "operator", p_role: null, p_status: "suspended" }
     });
     assert.deepEqual(await (await fetch(`${base}/members`)).json(), { members: [], next: null });
+    const counts = await fetch(`${base}/member-counts?userId=spoofed`);
+    assert.equal(counts.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await counts.json(), { active: 55, suspended: 2, removed: 1 });
     const filter = "role=support_staff&status=active&userPrefix=user_&after=user_prior";
     const filtered = await (await fetch(`${base}/members?${filter}`)).json();
     assert.equal(filtered.members.length, 50);
@@ -291,6 +297,7 @@ async function main() {
     assert.equal((await updateMember({ status: "active" })).status, 403);
     assert.equal((await fetch(`${base}/members`)).status, 403);
     assert.equal((await fetch(`${base}/members?${filter}`)).status, 403);
+    assert.equal((await fetch(`${base}/member-counts`)).status, 403);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
