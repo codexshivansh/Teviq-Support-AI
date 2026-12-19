@@ -1,7 +1,7 @@
 const { randomUUID } = require('node:crypto');
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
-const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
+const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
 const { plans } = require('../services/billingCatalog.service');
 const { verifyCapturedPayment } = require('../services/billingVerification.service');
@@ -15,14 +15,18 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
     keySecret: process.env.RAZORPAY_KEY_SECRET
   }));
 
+  const requireCheckoutOwner = requireWorkspacePermission('billing.owner', {
+    workspaceFrom: req => req.body?.brandId
+  });
+
   router.get('/checkout-plans', (req, res) => {
     res.json({ plans });
   });
 
-  router.post('/create-order', authenticate, requireBrandAccess, async (req, res) => {
+  router.post('/create-order', authenticate, requireCheckoutOwner, async (req, res) => {
     // The subscription test journey must not silently fall back to a
     // one-time order. Keep verification of existing orders available.
-    if (process.env.BILLING_TEST_ENABLED === 'true' && process.env.NODE_ENV !== 'production') {
+    if (isWorkspaceTeamMode() || (process.env.BILLING_TEST_ENABLED === 'true' && process.env.NODE_ENV !== 'production')) {
       return res.status(410).json({ error: 'subscription_checkout_required', message: 'Use subscription checkout for new purchases.' });
     }
     const { brandId, planId, amount, currency = 'INR', receipt } = req.body || {};
@@ -100,7 +104,7 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
     }
   });
 
-  router.post('/verify-payment', authenticate, requireBrandAccess, async (req, res) => {
+  router.post('/verify-payment', authenticate, requireCheckoutOwner, async (req, res) => {
     const { brandId, razorpay_payment_id: paymentId, razorpay_order_id: orderId,
       razorpay_signature: signature } = req.body || {};
     if (!/^[a-z0-9-]+$/.test(String(brandId || '')) ||

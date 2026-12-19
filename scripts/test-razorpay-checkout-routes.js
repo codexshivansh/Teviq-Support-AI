@@ -2,12 +2,19 @@ const assert = require('node:assert/strict');
 const crypto = require('node:crypto');
 const express = require('express');
 const { plans } = require('../services/billingCatalog.service');
+const metadataPath = require.resolve('../services/clerkMetadata.service');
+require(metadataPath);
+Object.assign(require.cache[metadataPath].exports, {
+  getUserPublicMetadata: async () => ({ role: 'teviq_admin', brandId: 'pilot-brand' })
+});
 const { createCheckoutRouter } = require('../routes/checkout.routes');
 
 const secret = 'synthetic_route_secret';
 const ownerUserId = 'user_checkout_test';
 let storedOrder = null;
 let activated = false;
+let gatewayCreates = 0;
+let gatewayVerifications = 0;
 
 function filteredOrder(filters) {
   if (!storedOrder) return null;
@@ -48,9 +55,11 @@ const db = {
 const gateway = {
   keyId: 'rzp_test_synthetic123',
   async createOrder(options) {
+    gatewayCreates++;
     return { id: 'order_route123', amount: options.amount, currency: options.currency };
   },
   verifySignature({ orderId, paymentId, signature }) {
+    gatewayVerifications++;
     const expected = crypto.createHmac('sha256', secret).update(`${orderId}|${paymentId}`).digest('hex');
     return signature === expected;
   },
@@ -69,8 +78,13 @@ const gateway = {
 (async () => {
   const app = express();
   app.use(express.json());
+  let workspaceRole = 'owner';
+  app.post('/rest/v1/rpc/workspace_team_role', (req, res) => {
+    assert.equal(req.body.p_user_id, ownerUserId);
+    res.json(req.body.p_brand_id === 'pilot-brand' ? workspaceRole : null);
+  });
   app.use((req, res, next) => {
-    req.auth = { userId: ownerUserId, sessionType: 'demo' };
+    req.auth = { userId: ownerUserId, sessionType: 'clerk' };
     next();
   });
   app.use('/api', createCheckoutRouter({ getDb: () => db, getGateway: () => gateway,
@@ -131,9 +145,32 @@ const gateway = {
       razorpay_payment_id: paymentId, razorpay_signature: signature
     });
     assert.equal(response.status, 200);
+    process.env.WORKSPACE_TEAM_STAGING_ENABLED = 'true';
+    process.env.SUPABASE_URL = `http://127.0.0.1:${server.address().port}`;
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-key';
+    process.env.BILLING_TEST_ENABLED = 'false';
+    const orderInput = { brandId: 'pilot-brand', planId: plan.id, amount: plan.amount_paise, currency: 'INR' };
+    const verifyInput = { brandId: 'pilot-brand', razorpay_order_id: storedOrder.provider_order_id,
+      razorpay_payment_id: paymentId, razorpay_signature: signature };
+    const preTeamCreates = gatewayCreates;
+    const preTeamVerifications = gatewayVerifications;
+    assert.equal((await post('/create-order', orderInput)).status, 410);
+    assert.equal(gatewayCreates, preTeamCreates);
+    for (const role of ['admin', 'manager', 'agent', 'viewer', null]) {
+      workspaceRole = role;
+      assert.equal((await post('/verify-payment', verifyInput)).status, 403);
+    }
+    workspaceRole = 'owner';
+    assert.equal((await post('/verify-payment', { ...verifyInput, brandId: 'foreign' })).status, 403);
+    assert.equal(gatewayVerifications, preTeamVerifications);
+    assert.equal((await post('/verify-payment', verifyInput)).status, 200);
+    assert.equal(gatewayVerifications, preTeamVerifications + 1);
+    delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
     delete process.env.BILLING_TEST_ENABLED;
     delete process.env.NODE_ENV;
-    console.log('PASS checkout routes reject tampering and activate only verified captured payments');
+    console.log('PASS verified checkout, current Team owner scope, tenant denial and legacy creation blocked in Team mode');
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
