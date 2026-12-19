@@ -533,6 +533,9 @@ function createWorkspaceTeamRouter({
         p_user_id: req.auth.userId,
         p_verified_emails: verifiedEmails
       });
+      if (error?.code === "PT409" && error.message === "team_invitation_permissions_unavailable") {
+        return res.status(409).json({ error: error.message });
+      }
       if (error) {
         return res.status(503).json({ error: "workspace_access_unavailable" });
       }

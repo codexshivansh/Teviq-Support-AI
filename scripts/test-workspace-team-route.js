@@ -45,6 +45,7 @@ async function main() {
 
   const workspaces = [{ brand_id: "one", brand_name: "One", role: "agent" }];
   let issuedHash;
+  let invitationPlanChanged = false;
   let calls = 0;
   let rpcUnavailable = false;
   let transferContext = null;
@@ -174,9 +175,11 @@ async function main() {
         }
         if (name === "accept_workspace_team_invitation") {
           assert.deepEqual(args.p_verified_emails, ["verified@example.com"]);
-          assert.equal(args.p_user_id, "verified-user");
+          assert.equal(args.p_user_id, invitationPlanChanged ? "overrides-owner-fixture" : "verified-user");
           assert.match(args.p_token_hash, /^[0-9a-f]{64}$/);
-          return { data: "owned" };
+          return invitationPlanChanged
+            ? { error: { code: "PT409", message: "team_invitation_permissions_unavailable" } }
+            : { data: "owned" };
         }
         if (name === "workspace_team_roster") {
           assert.equal(args.p_user_id, "verified-user");
@@ -321,6 +324,14 @@ async function main() {
     assert.equal((await inviteWithOverrides("agent", {"knowledge.read": true})).status, 400);
     assert.equal((await inviteWithOverrides("viewer", {"billing.manage": true})).status, 400);
     assert.equal((await inviteWithOverrides("viewer", {"knowledge.read": "true"})).status, 400);
+    invitationPlanChanged = true;
+    const incompatibleInvitation = await fetch(new URL("/api/workspace-team/invitations/accept", url), {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "x-test-invitation-overrides": "true" },
+      body: JSON.stringify({ token: "x".repeat(43) })
+    });
+    assert.equal(incompatibleInvitation.status, 409);
+    assert.deepEqual(await incompatibleInvitation.json(), { error: "team_invitation_permissions_unavailable" });
+    invitationPlanChanged = false;
     const limited = await fetch(inviteUrl("owned", `${id}/resend`), {
       method: "POST", headers: { ...headers, "x-test-invitation-rate-limit": "true" }
     });

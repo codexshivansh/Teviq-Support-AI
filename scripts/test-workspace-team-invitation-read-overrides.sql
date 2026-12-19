@@ -113,11 +113,19 @@ set local role service_role;
 do $$
 begin
   if public.accept_workspace_team_invitation(
-    repeat('c',64), 'team-override-future', array['future@example.test']
-  ) is not null
-    or public.workspace_team_role('team-override-future','team-seat-test') is not null then
-    raise exception 'Downgraded invitation exposed the previous plan permission';
-  end if;
+    repeat('c',64), 'team-override-future', array['wrong@example.test']
+  ) is not null then raise exception 'An unmatched email learned the invitation plan state'; end if;
+
+  begin
+    perform public.accept_workspace_team_invitation(
+      repeat('c',64), 'team-override-future', array['future@example.test']
+    );
+    raise exception 'A matched recipient did not receive the plan restriction outcome';
+  exception when sqlstate 'PT409' then
+    if sqlerrm <> 'team_invitation_permissions_unavailable' then raise; end if;
+  end;
+  if public.workspace_team_role('team-override-future','team-seat-test') is not null
+  then raise exception 'Downgraded invitation exposed the previous plan permission'; end if;
 end $$;
 reset role;
 do $$
