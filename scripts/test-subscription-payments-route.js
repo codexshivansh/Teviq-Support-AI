@@ -79,24 +79,29 @@ service.dependencies = () => ({
       invoiceUrl: 'https://rzp.io/i/paid123'
     }] });
     payments = [payment, { ...payment, payment_id: 'pay_old', invoice_id: 'inv_old', provider_subscription_id: 'sub_old', created_at: '2026-10-20T00:01:00.000Z' }];
-    oldProviderInvoices = [{ ...providerInvoices[0], id: 'inv_old', subscription_id: 'sub_old', payment_id: 'pay_old', short_url: 'https://rzp.io/i/old123' }];
+    const historicalUrl = 'https://rzp.io/rzp/old123';
+    oldProviderInvoices = [{ ...providerInvoices[0], id: 'inv_old', subscription_id: 'sub_old', payment_id: 'pay_old', short_url: historicalUrl }];
     const withOldMandate = await (await fetch(url)).json();
     assert.equal(withOldMandate.payments[0].invoiceUrl, 'https://rzp.io/i/paid123');
-    assert.equal(withOldMandate.payments[1].invoiceUrl, 'https://rzp.io/i/old123', 'historical invoice stays linked to its original mandate');
+    assert.equal(withOldMandate.payments[1].invoiceUrl, historicalUrl, 'historical invoice stays linked to its original mandate');
     providerHistoryComplete = false;
     const incomplete = await (await fetch(url)).json();
     assert.equal(incomplete.payments[0].invoiceUrl, null);
-    assert.equal(incomplete.payments[1].invoiceUrl, 'https://rzp.io/i/old123');
+    assert.equal(incomplete.payments[1].invoiceUrl, historicalUrl);
     providerHistoryComplete = true;
     const verifiedInvoice = providerInvoices[0];
     providerInvoices = [{ ...verifiedInvoice, billing_end: verifiedInvoice.billing_end + 86400 }];
     const mismatchedPeriod = await (await fetch(url)).json();
     assert.equal(mismatchedPeriod.payments[0].invoiceUrl, null);
     assert.equal(mismatchedPeriod.payments[0].periodEnd, payment.period_end);
-    assert.equal(mismatchedPeriod.payments[1].invoiceUrl, 'https://rzp.io/i/old123');
-    providerInvoices = [verifiedInvoice];
-    providerInvoices = [{ ...providerInvoices[0], payment_id: 'pay_other', short_url: 'https://evil.example/receipt' }];
+    assert.equal(mismatchedPeriod.payments[1].invoiceUrl, historicalUrl);
+    providerInvoices = [{ ...verifiedInvoice, payment_id: 'pay_other' }];
     assert.equal((await (await fetch(url)).json()).payments[0].invoiceUrl, null);
+    for (const shortUrl of ['https://rzp.io:444/rzp/paid123', 'https://rzp.io.example/rzp/paid123',
+      'https://rzp.io/rzp/paid123?next=untrusted', 'https://rzp.io/redirect/paid123']) {
+      providerInvoices = [{ ...verifiedInvoice, short_url: shortUrl }];
+      assert.equal((await (await fetch(url)).json()).payments[0].invoiceUrl, null);
+    }
     providerInvoices = [];
     assert.equal((await (await fetch(url)).json()).payments[0].invoiceUrl, null);
     assert.deepEqual(await (await fetch(url, { headers: { 'x-test-user': 'other' } })).json(), { payments: [] });

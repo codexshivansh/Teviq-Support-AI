@@ -79,7 +79,8 @@ function verifiedInvoiceUrl(row, invoice, providerSubscriptionId, currency) {
      invoice.billing_end * 1000 !== Date.parse(row.period_end)) return null;
  try {
   const url=new URL(invoice.short_url);
-  return url.protocol==='https:' && url.hostname==='rzp.io' && /^\/i\/[a-zA-Z0-9]+$/.test(url.pathname) && !url.username && !url.password && !url.search && !url.hash ? url.href : null;
+  return url.origin==='https://rzp.io' && /^\/(?:i|rzp)\/[A-Za-z0-9]+$/.test(url.pathname) &&
+    !url.username && !url.password && !url.search && !url.hash ? url.href : null;
  }catch{return null;}
 }
 const terminalMandateStatuses = new Set(['cancelled', 'completed', 'expired']);
