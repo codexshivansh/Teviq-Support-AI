@@ -25,6 +25,11 @@ function createPlatformTeamRouter({
     standardHeaders: true, legacyHeaders: false
   });
 
+  const mfaStatusLimit = rateLimit({
+    windowMs: 60_000, limit: 15, keyGenerator: req => req.auth.userId,
+    standardHeaders: true, legacyHeaders: false
+  });
+
   router.post("/invitations/accept", requirePlatformInvitee(sessionOptions), requireRecentPlatformMfa,
     invitationLimit, async (req, res) => {
       const token = req.body?.token;
@@ -273,6 +278,37 @@ function createPlatformTeamRouter({
       return res.json({ members, next: hasMore ? members.at(-1).userId : null });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.get("/members/:memberId/mfa", requireRecentPlatformOwner, mfaStatusLimit, async (req, res) => {
+    const { memberId } = req.params;
+    if (!env.CLERK_SECRET_KEY?.startsWith("sk_test_")) {
+      return res.status(503).json({ error: "platform_mfa_status_unavailable" });
+    }
+    if (!/^user_[A-Za-z0-9]{1,195}$/.test(memberId)) {
+      return res.status(400).json({ error: "invalid_platform_member" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      async function mayReadMember() {
+        const { data, error } = await db.rpc("filter_platform_team_members", {
+          p_actor: req.auth.userId, p_after_user: null, p_role: null,
+          p_status: null, p_user_prefix: memberId
+        });
+        if (error || (data !== null && !Array.isArray(data))) throw new Error("Membership read unavailable");
+        return data?.some(member => member.userId === memberId && ["active", "suspended"].includes(member.status));
+      }
+
+      if (!await mayReadMember()) return res.status(403).json({ error: "platform_membership_unavailable" });
+      const user = await getClerkUser(memberId);
+      if (!await mayReadMember()) return res.status(403).json({ error: "platform_membership_unavailable" });
+      if (user?.id !== memberId || typeof user.twoFactorEnabled !== "boolean") {
+        return res.status(503).json({ error: "platform_mfa_status_unavailable" });
+      }
+      return res.json({ enrolled: user.twoFactorEnabled });
+    } catch {
+      return res.status(503).json({ error: "platform_mfa_status_unavailable" });
     }
   });
 

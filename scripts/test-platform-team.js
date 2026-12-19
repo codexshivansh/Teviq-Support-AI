@@ -9,6 +9,7 @@ async function main() {
   const env = {
     NODE_ENV: "test",
     PLATFORM_TEAM_STAGING_ENABLED: "true",
+    CLERK_SECRET_KEY: "sk_test_fixture",
     SUPABASE_URL: "http://127.0.0.1:54321",
     SUPABASE_SERVICE_ROLE_KEY: "fixture",
     ISOLATED_TEST_DASHBOARD_URL: "https://staging.example"
@@ -99,6 +100,9 @@ async function main() {
   let age = 0;
   let addressStatus = "verified";
   let retryStatus = "queued";
+  let mfaReads = 0;
+  let removeDuringMfaRead = false;
+  let targetMemberStatus = "active";
   let permissionOptions = { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] };
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
@@ -107,9 +111,16 @@ async function main() {
   const actorLookups = [];
   app.use(createPlatformTeamRouter({
     env,
-    getClerkUser: async id => ({ id, emailAddresses: [
-      { emailAddress: " Invitee@example.invalid ", verification: { status: addressStatus } }
-    ] }),
+    getClerkUser: async id => {
+      if (id === "user_target") {
+        mfaReads++;
+        if (removeDuringMfaRead) targetMemberStatus = "removed";
+        return { id, twoFactorEnabled: true, emailAddresses: [{ emailAddress: "private@example.invalid" }] };
+      }
+      return { id, emailAddresses: [
+        { emailAddress: " Invitee@example.invalid ", verification: { status: addressStatus } }
+      ] };
+    },
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
@@ -149,6 +160,13 @@ async function main() {
         return { data: httpRole === "platform_owner" ? { active: 55, suspended: 2, removed: 1 } : null };
       }
       if (name === "filter_platform_team_members") {
+        if (["user_target", "user_missing"].includes(args.p_user_prefix)) {
+          assert.deepEqual(args, { p_actor: "actor", p_after_user: null, p_role: null,
+            p_status: null, p_user_prefix: args.p_user_prefix });
+          return { data: args.p_user_prefix === "user_target"
+            ? [{ userId: "user_target", status: targetMemberStatus }]
+            : [{ userId: "user_missingSuffix", status: "active" }] };
+        }
         assert.equal(args.p_role, "support_staff");
         assert.equal(args.p_status, "active");
         assert.equal(args.p_user_prefix, "user_");
@@ -187,6 +205,27 @@ async function main() {
     } });
     retryStatus = "state_changed";
     assert.equal((await retry()).status, 409);
+    httpRole = "support_staff";
+    const memberMfa = id => fetch(`${base}/members/${id}/mfa`);
+    assert.equal((await memberMfa("user_target")).status, 403);
+    assert.equal(mfaReads, 0);
+    httpRole = "platform_owner";
+    assert.equal((await memberMfa("user_missing")).status, 403);
+    age = 10;
+    assert.equal((await memberMfa("user_target")).status, 403);
+    assert.equal(mfaReads, 0);
+    age = 0;
+    env.CLERK_SECRET_KEY = "sk_live_fixture";
+    assert.equal((await memberMfa("user_target")).status, 503);
+    assert.equal(mfaReads, 0);
+    env.CLERK_SECRET_KEY = "sk_test_fixture";
+    const mfa = await memberMfa("user_target");
+    assert.equal(mfa.status, 200);
+    assert.equal(mfa.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await mfa.json(), { enrolled: true });
+    removeDuringMfaRead = true;
+    assert.equal((await memberMfa("user_target")).status, 403);
+    assert.equal(mfaReads, 2);
     httpRole = "support_staff";
     const permissionScopeId = "0520c8fb-208d-4460-a204-53179f9c67a3";
     const permissions = `${base}/workspace-scopes/${permissionScopeId}/permissions`;
