@@ -151,7 +151,8 @@ async function main() {
           return { data: [
             "member:228f3986-1f35-4895-860d-4ac5b400a9ba",
             "transfer-ended:228f3986-1f35-4895-860d-4ac5b400a9ba",
-            "downgrade-scheduled:228f3986-1f35-4895-860d-4ac5b400a9ba"
+            "downgrade-scheduled:228f3986-1f35-4895-860d-4ac5b400a9ba",
+            "seat-capacity:228f3986-1f35-4895-860d-4ac5b400a9ba"
           ].includes(args.p_event_id) };
         }
         if (name === "set_workspace_team_downgrade_retention") {
@@ -354,6 +355,10 @@ async function main() {
     });
     assert.equal((await readEvent("member:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 204);
     assert.equal((await readEvent("member:228f3986-1f35-4895-860d-4ac5b400a9bb")).status, 404);
+    assert.equal((await readEvent("seat-capacity:228f3986-1f35-4895-860d-4ac5b400a9ba")).status, 204);
+    assert.equal((await readEvent("seat-capacity:228f3986-1f35-4895-860d-4ac5b400a9bb")).status, 404);
+    activityUrl.searchParams.set("after", "seat-capacity:228f3986-1f35-4895-860d-4ac5b400a9bb");
+    assert.equal((await fetch(activityUrl, { headers })).status, 404);
 
     rpcUnavailable = true;
     const failed = await request("clerk");
@@ -364,7 +369,7 @@ async function main() {
     assert.equal((await request("clerk")).status, 503);
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
-    assert.equal(calls, 23);
+    assert.equal(calls, 26);
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";

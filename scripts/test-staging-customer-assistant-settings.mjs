@@ -87,7 +87,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/playground','/sign-in','/login','/team/invitation'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/playground','/sign-in','/login','/team/invitation','/team/activity'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -841,6 +841,26 @@ async function verifyMemberRemoval() {
   assert.match(invitationId, /^[a-f0-9-]{36}$/);
   assert.equal((await api(admin, path)).status, 200);
   const { page } = owner;
+  const ownerNotices = async () => {
+    const response = await api(owner, '/activity');
+    assert.equal(response.status, 200);
+    return (await response.json()).activity.filter(event =>
+      event.kind === 'seat_capacity_reached' && event.workspaceName === 'Customer Assistant QA');
+  };
+  const notices = await ownerNotices();
+  assert.equal(notices.length, 1);
+  const capacityEvent = notices[0];
+  assert.equal(capacityEvent.read, false);
+  assert.equal((await api(admin, '/activity/' + capacityEvent.id + '/read', 'PUT')).status, 404);
+  await page.goto(origin + '/team/activity');
+  const noticeRow = page.getByRole('listitem').filter({
+    hasText: 'Your workspace reached its team seat limit. Review members and pending invitations in Settings.'
+  });
+  const markedRead = page.waitForResponse(response => response.request().method() === 'PUT'
+    && decodeURIComponent(new URL(response.url()).pathname).endsWith(capacityEvent.id + '/read'));
+  await noticeRow.getByRole('button', { name: 'Mark as read', exact: true }).press('Enter');
+  assert.equal((await markedRead).status(), 204);
+  assert.equal((await ownerNotices())[0]?.read, true);
   const remove = page.getByRole('button', { name: 'Remove', exact: true });
   const confirmation = page.getByRole('group', { name: 'Remove member access?', exact: true });
   const keep = confirmation.getByRole('button', { name: 'Keep member', exact: true });
@@ -888,8 +908,9 @@ async function verifyMemberRemoval() {
   assert.equal(audit.status, 200);
   const removals = (await audit.json()).events.filter(event => event.member_user_id === admin.id && event.new_status === 'removed');
   assert.deepEqual(removals.map(event => [event.previous_status, event.actor_user_id]), [['active', owner.id]]);
+  assert.deepEqual((await ownerNotices()).map(event => event.id), [capacityEvent.id]);
   const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
-  console.log('PASS hosted verified plan, full seat guidance, keyboard removal, same-session denial and audit with ' + assets + '.');
+  console.log('PASS hosted verified plan, owner-only seat notice, keyboard removal, same-session denial and audit with ' + assets + '.');
 }
 
 
@@ -1267,6 +1288,8 @@ try {
         delete from public.workspace_team_member_audit where brand_id='${brand}';
         delete from public.workspace_team_permission_overrides where brand_id='${brand}';
         delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
+        ${memberRemoval ? `delete from public.workspace_team_activity_reads where recipient_user_id='${owner.id}'
+          and event_id in (select 'seat-capacity:' || id from public.workspace_team_capacity_notices where brand_id='${brand}');` : ''}
         ${billingOwnerRevocation ? `delete from public.ai_credit_ledger where brand_id='${brand}';
         delete from public.ai_credit_accounts where brand_id='${brand}';
         delete from public.ai_spending_policy_audit where brand_id='${brand}';

@@ -8,7 +8,8 @@ const { createAssistantSettingsHandler, assistantSettingsAuditEvents, workspaceI
   require("../controllers/assistantSettings.controller");
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const activityKinds = new Set([
-  "member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled"
+  "member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled",
+  "seat-capacity"
 ]);
 
 function isActivityEventId(value) {

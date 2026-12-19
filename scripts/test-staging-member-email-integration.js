@@ -34,6 +34,7 @@ const audit = randomUUID();
 const provider = randomUUID();
 const expiredInvitation = randomUUID();
 const expiredTransfer = randomUUID();
+const capacitySubscription = randomUUID();
 const transferCounterparty = 'user_'+randomUUID().replaceAll('-','');
 const webhookId = 'msg_'+randomUUID();
 const recipient = 'delivered+member-qa@resend.dev';
@@ -165,14 +166,53 @@ async function main() {
     `),'2');
     console.log('PASS real isolated PostgREST: expiry discovery, participant-only delivery, terminal copy and worker replay.');
 
+    sql(`
+      insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+      values ('${userId}','${brand}','${brand}-provisioner');
+      insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,amount_paise,
+        currency,features,max_calls_per_day,max_tokens_per_day,consent_version,paid_until,access_started_at)
+      values ('${capacitySubscription}','${brand}','${userId}','starter-test-v1','fixture',99900,
+        'INR','["widget"]',30,30000,'fixture',now()+interval '1 day',now()-interval '40 days');
+      insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+      select gen_random_uuid(),brand_id,id,now()-interval '29 days',paid_until,'paid',1000000
+      from public.billing_subscriptions where id='${capacitySubscription}';
+    `);
+    const reservations = await Promise.all([1,2,3].map(index => caller.rpc('reserve_workspace_team_invitation', {
+      p_brand_id:brand,p_actor:userId,p_email:'capacity-'+index+'@example.invalid',p_role:'agent',
+      p_token_hash:randomBytes(32).toString('hex')
+    })));
+    assert.equal(reservations.filter(result=>result.data && !result.error).length,2);
+    assert.deepEqual(reservations.filter(result=>result.error).map(result=>result.error.message),['team_seat_limit_reached']);
+    const capacity = sql(`select id from public.workspace_team_capacity_notices where brand_id='${brand}';`);
+    assert.match(capacity,/^[a-f0-9-]{36}$/);
+    const capacityProvider = randomUUID();
+    const notices = [];
+    const capacityWorker = createWorkspaceMemberEmailWorker({...options,send:async message=>{
+      assert.deepEqual(message.body.to,[recipient]);
+      assert.match(message.body.text,/All team seats in your workspace are occupied or reserved/);
+      notices.push(message.idempotencyKey);
+      return {status:'accepted',providerId:capacityProvider};
+    }});
+    await capacityWorker.drain();
+    await capacityWorker.drain();
+    assert.deepEqual(notices,['teviq-staging-team-activity/'+capacity]);
+    const capacityReview = await rpc('workspace_member_email_delivery_review',{p_brand:brand,p_event:capacity});
+    assert.equal(capacityReview.state,'accepted');
+    assert.equal(capacityReview.deliveryStatus,null);
+    assert.equal(await rpc('workspace_member_email_delivery_review',{p_brand:brand+'-foreign',p_event:capacity}),null);
+    console.log('PASS real isolated PostgREST: competing seat claims, one owner capacity notice and one fenced mocked transport acceptance.');
+
   } finally {
     try {
       if(seeded){
         const remaining=sql(`
           delete from public.workspace_member_email_delivery_events where webhook_id='${webhookId}' and provider_email_id='${provider}';
           delete from public.workspace_team_member_audit where id='${audit}' and brand_id='${brand}';
-          delete from public.workspace_team_invitations where id='${expiredInvitation}' and brand_id='${brand}';
+          delete from public.workspace_team_invitations where brand_id='${brand}';
           delete from public.workspace_ownership_transfer_requests where id='${expiredTransfer}' and brand_id='${brand}';
+          delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${capacitySubscription}';
+          delete from public.billing_subscriptions where id='${capacitySubscription}' and brand_id='${brand}';
+          delete from public.client_workspace_owners where brand_id='${brand}' and owner_user_id='${userId}';
           delete from public.brands where id='${brand}';
           select
             (select count(*) from public.workspace_member_email_outbox where event_id='${audit}')

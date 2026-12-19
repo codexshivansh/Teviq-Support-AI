@@ -32,6 +32,7 @@ async function main() {
   let nextEvent = null;
   let currentNomination = true;
   let currentDowngrade = true;
+  let currentCapacity = true;
   const worker = createWorkspaceMemberEmailWorker({
     config,
     clerk: { users: { getUser: async id => ({
@@ -43,6 +44,7 @@ async function main() {
       calls.push({ name, args });
       if (name === "confirm_workspace_transfer_email_lease") return { data: currentNomination };
       if (name === "confirm_workspace_downgrade_email_lease") return { data: currentDowngrade };
+      if (name === "confirm_workspace_capacity_email_lease") return { data: currentCapacity };
       if (name !== "claim_workspace_member_email") return { data: true };
       const claimed = event;
       event = nextEvent;
@@ -109,6 +111,22 @@ async function main() {
   await worker.drain();
   assert.equal(sent.length, 4);
   assert.equal(calls.some(call => call.name === "finish_workspace_member_email" && call.args.p_id === staleDowngrade), false);
+  const capacityId = "0520c8fb-208d-4460-a204-53179f9c67a8";
+  event = { id: capacityId, kind: "seat_capacity_reached" };
+  await worker.drain();
+  assert.equal(sent.length, 5);
+  assert.match(sent[4].body.text, /All team seats in your workspace are occupied or reserved/);
+  assert.equal(sent[4].idempotencyKey, `teviq-staging-team-activity/${capacityId}`);
+  const capacityCheck = calls.find(call => call.name === "confirm_workspace_capacity_email_lease");
+  const capacityFinish = calls.find(call => call.name === "finish_workspace_member_email" && call.args.p_id === capacityId);
+  assert.deepEqual(capacityCheck.args, { p_brand: config.brand, p_recipient: config.userId,
+    p_id: capacityId, p_lease: capacityFinish.args.p_lease });
+  const staleCapacityId = "0520c8fb-208d-4460-a204-53179f9c67a9";
+  currentCapacity = false;
+  event = { id: staleCapacityId, kind: "seat_capacity_reached" };
+  await worker.drain();
+  assert.equal(sent.length, 5);
+  assert.ok(!calls.some(call => call.name === "finish_workspace_member_email" && call.args.p_id === staleCapacityId));
   console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
 }
 

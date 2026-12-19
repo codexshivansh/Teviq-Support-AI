@@ -10,6 +10,7 @@ const simulator = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@resend\.d
 const MEMBER_EMAIL_SUBJECT = "Teviq Staging · Workspace access update";
 const summaries = {
   seat_limit_changed: "Your workspace membership was suspended after the plan changed.",
+  seat_capacity_reached: "All team seats in your workspace are occupied or reserved. Review members and pending invitations in Workspace team settings.",
   seat_downgrade_scheduled: "Your scheduled plan change reduces the number of team seats. Review your retained members in Workspace team settings before the change takes effect.",
   membership_status_changed: "Your workspace membership status changed.",
   role_changed: "Your workspace role changed.",
@@ -27,6 +28,7 @@ const summaries = {
 const confirmations = {
   ownership_transfer_requested: "confirm_workspace_transfer_email_lease",
   ownership_transfer_received: "confirm_workspace_transfer_email_lease",
+  seat_capacity_reached: "confirm_workspace_capacity_email_lease",
   seat_downgrade_scheduled: "confirm_workspace_downgrade_email_lease"
 };
 
