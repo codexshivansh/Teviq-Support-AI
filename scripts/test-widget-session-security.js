@@ -1,14 +1,22 @@
 const assert = require('node:assert/strict');
-const { resolveWidgetSession, TTL_SECONDS } = require('../services/widgetSession.service');
+const { resolveWidgetSession, resolvePlaygroundSession, TTL_SECONDS } = require('../services/widgetSession.service');
 const { addConversationMessage, getConversationMemory, resetMemoryForTests } = require('../services/memory.service');
 
 const seen = [];
 let brainResult = { reply: 'synthetic' };
+let pendingBrain;
 function stub(path, exports) {
   const id = require.resolve(path);
   require.cache[id] = { id, filename: id, loaded: true, exports };
 }
-stub('../brain/supportBrain', { processMessage: async value => { seen.push(value); return brainResult; } });
+stub('../brain/supportBrain', { processMessage: async value => {
+  seen.push(value);
+  if (pendingBrain) {
+    pendingBrain.started.resolve();
+    await pendingBrain.release.promise;
+  }
+  return brainResult;
+} });
 stub('../services/brand.service', { getBrandById: async id => ({ brandId: id, isActive: true }) });
 let paused = false;
 stub('../services/conversationHandoff.service', { getConversationHandoff: async () => ({ paused }) });
@@ -24,6 +32,15 @@ async function run() {
     process.env.WIDGET_SESSION_SECRET = 'synthetic-only-32-byte-key-for-tests';
     const now = Date.now();
     const first = resolveWidgetSession('brand-a', null, now);
+    const firstActor = { userId: 'user_fixture', sessionId: 'sess_first' };
+    const playground = resolvePlaygroundSession('brand-a', null, firstActor, now);
+    assert.equal(resolvePlaygroundSession('brand-a', playground.token, firstActor, now).token, playground.token);
+    assert.notEqual(resolvePlaygroundSession('brand-a', playground.token, { ...firstActor, sessionId: 'sess_second' }, now).customerId, playground.customerId);
+    assert.notEqual(resolvePlaygroundSession('brand-a', playground.token, { ...firstActor, userId: 'user_other' }, now).customerId, playground.customerId);
+    assert.notEqual(resolvePlaygroundSession('brand-b', playground.token, firstActor, now).customerId, playground.customerId);
+    assert.notEqual(resolvePlaygroundSession('brand-a', first.token, firstActor, now).customerId, first.customerId);
+    assert.notEqual(resolveWidgetSession('brand-a', playground.token, now).customerId, playground.customerId);
+    assert.throws(() => resolvePlaygroundSession('brand-a', null, { userId: firstActor.userId }), { statusCode: 403 });
     assert.equal(resolveWidgetSession('brand-a', first.token, now).customerId, first.customerId);
     assert.notEqual(resolveWidgetSession('brand-b', first.token, now).customerId, first.customerId);
     assert.notEqual(resolveWidgetSession('brand-a', first.token, now + TTL_SECONDS * 1000).customerId, first.customerId);
@@ -37,11 +54,16 @@ async function run() {
     assert.throws(() => resolveWidgetSession('brand-a'), { code: 'widget_session_not_configured' });
     process.env.WIDGET_SESSION_SECRET = 'synthetic-only-32-byte-key-for-tests';
 
-    async function request(body, expectedStatus = 200) {
+    async function request(body, expectedStatus = 200, playgroundAccess) {
       let result;
       let status = 200;
-      await handleChat({ body, ip: 'synthetic' },
-        { status(code) { status = code; return this; }, json(value) { result = value; } }, error => { throw error; });
+      const res = { status(code) { status = code; return this; }, json(value) { result = value; } };
+      const scope = playgroundAccess ? { playground: async () => {
+        if (playgroundAccess()) return true;
+        res.status(403).json({ error: 'workspace_access_denied' });
+        return false;
+      } } : undefined;
+      await handleChat({ body, auth: firstActor, ip: 'synthetic' },res,error => { throw error; },scope);
       assert.equal(status, expectedStatus);
       return result;
     }
@@ -118,6 +140,24 @@ async function run() {
         else process.env[key] = value;
       }
     }
+
+    const playgroundQuestion = { brandId: 'brand-a', message: 'Fixture question', sessionToken: first.token };
+    const playgroundAnswer = await request(playgroundQuestion, 200, () => true);
+    assert.match(seen.at(-1).customerId, /^playground_/);
+    assert.equal(seen.at(-1).channel, 'widget');
+    assert.notEqual(playgroundAnswer.sessionToken, first.token);
+    const beforeDenial = seen.length;
+    assert.deepEqual(await request(playgroundQuestion, 403, () => false), { error: 'workspace_access_denied' });
+    assert.equal(seen.length, beforeDenial);
+
+    let mayReadAnswer = true;
+    pendingBrain = { started: Promise.withResolvers(), release: Promise.withResolvers() };
+    const reply = request({ ...playgroundQuestion, sessionToken: playgroundAnswer.sessionToken }, 403, () => mayReadAnswer);
+    await pendingBrain.started.promise;
+    mayReadAnswer = false;
+    pendingBrain.release.resolve();
+    assert.deepEqual(await reply, { error: 'workspace_access_denied' });
+    pendingBrain = null;
 
     process.env.SUPABASE_URL = 'https://synthetic.invalid';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'synthetic';

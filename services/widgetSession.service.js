@@ -16,9 +16,11 @@ function sign(value, secret) {
   return crypto.createHmac('sha256', secret).update(value).digest();
 }
 
-function resolveWidgetSession(brandId, token, now = Date.now()) {
+function resolveChatSession(brandId, token, now, identity) {
   const secret = getSecret();
   const seconds = Math.floor(now / 1000);
+  const version = identity ? 2 : 1;
+  const customerPattern = identity ? /^playground_[0-9a-f-]{36}$/ : /^widget_[0-9a-f-]{36}$/;
   if (typeof token === 'string' && token.length <= 2048) {
     try {
       const parts = token.split('.');
@@ -27,14 +29,32 @@ function resolveWidgetSession(brandId, token, now = Date.now()) {
       const expected = sign(parts[0], secret);
       if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) throw new Error('invalid');
       const session = JSON.parse(Buffer.from(parts[0], 'base64url').toString('utf8'));
-      if (session.v !== 1 || session.brand !== brandId || !/^widget_[0-9a-f-]{36}$/.test(session.customer) ||
+      if (session.v !== version || session.brand !== brandId || !customerPattern.test(session.customer) ||
+          (identity && (session.user !== identity.userId || session.clerkSession !== identity.sessionId)) ||
           !Number.isInteger(session.exp) || session.exp <= seconds || session.exp > seconds + TTL_SECONDS) throw new Error('invalid');
       return { customerId: session.customer, token };
     } catch (_) { /* Invalid tokens receive a new isolated session, never legacy history. */ }
   }
-  const session = { v: 1, brand: brandId, customer: `widget_${crypto.randomUUID()}`, exp: seconds + TTL_SECONDS };
+  const session = {
+    v: version, brand: brandId, customer: `${identity ? 'playground' : 'widget'}_${crypto.randomUUID()}`,
+    exp: seconds + TTL_SECONDS,
+    ...(identity && { user: identity.userId, clerkSession: identity.sessionId })
+  };
   const payload = Buffer.from(JSON.stringify(session)).toString('base64url');
   return { customerId: session.customer, token: `${payload}.${sign(payload, secret).toString('base64url')}` };
 }
 
-module.exports = { resolveWidgetSession, TTL_SECONDS };
+function resolveWidgetSession(brandId, token, now = Date.now()) {
+  return resolveChatSession(brandId, token, now, null);
+}
+
+function resolvePlaygroundSession(brandId, token, { userId, sessionId } = {}, now = Date.now()) {
+  if (typeof userId !== 'string' || !userId || typeof sessionId !== 'string' || !sessionId) {
+    const error = new Error('An authenticated Playground session is required.');
+    error.statusCode = 403;
+    throw error;
+  }
+  return resolveChatSession(brandId, token, now, { userId, sessionId });
+}
+
+module.exports = { resolveWidgetSession, resolvePlaygroundSession, TTL_SECONDS };

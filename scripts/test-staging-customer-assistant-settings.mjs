@@ -17,10 +17,11 @@ const conversationRevocation = process.argv.includes('--conversation-revocation'
 const analyticsRevocation = process.argv.includes('--analytics-revocation');
 const deliveryReview = process.argv.includes('--delivery-review');
 const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation].filter(Boolean).length <= 1,
+const playgroundRevocation = process.argv.includes('--playground-revocation');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -83,7 +84,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/playground','/sign-in','/login'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -136,6 +137,66 @@ const storage = knowledgeDocuments || knowledgeAccess ? createClient(env.SUPABAS
   global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(12000) }) }
 }).storage : null;
 let documentBucket;
+
+async function verifyPlaygroundRevocation() {
+  const accessPath = '/playground/' + brand + '/access';
+  const access = account => api(account, accessPath, 'GET', undefined, '/api/chat');
+  // An empty message exercises the route guards without starting paid AI generation.
+  const submit = account => api(account, '/playground', 'POST', { brandId: brand, message: '' }, '/api/chat');
+  const signedOut = await fetch(backend + '/api/chat' + accessPath);
+  assert.equal(signedOut.status, 401);
+  assert.equal(signedOut.headers.get('cache-control'), 'private, no-store');
+  const authorized = await access(admin);
+  assert.equal(authorized.status, 204);
+  assert.equal(authorized.headers.get('cache-control'), 'private, no-store');
+  const empty = await submit(admin);
+  assert.equal(empty.status, 400);
+  assert.deepEqual((await empty.json()).warnings, ['missing_message']);
+  assert.equal((await api(admin, '/playground/qa-unassigned-' + tag + '/access',
+    'GET', undefined, '/api/chat')).status, 403);
+
+  const { page } = admin;
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await page.goto(origin + '/playground');
+  const draft = page.getByPlaceholder('Ask about orders, returns, shipping, products...');
+  await draft.fill('Synthetic unsent Playground draft');
+  assert.equal(await page.getByRole('button', { name: 'Send to Support Brain' }).isEnabled(), true);
+
+  const heldDirectory = Promise.withResolvers();
+  await page.route(backend + '/api/workspace-team', async route => {
+    await heldDirectory.promise;
+    await route.abort().catch(() => {});
+  });
+  try {
+    const suspended = await api(owner, '/' + brand + '/members/' + admin.id + '/status',
+      'PATCH', { status: 'suspended' });
+    assert.equal(suspended.status, 204);
+    const browserCheck = page.waitForResponse(response => response.url() === backend + '/api/chat' + accessPath);
+    await page.evaluate(() => {
+      let value = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+      document.dispatchEvent(new Event('visibilitychange'));
+      value = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal((await browserCheck).status(), 403);
+    await page.getByRole('alert').getByText('You do not have access to this workspace’s AI Playground.', { exact: true }).waitFor();
+    assert.equal(await draft.count(), 0);
+    assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
+    assert.equal((await access(admin)).status, 403);
+    const denied = await submit(admin);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+    const body = await denied.json();
+    assert.equal(body.sessionToken, undefined);
+    assert.equal(body.reply, undefined);
+    assert.equal((await access(owner)).status, 204);
+  } finally {
+    heldDirectory.resolve();
+  }
+  const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
+  console.log('PASS hosted Playground authorization, workspace scope, same-session suspension and draft removal with ' + assets + '.');
+}
 
 async function listDocumentFiles() {
   const { data, error } = await documentBucket.list(brand, { limit: 100 });
@@ -959,6 +1020,7 @@ try {
   else if (analyticsRevocation) await verifyAnalyticsRevocation();
   else if (deliveryReview) await verifyDeliveryReview();
   else if (billingOwnerRevocation) await verifyBillingOwnerRevocation();
+  else if (playgroundRevocation) await verifyPlaygroundRevocation();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));

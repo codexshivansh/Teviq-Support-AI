@@ -1,6 +1,6 @@
 const { processMessage } = require("../brain/supportBrain");
 const { getBrandById } = require("../services/brand.service");
-const { resolveWidgetSession } = require("../services/widgetSession.service");
+const { resolveWidgetSession, resolvePlaygroundSession } = require("../services/widgetSession.service");
 const { getConversationHandoff } = require('../services/conversationHandoff.service');
 const { appendChatLog } = require('../services/analytics.service');
 const { redactContactInfo } = require('../services/privacy.service');
@@ -22,7 +22,7 @@ function billingUnavailable(res, session, status = 200) {
   });
 }
 
-async function handleChat(req, res, next) {
+async function handleChat(req, res, next, { playground } = {}) {
   const startedAt = Date.now();
   let phase = 'validate';
   const durations = {};
@@ -32,6 +32,9 @@ async function handleChat(req, res, next) {
     phase = nextPhase;
     phaseStartedAt = Date.now();
   };
+  async function sendReply(send) {
+    if (!playground || await playground()) return send();
+  }
   try {
     const { sessionToken, message, context } = req.body || {};
     const brandId = normalizeBrandId(req.body?.brand_id || req.body?.brandId);
@@ -76,25 +79,29 @@ async function handleChat(req, res, next) {
     }
 
     // Public callers cannot select another customer's stored conversation ID.
-    const session = resolveWidgetSession(brandId, sessionToken);
+    const session = playground
+      ? resolvePlaygroundSession(brandId, sessionToken, req.auth)
+      : resolveWidgetSession(brandId, sessionToken);
     mark('handoff');
     const handoff = await getConversationHandoff({ brandId, channel: 'widget', customerId: session.customerId });
     if (handoff.paused) {
+      if (playground && !(await playground())) return;
       const reply = 'AI replies are paused while the team handles this conversation. Please use the business’s support contact for a human response.';
       await appendChatLog({ brandId, customerId: session.customerId, channel: 'widget',
         message: redactContactInfo(cleanMessage), reply, detectedIntent: 'human_support', escalated: true,
         source: 'system', knowledgeCitations: [], knowledgeConfidence: 0, isFallback: true, responseTimeMs: null });
-      return res.json({ sessionToken: session.token, reply, source: 'system', escalated: true, intent: 'human_support', warnings: [] });
+      return await sendReply(() => res.json({ sessionToken: session.token, reply, source: 'system', escalated: true, intent: 'human_support', warnings: [] }));
     }
     const scope = { brandId, channel: 'widget' };
     mark('billingAdmission');
     let checkBilling;
     try {
       checkBilling = createWidgetBillingCheck();
-      if (checkBilling && await checkBilling(scope, true) !== 'allowed') return billingUnavailable(res, session);
+      if (checkBilling && await checkBilling(scope, true) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
     } catch {
-      return billingUnavailable(res, session, 503);
+      return await sendReply(() => billingUnavailable(res, session, 503));
     }
+    if (playground && !(await playground())) return;
     mark('brain');
     const result = await processMessage({
       brandId,
@@ -107,14 +114,14 @@ async function handleChat(req, res, next) {
 
     if (checkBilling) {
       mark('billingDelivery');
-      if (result.limitReached) return billingUnavailable(res, session);
+      if (result.limitReached) return await sendReply(() => billingUnavailable(res, session));
       try {
-        if (await checkBilling(scope, false) !== 'allowed') return billingUnavailable(res, session);
+        if (await checkBilling(scope, false) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
       } catch {
-        return billingUnavailable(res, session, 503);
+        return await sendReply(() => billingUnavailable(res, session, 503));
       }
     }
-    return res.status(result.statusCode || 200).json({
+    return await sendReply(() => res.status(result.statusCode || 200).json({
       sessionToken: session.token,
       reply: result.reply,
       source: result.source,
@@ -125,7 +132,7 @@ async function handleChat(req, res, next) {
       warnings: result.warnings || [],
       products: result.products || [],
       leadCaptured: result.leadCaptured || false
-    });
+    }));
   } catch (error) {
     next(error);
   } finally {
