@@ -17,6 +17,7 @@ const wallet = process.argv.includes('--wallet-ledger');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
 const billingReviewRevocation = process.argv.includes('--billing-review-revocation');
+const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const localAssets = process.argv.includes('--local-assets');
 assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
@@ -44,6 +45,7 @@ assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
+assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
 const dashboardBuild = resolve(dashboard, 'dist');
 if (localAssets) {
   assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
@@ -287,6 +289,24 @@ async function openOwnerBillingReview() {
   assert.equal(scanResponse.status(), 200);
   assert.match(scanResponse.headers()['cache-control'], /no-store/);
   await page.getByText(/subscription issues across \d+ scanned subscriptions/).waitFor();
+  let reviewedHistory;
+  if (legacyRenewalReview) {
+    const { issues } = await scanResponse.json();
+    const matching = issues.filter(issue => issue.brandId === 'qa-transfer-hosted' && issue.reviewHolds?.includes('renewal_charge'));
+    assert.equal(matching.length, 1, 'Expected the exact isolated legacy renewal hold.');
+    reviewedHistory = '/issues/' + matching[0].subscriptionId + '/actions';
+    const read = page.waitForResponse(response => response.url() === backend + '/api/admin/billing' + reviewedHistory);
+    await page.locator('article').filter({ hasText: 'qa-transfer-hosted' }).getByRole('button', { name: 'View activity', exact: true }).click();
+    const history = await read;
+    assert.equal(history.status(), 200);
+    assert.match(history.headers()['cache-control'], /no-store/);
+    const historyBody = await history.json();
+    assert.deepEqual(historyBody.renewalChargeReviews, []);
+    assert.equal(historyBody.renewalChargeReviewsTruncated, false);
+    await page.getByRole('region', { name: 'Renewal charge review evidence', exact: true })
+      .getByText('No trigger evidence was recorded for this renewal hold.', { exact: true }).waitFor();
+    console.log('PASS hosted legacy renewal review shows missing trigger evidence without clearing the hold.');
+  }
   const sessionId = await page.evaluate(() => window.Clerk.session.id);
   await page.getByLabel('Recharge ID or Razorpay payment ID').fill('pay_StagingFixtureOnly');
   const originalReads = reads;
@@ -302,7 +322,7 @@ async function openOwnerBillingReview() {
         assert.equal(await page.getByLabel('Recharge ID or Razorpay payment ID').count(), 0);
         assert.equal(await page.evaluate(() => window.Clerk.session.id), sessionId);
         assert.equal(reads, originalReads);
-        for (const path of ['/issues', '/wallet-recharge-issues', '/upgrade-reviews']) {
+        for (const path of ['/issues', '/wallet-recharge-issues', '/upgrade-reviews', ...(reviewedHistory ? [reviewedHistory] : [])]) {
           const denied = await api(owner, path, 'GET', undefined, backend, '/api/admin/billing');
           assert.equal(denied.status, 403);
           assert.match(denied.headers.get('cache-control'), /no-store/);

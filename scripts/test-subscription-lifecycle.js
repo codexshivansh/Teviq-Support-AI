@@ -165,7 +165,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219002000_add_scoped_platform_onboarding_status.sql',
   '20261219004000_add_scoped_platform_subscription_support.sql',
   '20261219005000_page_workspace_team_activity.sql',
-  '20261219194800_workspace_team_activity_access.sql'
+  '20261219194800_workspace_team_activity_access.sql',
+  '20261219203014_billing_renewal_charge_review_evidence.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -1699,6 +1700,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(paidState.paid_until.getTime(),renewalStart.getTime());
  assert.equal(paidState.renewal_charge_review_required,true);
  assert.equal(paidState.review_required,false);
+ assert.deepEqual((await db.query(`select source,reason,current_provider_subscription_id,observed_provider_subscription_id,
+  reported_invoice_id,reported_payment_id from billing_renewal_charge_review_events where subscription_id=$1`,[id])).rows,
+ [{source:'renewal_after_cancellation',reason:'charge_after_cancellation',current_provider_subscription_id:'sub_fixture',
+   observed_provider_subscription_id:'sub_fixture',reported_invoice_id:'inv_third',reported_payment_id:'pay_third'}]);
  assert.equal((await reviewCharge(null,'pay_next','inv_next',new Date(end*1000),renewalStart)).rows[0].state,'already_applied');
  const paidBeforeCancel=new Date(cancelTime.getTime()-1500);
  assert.equal((await reviewCharge(paidBeforeCancel)).rows[0].state,'paid');

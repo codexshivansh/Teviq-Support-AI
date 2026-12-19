@@ -162,6 +162,15 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     return Promise.resolve({ data: action, error: null });
   },
   limit(count) {
+    if (table === 'billing_renewal_charge_review_events') {
+      assert.equal(count,51);
+      assert.deepEqual(this.filters,{ subscription_id:rows[0].id });
+      return Promise.resolve({data:Array.from({length:51},(_,index)=>({
+        id:'review-'+index,source:'renewal_after_cancellation',reason:'charge_after_cancellation',
+        observed_provider_subscription_id:'sub_fixture',reported_invoice_id:'inv_fixture',
+        reported_payment_id:'pay_fixture',recorded_at:new Date(now).toISOString()
+      })),error:null});
+    }
     if (table === 'ai_wallet_auto_topup_adjustments' || table === 'ai_wallet_auto_topup_dispute_observations') {
       assert.equal(count,51);
       assert.equal(this.id,autoTopupReviews[0].id);
@@ -634,7 +643,12 @@ service.reconcile = async row => {
     const history = await fetch(actionUrl, { headers: { 'x-test-user': 'admin' } });
     assert.equal(history.status, 200);
     assert.equal(history.headers.get('cache-control'), 'no-store');
-    assert.equal((await history.json()).actions.length, 2);
+    const historyBody = await history.json();
+    assert.equal(historyBody.actions.length, 2);
+    assert.equal(historyBody.renewalChargeReviews.length, 50);
+    assert.equal(historyBody.renewalChargeReviews[0].reported_invoice_id, 'inv_fixture');
+    assert.equal(historyBody.renewalChargeReviewsTruncated, true);
+    assert.equal((await fetch(actionUrl)).status, 403);
     process.env.BILLING_TEST_ENABLED = 'false';
     assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);
     assert.equal((await fetch(url, { headers: { Authorization: 'Bearer synthetic-test-secret' } })).status, 503);

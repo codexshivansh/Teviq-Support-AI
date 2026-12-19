@@ -3,7 +3,7 @@ const { asyncHandler } = require('../middleware/asyncHandler');
 const { requirePlatformBillingAuthority } = require('../middleware/platformTeam.middleware');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const service = require('../services/subscriptionBilling.service');
-const { listBillingIssues, recordBillingIssueAction, listBillingIssueActions } = require('../services/billingOperations.service');
+const { listBillingIssues, recordBillingIssueAction, listBillingIssueHistory } = require('../services/billingOperations.service');
 const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services/paidUpgradeRecoveryWorker.service');
 
 const router = express.Router();
@@ -164,7 +164,7 @@ router.use('/issues/:subscriptionId/actions', (_req, res, next) => {
 });
 
 router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
-  return res.json({ actions: await listBillingIssueActions(service, req.params.subscriptionId) });
+  return res.json(await listBillingIssueHistory(service, req.params.subscriptionId));
 }));
 
 router.post('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {

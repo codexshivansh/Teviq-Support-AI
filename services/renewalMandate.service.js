@@ -16,6 +16,19 @@ function reactivationEnabled(){
 }
 const ID=/^sub_[a-zA-Z0-9]+$/;
 
+function recordReplacementChargeReview({db,intent,expectedProvider,source,error,invoice}){
+ const reportedInvoice=invoice?.subscription_id===intent.provider_subscription_id?invoice:null;
+ const reason=error.message==='invoice_requires_review'?'invoice_requires_review'
+  :error.code==='P0001'?'atomic_application_rejected':'payment_requires_review';
+ return billing.result(db.rpc('record_billing_renewal_charge_review',{
+  p_subscription:intent.subscription_id,p_expected_provider:expectedProvider,
+  p_observed_provider:intent.provider_subscription_id,p_replacement:intent.id,
+  p_source:source,p_reason:reason,
+  p_invoice:typeof reportedInvoice?.id==='string'?reportedInvoice.id:null,
+  p_payment:typeof reportedInvoice?.payment_id==='string'?reportedInvoice.payment_id:null
+ }));
+}
+
 function publicState(intent){
  if(!intent)return null;
  return {id:intent.id,providerSubscriptionId:intent.provider_subscription_id||null,
@@ -229,8 +242,9 @@ async function refreshReactivation(s,intent,{db,gateway}){
   }));
  } catch(error) {
   if(error.code==='P0001'||error.message==='invoice_requires_review'||error.message==='reactivation_payment_requires_review'){
-   await billing.result(db.from('billing_subscriptions').update({renewal_charge_review_required:true})
-    .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
+   const reported=invoice||(paidInvoices.length===0&&unresolvedInvoices.length===1?unresolvedInvoices[0]:null);
+   await recordReplacementChargeReview({db,intent,expectedProvider:s.provider_subscription_id,
+    source:'subscription_reactivation',error,invoice:reported});
   }
   throw error;
  }
@@ -339,8 +353,8 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
   const observation=await save({failedInvoice});
   if(!observation.applied||paidInvoices.length===0)return observation.intent;
  }
- if(paidInvoices.length===0&&['cancelled','expired'].includes(remote.status)&&
-    !history.items.some(invoice=>billing.renewalInvoiceUnresolved(invoice,paymentTerms.amount_paise))){
+ const unresolvedInvoices=history.items.filter(invoice=>billing.renewalInvoiceUnresolved(invoice,paymentTerms.amount_paise));
+ if(paidInvoices.length===0&&['cancelled','expired'].includes(remote.status)&&unresolvedInvoices.length===0){
   return (await save({close:true})).intent;
  }
 
@@ -359,8 +373,9 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
   }));
  }catch(error){
   if(error.code==='P0001'||['invoice_requires_review','scheduled_downgrade_payment_requires_review'].includes(error.message)){
-   await billing.result(db.from('billing_subscriptions').update({renewal_charge_review_required:true})
-    .eq('id',subscription.id).eq('provider_subscription_id',intent.old_provider_subscription_id));
+   const reported=invoice||(paidInvoices.length===0&&unresolvedInvoices.length===1?unresolvedInvoices[0]:null);
+   await recordReplacementChargeReview({db,intent,expectedProvider:intent.old_provider_subscription_id,
+    source:'scheduled_downgrade',error,invoice:reported});
   }
   throw error;
  }

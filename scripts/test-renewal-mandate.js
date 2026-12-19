@@ -12,6 +12,7 @@ let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reac
 let downgradeAmountPaid=99900,closeActiveHandoff=false;
 let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
+const chargeReviewObservations=[];
 let downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
 const db={
  from(table){const filters=[];let patch;
@@ -24,6 +25,15 @@ const db={
   return q;
  },
  async rpc(name,args){
+  if(name==='record_billing_renewal_charge_review'){
+   assert.equal(args.p_subscription,s.id);
+   assert.equal(args.p_expected_provider,s.provider_subscription_id);
+   assert.equal(args.p_observed_provider,intent.provider_subscription_id);
+   assert.equal(args.p_replacement,intent.id);
+   chargeReviewObservations.push(args);
+   s.renewal_charge_review_required=true;
+   return {data:true,error:null};
+  }
   if(['create_verified_renewal_mandate_intent','create_expired_subscription_reactivation','create_expired_reactivation_with_plan'].includes(name)){
    assert.equal(intent,null);
    assert.equal(args.p_provider,s.provider_subscription_id);
@@ -248,9 +258,12 @@ billing.reconcile=async (row,_deps,options)=>{
  await assert.rejects(renewal.refresh({brandId:'client',userId:'owner'},deps),/reactivation_invoice_closure_pending/);
  assert.equal(intent.closed_at,null);
  assert.ok(!s.renewal_charge_review_required);
+ assert.equal(chargeReviewObservations.length,0);
  reactivationInvoices=[{...unpaidInvoice,amount_paid:10}];
  await assert.rejects(renewal.refresh({brandId:'client',userId:'owner'},deps),/reactivation_payment_requires_review/);
  assert.equal(s.renewal_charge_review_required,true);
+ assert.deepEqual(chargeReviewObservations.map(({p_source,p_reason,p_invoice,p_payment})=>[p_source,p_reason,p_invoice,p_payment]),
+  [['subscription_reactivation','payment_requires_review','inv_UnpaidReactivation',null]]);
  assert.equal(intent.closed_at,null);
  s.renewal_charge_review_required=false;
  reactivationInvoices=[{...unpaidInvoice,status:'cancelled'}];
@@ -344,6 +357,9 @@ billing.reconcile=async (row,_deps,options)=>{
  await assert.rejects(renewal.refresh(downgrade,deps),/invoice_requires_review/);
  assert.equal(s.provider_subscription_id,'sub_old');
  assert.equal(s.renewal_charge_review_required,true);
+ assert.deepEqual(chargeReviewObservations.map(({p_source,p_reason,p_invoice,p_payment})=>[p_source,p_reason,p_invoice,p_payment]),
+  [['subscription_reactivation','payment_requires_review','inv_UnpaidReactivation',null],
+   ['scheduled_downgrade','invoice_requires_review','inv_downgrade','pay_downgrade']]);
  assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'a newer active observation clears grace proof');
  s.renewal_charge_review_required=false;downgradeAmountPaid=99900;
  assert.ok((await renewal.refresh(downgrade,deps)).activated_at);

@@ -122,16 +122,23 @@ async function recordBillingIssueAction(service, { subscriptionId, reason, actio
     .select('id,subscription_id,reason,action,operator_user_id,provider_evidence,created_at').single());
 }
 
-async function listBillingIssueActions(service, subscriptionId) {
+async function listBillingIssueHistory(service, subscriptionId) {
   if (!SUBSCRIPTION_ID.test(subscriptionId || '')) {
     const error = new Error('Invalid subscription');
     error.statusCode = 400;
     throw error;
   }
   const { db } = service.dependencies();
-  return service.result(db.from('billing_issue_actions')
-    .select('id,reason,action,operator_user_id,provider_evidence,created_at')
-    .eq('subscription_id', subscriptionId).order('created_at', { ascending: false }).limit(50));
+  const [actions, renewalChargeReviews] = await Promise.all([
+    service.result(db.from('billing_issue_actions')
+      .select('id,reason,action,operator_user_id,provider_evidence,created_at')
+      .eq('subscription_id', subscriptionId).order('created_at', { ascending: false }).limit(50)),
+    service.result(db.from('billing_renewal_charge_review_events')
+      .select('id,current_provider_subscription_id,observed_provider_subscription_id,replacement_id,source,reason,reported_invoice_id,reported_payment_id,recorded_at')
+      .eq('subscription_id', subscriptionId).order('recorded_at', { ascending: false })
+      .order('id', { ascending: false }).limit(51))
+  ]);
+  return { actions, renewalChargeReviews: renewalChargeReviews.slice(0, 50), renewalChargeReviewsTruncated: renewalChargeReviews.length > 50 };
 }
 
-module.exports = { findBillingIssues, listBillingIssues, recordBillingIssueAction, listBillingIssueActions };
+module.exports = { findBillingIssues, listBillingIssues, recordBillingIssueAction, listBillingIssueHistory };
