@@ -260,6 +260,9 @@ async function verifyBillingOwnerRevocation() {
   const billing = (account, suffix, method = 'GET', body) =>
     api(account, '/' + brand + suffix, method, body, '/api/subscriptions');
   const wallet = account => api(account, '/' + brand + '/summary', 'GET', undefined, '/api/wallet');
+  const today = new Date().toISOString().slice(0, 10);
+  const analytics = account => api(account, '/' + brand + '/analytics?from=' + today + '&to=' + today,
+    'GET', undefined, '/api/wallet');
   const first = await billing(owner, '/owner-access');
   assert.equal(first.status, 204);
   assert.match(first.headers.get('cache-control'), /no-store/);
@@ -300,10 +303,12 @@ async function verifyBillingOwnerRevocation() {
     assert.equal(await balance.count(), 0);
     assert.equal(await page.evaluate(() => window.Clerk.session.id), owner.sid);
 
-    for (const suffix of ['', '/payments', '/spending-caps']) {
+    for (const suffix of ['', '/payments', '/spending-caps', '/renewal', '/renewal/recovery',
+      '/plan-change-quote?targetPlanId=standard-test-v1']) {
       assert.equal((await billing(owner, suffix)).status, 403);
     }
     assert.equal((await wallet(owner)).status, 403);
+    assert.equal((await analytics(owner)).status, 403);
     assert.equal((await billing(owner, '/spending-caps', 'PUT', {
       dailyCapSubpaise: 1000000, cycleCapSubpaise: null, businessTimezone: 'Asia/Kolkata'
     })).status, 403);
@@ -315,7 +320,20 @@ async function verifyBillingOwnerRevocation() {
     assert.deepEqual(await newPaymentHistory.json(), { payments: [] });
     const newWallet = await wallet(admin);
     assert.equal(newWallet.status, 200);
+    assert.equal(newWallet.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual((await newWallet.json()).wallet.balance, initialBalance);
+    const newStatus = await billing(admin, '');
+    assert.equal(newStatus.status, 200);
+    assert.equal(newStatus.headers.get('cache-control'), 'private, no-store');
+    assert.equal((await newStatus.json()).subscription.id, subscription);
+    const newRenewal = await billing(admin, '/renewal');
+    assert.equal(newRenewal.status, 200);
+    assert.equal(newRenewal.headers.get('cache-control'), 'private, no-store');
+    assert.equal((await newRenewal.json()).renewal, null);
+    const newAnalytics = await analytics(admin);
+    assert.equal(newAnalytics.status, 200);
+    assert.equal(newAnalytics.headers.get('cache-control'), 'private, no-store');
+    assert.equal((await newAnalytics.json()).analytics.totalTokens, '0');
     await admin.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
     await admin.page.goto(origin + '/billing');
     await balanceOn(admin.page).waitFor();

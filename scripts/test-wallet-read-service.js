@@ -56,6 +56,10 @@ const db={
    }};return query;
  },
  rpc(name,args){
+  if(name==='workspace_team_role'){
+   assert.deepEqual(args,{p_brand_id:'a',p_user_id:'new-owner'});
+   return Promise.resolve({data:'owner',error:null});
+  }
   if(name==='wallet_spending_capacity')return capacityRpc(args);
   if(name==='recent_wallet_usage_alerts')return usageAlertsRpc(args);
   return Promise.resolve({data:name==='billing_channel_allowed',error:null});

@@ -1,4 +1,4 @@
-const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
+const {readOwnerSubscription,assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
 const {createClient}=require('@supabase/supabase-js');
 const {configuredIndianWalletRate}=require('./walletPricing.service');
 const {enabledForBrand:walletRechargeEnabled,quote:quoteRecharge}=require('./walletRecharge.service');
@@ -58,6 +58,7 @@ async function summary({brandId,userId},deps=dependencies()){
   try {quoteRecharge(10000);manualRechargeAvailable=true;} catch { /* A missing tax rate keeps checkout disabled. */ }
  }
  const configuredRate=configuredIndianWalletRate();
+ await assertCurrentBillingOwner(db,{brandId,userId});
  return {
   planId:subscription.plan_version,
   mode:active?'active':grace?'grace':'inactive',

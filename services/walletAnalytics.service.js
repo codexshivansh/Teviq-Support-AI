@@ -1,4 +1,4 @@
-const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
+const {readOwnerSubscription,assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
 const {createClient}=require('@supabase/supabase-js');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
@@ -81,7 +81,9 @@ async function analytics({brandId,userId,from,to},deps=dependencies()){
    total+=amount;
    completedRequests+=1;
   }
-  if((data||[]).length<pageSize)return {
+  if((data||[]).length>=pageSize)continue;
+  await assertCurrentBillingOwner(db,{brandId,userId});
+  return {
    from,to,totalTokens:total.toString(),completedRequests,pendingRequests,
    funding:{includedTokens:included.toString(),prepaidTokens:prepaid.toString(),
     unclassifiedTokens:unclassified.toString(),creditSpentSubpaise:creditSpent.toString()},

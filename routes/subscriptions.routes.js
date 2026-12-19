@@ -2,10 +2,28 @@ const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {isWorkspaceTeamMode,requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
 const {workspaceTransferEnabled}=require('../config/env');
-const {readOwnerSubscription}=require('../services/subscriptionOwnerRead.service');
+const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
+
+function ownerBillingRead(read, failureMessage, failureStatus=503){
+ return async(req,res)=>{
+  res.set('Cache-Control',isWorkspaceTeamMode()?'private, no-store':'no-store');
+  const owner={brandId:req.params.brandId,userId:req.auth.userId};
+  try{
+   const deps=service.dependencies();
+   const payload=await read(deps,owner,req);
+   await assertCurrentBillingOwner(deps.db,owner);
+   if(payload===null)return res.sendStatus(404);
+   return res.json(payload);
+  }catch(error){
+   if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+   return res.status(failureStatus).json({message:failureMessage});
+  }
+ };
+}
+
 router.get('/:brandId/access',requireWorkspacePermission('subscription.entitlements'),async(req,res)=>{
  if(req.auth?.sessionType==='demo')return res.json({mode:'demo',features:null});
  if(!req.auth?.userId)return res.sendStatus(403);
@@ -51,31 +69,26 @@ router.get('/:brandId/retention',async(req,res)=>{
   return res.json({retention});
  }catch{return res.status(503).json({message:'Could not load the workspace retention status.'});}
 });
-router.get('/:brandId',async(req,res)=>{
- try{
-  const {db}=service.dependencies();
-  const owner={brandId:req.params.brandId,userId:req.auth.userId};
-  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'*'));
+router.get('/:brandId',ownerBillingRead(async({db},owner)=>{
+  const s=await service.result(readOwnerSubscription(db,owner,'*'));
   const trialEligibility=owner.brandId==='teviq' || s?.access_started_at || s?.paid_until ? null
    : await service.trialEligibility(db,owner);
-  res.set('Cache-Control','no-store');
-  res.json({subscription:s?service.publicState(s):null,trialEligibility});
- }catch{res.status(503).json({message:'Could not load billing. Retry shortly.'});}
-});
-router.get('/:brandId/renewal',async(req,res)=>{try{
- const {db}=service.dependencies();
- const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id'));
- res.json({renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,consentVersion:renewal.CONSENT,downgradeConsentVersion:renewal.downgradeEnabled()?renewal.DOWNGRADE_CONSENT:null,activeDowngradeConsentVersion:renewal.activeDowngradeEnabled()?renewal.ACTIVE_DOWNGRADE_CONSENT:null,reactivationConsentVersion:renewal.reactivationEnabled()?renewal.REACTIVATION_CONSENT:null});
-}catch{res.status(503).json({message:'Could not load renewal status.'});}});
-router.get('/:brandId/renewal/recovery',async(req,res)=>{
- res.set('Cache-Control','no-store');
- try {
-  const owner={brandId:req.params.brandId,userId:req.auth.userId};
-  const deps=service.dependencies();
+  return {subscription:s?service.publicState(s):null,trialEligibility};
+},'Could not load billing. Retry shortly.'));
+router.get('/:brandId/renewal',ownerBillingRead(async({db},owner)=>{
+ const s=await service.result(readOwnerSubscription(db,owner,'id'));
+ return {
+  renewal:s?renewal.publicState(await renewal.openIntent(db,s.id)):null,
+  consentVersion:renewal.CONSENT,
+  downgradeConsentVersion:renewal.downgradeEnabled()?renewal.DOWNGRADE_CONSENT:null,
+  activeDowngradeConsentVersion:renewal.activeDowngradeEnabled()?renewal.ACTIVE_DOWNGRADE_CONSENT:null,
+  reactivationConsentVersion:renewal.reactivationEnabled()?renewal.REACTIVATION_CONSENT:null
+ };
+},'Could not load renewal status.'));
+router.get('/:brandId/renewal/recovery',ownerBillingRead(async(deps,owner)=>{
   const checkoutUrl=await service.renewalRecoveryLink(owner,deps) || await renewal.downgradeRecoveryLink(owner,deps);
-  return res.json({checkoutUrl});
- } catch { return res.status(503).json({message:'Could not verify a Razorpay recovery link. Refresh billing status or contact support.'}); }
-});
+  return {checkoutUrl};
+},'Could not verify a Razorpay recovery link. Refresh billing status or contact support.'));
 router.post('/:brandId/renewal',async(req,res)=>{try{
  const deps=service.dependencies();
  const intent=await renewal.start({brandId:req.params.brandId,userId:req.auth.userId,consentVersion:req.body?.consentVersion,targetPlanId:req.body?.targetPlanId},deps);
@@ -91,12 +104,9 @@ router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
  const intent=await renewal.refresh({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
  res.json({renewal:renewal.publicState(intent)});
 }catch{res.status(503).json({message:'Renewal verification is pending; do not start another mandate.'});}});
-router.get('/:brandId/plan-change-quote',async(req,res)=>{
- res.set('Cache-Control','no-store');
- try{
-  const {db}=service.dependencies();
-  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'*'));
-  if(!s)return res.sendStatus(404);
+router.get('/:brandId/plan-change-quote',ownerBillingRead(async({db},owner,req)=>{
+  const s=await service.result(readOwnerSubscription(db,owner,'*'));
+  if(!s)return null;
   const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
   const period=target && target.id!==s.plan_version && s.paid_until
    ? await service.result(db.from('billing_subscription_payments').select('payment_id,period_start,period_end,amount_paise')
@@ -106,21 +116,17 @@ router.get('/:brandId/plan-change-quote',async(req,res)=>{
   const usage=quote.proration && process.env.AI_FUNDED_USAGE_ENABLED==='true' && process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
    ? await projectedIncludedUsage(db,s,period,quote.proration.includedTokenIncrement)
    : null;
-  return res.json({brandId:s.brand_id,quote,usage,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'});
- }catch{return res.status(409).json({message:'A plan-change estimate is unavailable for this subscription.'});}
-});
-router.get('/:brandId/spending-caps',async(req,res)=>{
- try{
-  const {db}=service.dependencies();
-  const owner=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id'));
-  if(!owner)return res.sendStatus(404);
+  return {brandId:s.brand_id,quote,usage,checkoutAvailable:false,message:'This is a base-price estimate only. Taxes, payment fees and the final payable amount require confirmation before a plan change can be offered.'};
+},'A plan-change estimate is unavailable for this subscription.',409));
+router.get('/:brandId/spending-caps',ownerBillingRead(async({db},owner)=>{
+  const subscription=await service.result(readOwnerSubscription(db,owner,'id'));
+  if(!subscription)return null;
   const policy=await service.result(db.from('ai_spending_policies')
    .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
-   .eq('brand_id',req.params.brandId).maybeSingle());
-  return res.json({spendingCaps:policy||{daily_cap_subpaise:null,
-   cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata',updated_at:null}});
- }catch{return res.status(503).json({message:'Could not load spending caps.'});}
-});
+   .eq('brand_id',owner.brandId).maybeSingle());
+  return {spendingCaps:policy||{daily_cap_subpaise:null,
+   cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata',updated_at:null}};
+},'Could not load spending caps.'));
 router.put('/:brandId/spending-caps',async(req,res)=>{
  const body=req.body||{};
  const validCap=value=>value===null||(Number.isSafeInteger(value)&&value>=0);
@@ -162,10 +168,7 @@ router.get('/:brandId/payments',async(req,res)=>{
   const readSubscription=()=>service.result(readOwnerSubscription(db,owner,'id,currency'));
   const s=await readSubscription();
   if(!s){
-   if(teamMode){
-    const role=await service.result(db.rpc('workspace_team_role',{p_brand_id:owner.brandId,p_user_id:owner.userId}));
-    if(role!=='owner')return res.status(403).json({error:'workspace_access_denied'});
-   }
+   await assertCurrentBillingOwner(db,owner);
    return res.json({payments:[]});
   }
   const rows=await service.result(db.from('billing_subscription_payments').select('payment_id,invoice_id,provider_subscription_id,amount_paise,period_start,period_end,created_at').eq('subscription_id',s.id).order('created_at',{ascending:false}).limit(50));
@@ -187,7 +190,10 @@ router.get('/:brandId/payments',async(req,res)=>{
    }
   }
   return res.json({payments:(rows||[]).map(row=>({invoiceId:row.invoice_id,amount:row.amount_paise,currency:s.currency,periodStart:row.period_start,periodEnd:row.period_end,verifiedAt:row.created_at,invoiceUrl:service.verifiedInvoiceUrl(row,invoiceById.get(`${row.provider_subscription_id}:${row.invoice_id}`),row.provider_subscription_id,s.currency)}))});
- }catch{return res.status(503).json({message:'Could not load verified payments. Retry shortly.'});}
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  return res.status(503).json({message:'Could not load verified payments. Retry shortly.'});
+ }
 });
 const trialCheckoutErrors={
  verified_business_trial_required:'Verify this business before starting a free trial. Contact Teviq support for verification.',

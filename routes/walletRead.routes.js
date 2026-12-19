@@ -14,6 +14,7 @@ router.get('/:brandId/summary',requireBillingOwner,async(req,res)=>{
  try{return res.json({wallet:await wallet.summary({brandId:req.params.brandId,
   userId:req.auth.userId})});}
  catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
   if(error.message==='subscription_not_found')return res.sendStatus(404);
   return res.status(503).json({message:'Could not load wallet summary.'});
  }
@@ -22,6 +23,7 @@ router.get('/:brandId/analytics',requireBillingOwner,async(req,res)=>{
  try{return res.json({analytics:await analytics.analytics({brandId:req.params.brandId,
   userId:req.auth.userId,from:req.query.from,to:req.query.to})});}
  catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
   if(error.message==='subscription_not_found')return res.sendStatus(404);
   if(error.message==='invalid_date_range')return res.status(400).json({message:'Choose a valid range of up to 93 days.'});
   return res.status(503).json({message:'Usage analytics are unavailable. Try a shorter range.'});
