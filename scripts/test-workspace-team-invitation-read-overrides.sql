@@ -120,4 +120,27 @@ begin
   end if;
 end $$;
 reset role;
+do $$
+begin
+  if not exists (
+    select from public.workspace_team_invitations where brand_id='team-seat-test'
+      and token_hash=repeat('c',64) and accepted_at is null and revoked_at is null
+  ) then raise exception 'Downgrade rejection consumed the pending invitation'; end if;
+end $$;
+set local role service_role;
+do $$
+declare
+  invitation uuid;
+begin
+  select (item->>'id')::uuid into strict invitation
+  from jsonb_array_elements(public.list_workspace_team_pending_invitations('team-seat-owner','team-seat-test')) item
+  where item->>'email'='future@example.test';
+  if not public.revoke_workspace_team_invitation('team-seat-test','team-seat-owner',invitation)
+    or public.reserve_workspace_team_invitation(
+      'team-seat-test','team-seat-owner','future@example.test','viewer',repeat('d',64)
+    ) is null then
+    raise exception 'Owner could not recover a Starter invitation with role defaults';
+  end if;
+end $$;
+reset role;
 rollback;
