@@ -91,6 +91,20 @@ begin
   then raise exception 'Current grant could not restore the Technical Admin role default'; end if;
   reset role;
 
+  set local role service_role;
+  payload := public.list_platform_team_audit(owner_id,null,null);
+  if not (payload @> jsonb_build_array(jsonb_build_object(
+      'action','workspace.permission.restricted','actorId',owner_id,'memberId',technical_id,
+      'brandId',brand,'scopeId',technical_scope,'permission','inbox_review'
+    ))) or not (payload @> jsonb_build_array(jsonb_build_object(
+      'action','workspace.permission.restored','actorId',owner_id,'memberId',technical_id,
+      'brandId',brand,'scopeId',technical_replacement,'permission','inbox_review'
+    ))) or public.list_platform_team_audit(technical_id,null,null) is not null
+  then raise exception 'Permission audit did not bind the actor, target member and exact grant'; end if;
+  reset role;
+  if has_function_privilege('authenticated','public.list_platform_team_audit(text,timestamptz,uuid)','execute')
+  then raise exception 'Platform audit available directly to authenticated clients'; end if;
+
   update public.platform_team_members set status='suspended' where user_id=technical_id;
   set local role service_role;
   if public.read_platform_workspace_setup_status(technical_id,brand) is not null
