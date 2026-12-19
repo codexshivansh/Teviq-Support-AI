@@ -204,7 +204,9 @@ async function verifyBillingOwnerRevocation() {
   const { page } = owner;
   await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
   await page.goto(origin + '/billing');
-  const balance = page.getByText('₹125.000000', { exact: true });
+  const balanceOn = browserPage => browserPage.getByText('Available prepaid credit', { exact: true })
+    .locator('..').getByText('₹125.000000', { exact: true });
+  const balance = balanceOn(page);
   await balance.waitFor();
   const heldDirectory = Promise.withResolvers();
   await page.route(backend + '/api/workspace-team', async route => {
@@ -246,7 +248,7 @@ async function verifyBillingOwnerRevocation() {
     assert.deepEqual((await newWallet.json()).wallet.balance, initialBalance);
     await admin.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
     await admin.page.goto(origin + '/billing');
-    await admin.page.getByText('₹125.000000', { exact: true }).waitFor();
+    await balanceOn(admin.page).waitFor();
     assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
     sql(`do $$ begin
       if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${owner.id}')
