@@ -30,6 +30,12 @@ assert.deepEqual(findBillingIssues(rows, now).map(issue => issue.reason), [
   'renewal_mandate_halted', 'renewal_payment_pending'
 ]);
 
+const reviewRows = findBillingIssues(rows, now).filter(issue => issue.reason === 'manual_payment_review');
+assert.deepEqual(reviewRows.map(issue => issue.reviewHolds), [['payment'], ['renewal_charge']]);
+assert.deepEqual(findBillingIssues([{ ...rows[0], renewal_charge_review_required: true,
+  subscription_refund_review_required: true }], now)[0].reviewHolds,
+['payment', 'renewal_charge', 'subscription_refund']);
+
 const recordedActions = [];
 const reviewQuote = '12345678-abcd-abcd-abcd-123456789012';
 const upgradeReviews = [{
@@ -216,7 +222,9 @@ service.reconcile = async row => {
     const data = await response.json();
     assert.equal(data.scanned, rows.filter(row => !row.cancelled_at || row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required).length);
     assert.equal(data.issues.length, 10);
-    assert.equal(data.issues.find(issue => issue.subscriptionId === 'charged-after-cancel').reason, 'manual_payment_review');
+    const renewalReview = data.issues.find(issue => issue.subscriptionId === 'charged-after-cancel');
+    assert.equal(renewalReview.reason, 'manual_payment_review');
+    assert.deepEqual(renewalReview.reviewHolds, ['renewal_charge']);
     assert.equal(data.issues.find(issue => issue.reason === 'mandate_completed_before_paid_access_end').severity, 'warning');
     assert.equal(data.issues.find(issue => issue.reason === 'renewal_mandate_halted').severity, 'warning');
     assert.equal(data.issues.find(issue => issue.reason === 'authorization_window_missed').severity, 'critical');

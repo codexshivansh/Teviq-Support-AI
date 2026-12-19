@@ -13,8 +13,13 @@ function findBillingIssues(rows, now = Date.now()) {
     const paidUntil = Date.parse(row.paid_until);
     const base = { subscriptionId: row.id, brandId: row.brand_id, providerStatus: row.provider_status,
       trialEndsAt: row.trial_ends_at, paidUntil: row.paid_until || null, cancelRequestedAt: row.cancel_requested_at || null };
-    if (row.review_required || row.renewal_charge_review_required || row.subscription_refund_review_required) {
-      issues.push({ ...base, reason: 'manual_payment_review', severity: 'critical' });
+    const reviewHolds = [
+      row.review_required && 'payment',
+      row.renewal_charge_review_required && 'renewal_charge',
+      row.subscription_refund_review_required && 'subscription_refund'
+    ].filter(Boolean);
+    if (reviewHolds.length) {
+      issues.push({ ...base, reason: 'manual_payment_review', severity: 'critical', reviewHolds });
       continue;
     }
     if (row.cancel_requested_at && !row.cancelled_at && Number.isFinite(cancelRequested) && now - cancelRequested >= CANCELLATION_DELAY_MS) {
