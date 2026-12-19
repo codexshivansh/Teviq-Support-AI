@@ -11,6 +11,11 @@ const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 assert.ok(dashboard && process.env.VERCEL_OIDC_TOKEN, 'Use a dashboard checkout and its Preview OIDC token.');
 const hosted = process.argv.includes('--hosted');
 const browserFlow = process.argv.includes('--browser');
+const supportActivity = process.argv.includes('--activity');
+const staffRole = supportActivity ? 'operations_manager' : 'technical_admin';
+const permission = supportActivity ? 'support_activity' : 'inbox_review';
+const permissionLabel = supportActivity ? 'Support activity' : 'Inbox diagnostics';
+const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
 assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
 const requireBackend = createRequire(repo + '/package.json');
 const { chromium } = createRequire(dashboard + '/package.json')('playwright');
@@ -181,15 +186,20 @@ try {
     end $$;
     insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
       values ('${owner.id}','platform_owner','active','${marker}','${marker}',now()),
-             ('${staff.id}','technical_admin','active','${marker}','${marker}',now());
+             ('${staff.id}','${staffRole}','active','${marker}','${marker}',now());
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
-    insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
-      values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');
+    ${supportActivity
+      ? `insert into public.chat_logs(brand_id,customer_id,channel,message,source,escalated)
+         values ('${brand}','synthetic-customer','widget','fixture-private-message','human_agent',false),
+                ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',true),
+                ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',false);`
+      : `insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
+         values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');`}
   `);
   seeded = true;
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
-  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'technical_admin' });
+  assert.deepEqual(await (await api(staff, '/me')).json(), { role: staffRole });
   const mfaPath = '/members/' + staff.id + '/mfa';
   assert.equal((await api(staff, mfaPath)).status, 403);
   const mfaResponse = await api(owner, mfaPath);
@@ -210,19 +220,23 @@ try {
   assert.match(scopeId, /^[0-9a-f-]{36}$/i);
   const path = '/workspace-scopes/'+scopeId+'/permissions';
   assert.equal((await api(staff,path)).status,403);
-  assert.deepEqual(await (await api(owner,path)).json(),{eligible:['inbox_review'],restricted:[]});
+  assert.deepEqual(await (await api(owner,path)).json(),{
+    eligible: supportActivity ? ['onboarding', 'subscription_support', permission] : [permission],
+    restricted: []
+  });
   const readSetup = async () => {
     const response = await api(staff, setupPath);
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.status,200);
     const setup = await response.json();
-    assert.equal(setup.shopifyStatus, 'error');
+    assert.equal(setup.shopifyStatus, supportActivity ? undefined : 'error');
     assert.ok(!JSON.stringify(setup).includes('.myshopify.com'));
     assert.ok(!JSON.stringify(setup).includes('fixture-private'));
     return setup;
   };
   const ownerPage = owner.page;
   const staffPage = staff.page;
+  const detail = staffPage.getByText(supportActivity ? 'Support activity in the last 7 days' : 'Needs attention', { exact: true });
   const button = (page, name) => page.getByRole('button', { name, exact: true });
   if (browserFlow) {
     for (const page of [ownerPage, staffPage]) {
@@ -231,26 +245,41 @@ try {
     }
     await button(staffPage, 'View setup status').click();
     await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
-    await staffPage.getByText('Needs attention', { exact: true }).waitFor();
+    await detail.waitFor();
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
     await button(grantRow, 'Manage permissions').click();
   }
   const setRestriction = async restricted => {
     if (browserFlow) {
-      await button(ownerPage, restricted ? 'Restrict Inbox diagnostics' : 'Restore Inbox diagnostics').click();
-      await button(ownerPage, restricted ? 'Restore Inbox diagnostics' : 'Restrict Inbox diagnostics').waitFor();
+      const action = restricted ? 'Restrict' : 'Restore';
+      const reverse = restricted ? 'Restore' : 'Restrict';
+      await button(ownerPage, action + ' ' + permissionLabel).click();
+      await button(ownerPage, reverse + ' ' + permissionLabel).waitFor();
+      if (supportActivity) {
+        await button(staffPage, 'Refresh setup status').click();
+        await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
+        await detail.waitFor({ state: restricted ? 'detached' : 'visible' });
+      }
     } else {
-      assert.equal((await api(owner, path + '/inbox_review', 'PUT', { restricted })).status, 204);
+      assert.equal((await api(owner, path + '/' + permission, 'PUT', { restricted })).status, 204);
     }
   };
-  assert.ok('inboxReview' in await readSetup());
+  async function verifySetup(restricted) {
+    const setup = await readSetup();
+    if (supportActivity) {
+      assert.deepEqual(setup.supportActivity, restricted ? undefined : expectedActivity);
+    } else {
+      assert.equal('inboxReview' in setup, !restricted);
+    }
+  }
+  await verifySetup(false);
   await setRestriction(true);
-  assert.ok(!('inboxReview' in await readSetup()));
+  await verifySetup(true);
   await setRestriction(false);
-  assert.ok('inboxReview' in await readSetup());
+  await verifySetup(false);
   const audit = await api(owner,'/audit');
   assert.equal(audit.status,200);
-  const scopedEvents = (await audit.json()).events.filter(event=>event.scopeId===scopeId && event.permission==='inbox_review');
+  const scopedEvents = (await audit.json()).events.filter(event=>event.scopeId===scopeId && event.permission===permission);
   assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
     ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
   assert.equal((await api(staff, '/workspace-scopes/' + scopeId, 'DELETE')).status, 403);
@@ -263,7 +292,7 @@ try {
     await button(staffPage, 'Refresh setup status').click();
     await staffPage.getByRole('alert').filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
     assert.equal(await staffPage.getByText('Installation unconfirmed', { exact: true }).count(), 0);
-    assert.equal(await staffPage.getByText('Needs attention', { exact: true }).count(), 0);
+    assert.equal(await detail.count(), 0);
     await button(ownerPage, 'Refresh audit history').click();
     for (const event of ['Workspace read access restricted', 'Workspace read access restored', 'Workspace access revoked']) {
       await ownerPage.getByText(event, { exact: true }).waitFor();
@@ -296,6 +325,7 @@ try {
         delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
         delete from public.platform_team_members where user_id='${staff.id}' and verification_reference='${marker}';
         delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
+        ${supportActivity ? `delete from public.chat_logs where brand_id='${brand}';` : ''}
         delete from public.brands where id='${brand}';`);
       console.log('Staging platform fixtures removed');
     }
