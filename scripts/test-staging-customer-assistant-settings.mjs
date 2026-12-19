@@ -9,8 +9,10 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const localAssets = process.argv.includes('--local-assets');
 const invitationHistory = process.argv.includes('--invitation-history');
-assert.ok(process.argv.slice(2).every(arg => ['--local-assets', '--invitation-history'].includes(arg)),
-  'Choose the guarded local build and invitation history scenario with the matching flags.');
+const structuredKnowledge = process.argv.includes('--structured-knowledge');
+assert.ok([invitationHistory, structuredKnowledge].filter(Boolean).length <= 1, 'Choose a single Customer Team scenario.');
+assert.ok(process.argv.slice(2).every(arg => ['--local-assets', '--invitation-history', '--structured-knowledge'].includes(arg)),
+  'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
 assert.ok(dashboard && token, 'Use a dashboard checkout and its Preview OIDC token.');
@@ -75,7 +77,7 @@ async function enroll(email) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/sign-in','/login'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -108,9 +110,9 @@ async function enroll(email) {
   return account;
 }
 
-async function api(account, path, method = 'GET', body) {
+async function api(account, path, method = 'GET', body, basePath = '/api/workspace-team') {
   const jwt = await account.page.evaluate(() => window.Clerk.session.getToken());
-  return fetch(backend + '/api/workspace-team' + path, {
+  return fetch(backend + basePath + path, {
     method, headers:{ Authorization:'Bearer '+jwt, Origin:origin, 'Content-Type':'application/json' },
     body:body === undefined ? undefined : JSON.stringify(body)
   });
@@ -185,6 +187,67 @@ async function verifyInvitationHistory() {
   console.log('PASS hosted invitation lifecycle, owner-only history, keyboard pagination and fresh history on reopening.');
 }
 
+
+async function verifyStructuredKnowledge() {
+  const knowledge = (account, path, method = 'GET', body) =>
+    api(account, '/' + brand + path, method, body, '/api/knowledge');
+  const created = await knowledge(admin, '/faqs', 'POST', { question: 'Synthetic delivery FAQ',
+    answer: 'Original synthetic answer.' });
+  assert.equal(created.status, 201);
+  const { faq } = await created.json();
+  assert.match(faq.id, /^faq_[0-9]+_[a-f0-9]+$/);
+  const faqPath = '/faqs/' + faq.id;
+  const policyResponse = await knowledge(owner, '/policies', 'POST', {
+    policyType: 'shipping', title: 'Synthetic policy', content: 'Original synthetic shipping policy.'
+  });
+  assert.equal(policyResponse.status, 201);
+  const { policy } = await policyResponse.json();
+  const policyPath = '/policies/' + policy.id;
+  const policyUpdated = await knowledge(admin, policyPath, 'PUT', {
+    expectedUpdatedAt: policy.updatedAt, content: 'Updated synthetic shipping policy.'
+  });
+  assert.equal(policyUpdated.status, 200);
+  const policyRevision = (await policyUpdated.json()).policy.updatedAt;
+
+  await admin.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await admin.page.goto(origin + '/knowledge');
+  await admin.page.getByRole('button', { name: 'FAQs', exact: true }).click();
+  await admin.page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await admin.page.getByPlaceholder('Write a clear customer-facing answer.').fill('Stale browser draft.');
+  const latest = await knowledge(owner, faqPath, 'PUT', {
+    expectedUpdatedAt: faq.updatedAt, answer: 'Current verified synthetic answer.'
+  });
+  assert.equal(latest.status, 200);
+  const faqRevision = (await latest.json()).faq.updatedAt;
+  await admin.page.getByRole('button', { name: 'Save changes', exact: true }).click();
+  await admin.page.getByText('This item changed while you were editing. Reopen it before saving.', { exact: true }).waitFor();
+  assert.equal((await knowledge(admin, faqPath + '?' + new URLSearchParams({
+    expectedUpdatedAt: faq.updatedAt
+  }), 'DELETE')).status, 409);
+
+  sql(`do $$ begin
+    if not exists (select 1 from public.structured_knowledge where brand_id='${brand}' and id='${faq.id}'
+      and answer='Current verified synthetic answer.')
+      or not exists (select 1 from public.knowledge_chunks where brand_id='${brand}' and source_id='${faq.id}'
+      and text like '%Current verified synthetic answer.%')
+      or exists (select 1 from public.knowledge_chunks where brand_id='${brand}' and source_id='${faq.id}'
+      and text like '%Stale browser draft.%')
+    then raise exception 'The saved FAQ and retrieval chunks are inconsistent'; end if;
+  end $$;`);
+  const suspension = await api(owner, '/' + brand + '/members/' + admin.id + '/status', 'PATCH', { status: 'suspended' });
+  assert.equal(suspension.status, 204);
+  assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await knowledge(admin, policyPath, 'PUT', { content: 'Denied stale-session draft.' })).status, 403);
+  for (const [path, value] of [[faqPath, faqRevision], [policyPath, policyRevision]]) {
+    assert.equal((await knowledge(owner, path + '?' + new URLSearchParams({ expectedUpdatedAt: value }), 'DELETE')).status, 200);
+  }
+  sql(`do $$ begin
+    if exists (select 1 from public.structured_knowledge where brand_id='${brand}')
+      or exists (select 1 from public.knowledge_chunks where brand_id='${brand}')
+    then raise exception 'Deleted items left retrievable content'; end if;
+  end $$;`);
+  console.log('PASS hosted FAQ and policy publication, stale browser edit, stale deletion, role revocation and index cleanup.');
+}
 
 async function verifyAssistantSettings() {
   const [ownerInitial, adminInitial] = await Promise.all([api(owner,path),api(admin,path)]);
@@ -344,6 +407,7 @@ try {
   seeded = true;
 
   if (invitationHistory) await verifyInvitationHistory();
+  else if (structuredKnowledge) await verifyStructuredKnowledge();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -352,6 +416,8 @@ try {
   try {
     if (seeded) {
       sql(`
+        ${structuredKnowledge ? `delete from public.knowledge_chunks where brand_id='${brand}';
+        delete from public.structured_knowledge where brand_id='${brand}';` : ''}
         delete from public.workspace_team_invitations where brand_id='${brand}';
         delete from public.customer_assistant_settings_audit where brand_id='${brand}';
         delete from public.workspace_team_member_audit where brand_id='${brand}';
