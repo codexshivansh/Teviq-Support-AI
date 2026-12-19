@@ -16,10 +16,11 @@ const ownerPanel = process.argv.includes('--owner-panel-revocation');
 const conversationRevocation = process.argv.includes('--conversation-revocation');
 const analyticsRevocation = process.argv.includes('--analytics-revocation');
 const deliveryReview = process.argv.includes('--delivery-review');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview].filter(Boolean).length <= 1,
+const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -82,7 +83,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/sign-in','/login'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -187,6 +188,76 @@ async function verifyConversationRevocation() {
   assert.equal(await page.getByText(/Second synthetic transcript/).count(), 0);
   const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
   console.log('PASS staging Website inbox concealment, assignment revocation, clean selection and same-session suspension with ' + assets + '.');
+}
+
+async function verifyBillingOwnerRevocation() {
+  const billing = (account, suffix, method = 'GET', body) =>
+    api(account, '/' + brand + suffix, method, body, '/api/subscriptions');
+  const wallet = account => api(account, '/' + brand + '/summary', 'GET', undefined, '/api/wallet');
+  const first = await billing(owner, '/owner-access');
+  assert.equal(first.status, 204);
+  assert.match(first.headers.get('cache-control'), /no-store/);
+  assert.equal((await billing(admin, '/owner-access')).status, 403);
+  const initialBalance = (await (await wallet(owner)).json()).wallet.balance;
+  assert.deepEqual(initialBalance, { availableSubpaise: '125000000', reservedSubpaise: '0' });
+
+  const { page } = owner;
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await page.goto(origin + '/billing');
+  const balance = page.getByText('₹125.000000', { exact: true });
+  await balance.waitFor();
+  const heldDirectory = Promise.withResolvers();
+  await page.route(backend + '/api/workspace-team', async route => {
+    await heldDirectory.promise;
+    await route.abort().catch(() => {});
+  });
+
+  try {
+    sql(`do $$ begin
+      update public.client_workspace_owners set owner_user_id='${admin.id}'
+      where brand_id='${brand}' and owner_user_id='${owner.id}' and provisioned_by_user_id='${brand}-provisioner';
+      if not found then raise exception 'Synthetic owner claim did not change'; end if;
+    end $$;`);
+    const denied = page.waitForResponse(response => response.url() ===
+      backend + '/api/subscriptions/' + brand + '/owner-access');
+    await page.evaluate(() => {
+      let value = 'hidden';
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+      document.dispatchEvent(new Event('visibilitychange'));
+      value = 'visible';
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    assert.equal((await denied).status(), 403);
+    await page.getByRole('button', { name: 'Check billing access again', exact: true }).waitFor();
+    assert.equal(await balance.count(), 0);
+    assert.equal(await page.evaluate(() => window.Clerk.session.id), owner.sid);
+
+    for (const suffix of ['', '/payments', '/spending-caps']) {
+      assert.equal((await billing(owner, suffix)).status, 403);
+    }
+    assert.equal((await wallet(owner)).status, 403);
+    assert.equal((await billing(owner, '/spending-caps', 'PUT', {
+      dailyCapSubpaise: 1000000, cycleCapSubpaise: null, businessTimezone: 'Asia/Kolkata'
+    })).status, 403);
+
+    assert.equal((await billing(admin, '/owner-access')).status, 204);
+    const newWallet = await wallet(admin);
+    assert.equal(newWallet.status, 200);
+    assert.deepEqual((await newWallet.json()).wallet.balance, initialBalance);
+    await admin.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+    await admin.page.goto(origin + '/billing');
+    await admin.page.getByText('₹125.000000', { exact: true }).waitFor();
+    assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+    sql(`do $$ begin
+      if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${owner.id}')
+        or (select count(*) from public.ai_credit_ledger where brand_id='${brand}' and amount_subpaise=125000000) <> 1
+        or exists (select 1 from public.ai_spending_policies where brand_id='${brand}')
+      then raise exception 'Billing attribution, wallet ledger or spending policy changed'; end if;
+    end $$;`);
+  } finally {
+    heldDirectory.resolve();
+  }
+  console.log('PASS hosted owner billing concealment and denial after an isolated owner change, with exact wallet continuity and original payer attribution.');
 }
 
 async function verifyDeliveryReview() {
@@ -851,9 +922,9 @@ try {
     ` : ''}
     insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
-    values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
+    values ('${subscription}','${brand}','${billingOwnerRevocation ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    ${invitationHistory || knowledgeAccess || analyticsRevocation ? `
+    ${invitationHistory || knowledgeAccess || analyticsRevocation || billingOwnerRevocation ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
         ${analyticsRevocation ? `plan_version='growth-test-v1',amount_paise=319900,features='["widget","whatsapp","instagram"]',`
           : knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
@@ -861,6 +932,12 @@ try {
         access_started_at=now()-interval '43 days' where id='${subscription}';
       insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
       values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${analyticsRevocation ? 6000000 : knowledgeAccess ? 3000000 : 1000000});
+      ${billingOwnerRevocation ? `
+        insert into public.ai_credit_accounts (brand_id,available_subpaise)
+        values ('${brand}',125000000);
+        insert into public.ai_credit_ledger(id,brand_id,entry_type,amount_subpaise,reference)
+        values (gen_random_uuid(),'${brand}','correction',125000000,'qa-owner-revocation-seed');
+      ` : ''}
       ${invitationHistory ? `insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
       select '${brand}','${owner.id}','expired-'||n||'@example.com','agent',
         replace('${subscription}','-','')||lpad(n::text,32,'f'),now()-interval '60 hours',now()-interval '12 hours'
@@ -879,6 +956,7 @@ try {
   else if (conversationRevocation) await verifyConversationRevocation();
   else if (analyticsRevocation) await verifyAnalyticsRevocation();
   else if (deliveryReview) await verifyDeliveryReview();
+  else if (billingOwnerRevocation) await verifyBillingOwnerRevocation();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -929,6 +1007,10 @@ try {
         delete from public.workspace_team_member_audit where brand_id='${brand}';
         delete from public.workspace_team_permission_overrides where brand_id='${brand}';
         delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
+        ${billingOwnerRevocation ? `delete from public.ai_credit_ledger where brand_id='${brand}';
+        delete from public.ai_credit_accounts where brand_id='${brand}';
+        delete from public.ai_spending_policy_audit where brand_id='${brand}';
+        delete from public.ai_spending_policies where brand_id='${brand}';` : ''}
         delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${subscription}';
         delete from public.billing_subscriptions where brand_id='${brand}' and id='${subscription}';
         delete from public.client_workspace_owners where brand_id='${brand}' and provisioned_by_user_id='${brand}-provisioner';

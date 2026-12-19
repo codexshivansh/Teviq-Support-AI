@@ -26,6 +26,10 @@ router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({m
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireWorkspacePermission('billing.owner'));
+router.get('/:brandId/owner-access',(_req,res)=>{
+ if(!isWorkspaceTeamMode())return res.sendStatus(404);
+ return res.status(204).end();
+});
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
  res.set('Cache-Control','no-store');
