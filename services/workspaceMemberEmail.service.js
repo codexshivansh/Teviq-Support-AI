@@ -76,6 +76,10 @@ function createWorkspaceMemberEmailWorker({ db, clerk, config, send = sendTestEm
           p_brand: config.brand, p_recipient: config.userId, p_lease: lease
         });
         if (!event) break;
+        if ((event.kind === "ownership_transfer_requested" || event.kind === "ownership_transfer_received") &&
+            !await rpc("confirm_workspace_transfer_email_lease", {
+              p_brand: config.brand, p_recipient: config.userId, p_id: event.id, p_lease: lease
+            })) continue;
         const summary = Object.hasOwn(summaries,event.kind) ? summaries[event.kind] : null;
         const result = summary ? await send({
           key: config.key,

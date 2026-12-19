@@ -29,6 +29,8 @@ async function main() {
   const sent = [];
   let verified = false;
   let event = null;
+  let nextEvent = null;
+  let currentNomination = true;
   const worker = createWorkspaceMemberEmailWorker({
     config,
     clerk: { users: { getUser: async id => ({
@@ -38,9 +40,11 @@ async function main() {
     }) } },
     db: { rpc: async (name, args) => {
       calls.push({ name, args });
+      if (name === "confirm_workspace_transfer_email_lease") return { data: currentNomination };
       if (name !== "claim_workspace_member_email") return { data: true };
       const claimed = event;
-      event = null;
+      event = nextEvent;
+      nextEvent = null;
       return { data: claimed };
     } },
     send: async message => {
@@ -71,9 +75,21 @@ async function main() {
   assert.equal(sent.length, 2);
   assert.equal(sent[1].idempotencyKey, `teviq-staging-team-activity/${transferId}`);
   assert.match(sent[1].body.text, /nominated to become a workspace owner/);
+  const transferCheck = calls.find(call => call.name === "confirm_workspace_transfer_email_lease");
+  const transferFinish = calls.find(call => call.name === "finish_workspace_member_email" && call.args.p_id === transferId);
+  assert.deepEqual(transferCheck.args, { p_brand: config.brand, p_recipient: config.userId,
+    p_id: transferId, p_lease: transferFinish.args.p_lease });
+  const staleTransfer = "0520c8fb-208d-4460-a204-53179f9c67a5";
+  currentNomination = false;
+  event = { id: staleTransfer, kind: "ownership_transfer_requested" };
+  nextEvent = { id, kind: "membership_status_changed" };
+  await worker.drain();
+  assert.equal(sent.length, 3);
+  assert.match(sent[2].body.text, /membership status changed/);
+  assert.equal(calls.some(call => call.name === "finish_workspace_member_email" && call.args.p_id === staleTransfer), false);
   event = { id, kind: "unexpected" };
   await worker.drain();
-  assert.equal(sent.length, 2);
+  assert.equal(sent.length, 3);
   assert.equal(calls.at(-2).args.p_state, "needs_review");
   console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
 }
