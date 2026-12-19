@@ -338,3 +338,5 @@ Goal 2 added an atomic membership lifecycle email outbox and a disabled, simulat
 Goal 2 workspace ownership transfer request, cancellation and acceptance now have participant-scoped lifecycle email queue entries. Isolated SQL and mocked worker tests passed. Worker remains off pending simulator acceptance. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 workspace lifecycle email coverage now includes invitation acceptance, revocation and expiry plus ownership transfer expiry. The isolated staging rollback verified scoped recipients and late-revocation precedence. Real provider delivery remains open under G2-03. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 membership email worker and signed callback passed integration against isolated staging PostgREST with controlled provider transport. Cross-goal billing regression passed after restoring historical-schema coverage for the downgrade fixture. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)

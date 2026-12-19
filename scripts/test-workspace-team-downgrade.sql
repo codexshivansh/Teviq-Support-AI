@@ -3,8 +3,20 @@ begin;
 
 insert into public.brands (id, brand_name, brand_category, support_language, is_active)
 values ('seat-downgrade', 'Downgrade fixture', 'fashion', 'English', true);
-insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
-values ('downgrade-owner', 'seat-downgrade', 'downgrade-owner-fixture');
+-- The migration replay suite also runs this fixture against the earlier owner table.
+do $$
+begin
+  if exists (
+    select 1 from information_schema.columns where table_schema='public'
+      and table_name='client_workspace_owners' and column_name='provisioned_by_user_id'
+  ) then
+    insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+    values ('downgrade-owner', 'seat-downgrade', 'downgrade-owner-fixture');
+  else
+    insert into public.client_workspace_owners (owner_user_id, brand_id)
+    values ('downgrade-owner', 'seat-downgrade');
+  end if;
+end $$;
 insert into public.billing_subscriptions
   (id, brand_id, owner_user_id, plan_version, provider_plan_id, amount_paise,
    currency, features, max_calls_per_day, max_tokens_per_day, consent_version, paid_until, provider_subscription_id, trial_started_at, trial_ends_at, access_started_at)

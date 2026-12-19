@@ -1,0 +1,152 @@
+// Uses isolated staging PostgREST, but simulates Clerk lookup and email transport.
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { randomBytes, randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { createClient } = require('@supabase/supabase-js');
+const { parse } = require('dotenv');
+const express = require('express');
+const { Webhook } = require('standardwebhooks');
+const { isBillingTestDatabaseConfigured } = require('../config/env');
+const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
+const { createWorkspaceMemberEmailWorker, MEMBER_EMAIL_SUBJECT } = require('../services/workspaceMemberEmail.service');
+const { ALERT_FROM } = require('../services/walletAlertEmail.service');
+
+const env = parse(readFileSync(join(__dirname, '../.env.staging')));
+if (!isBillingTestDatabaseConfigured(env)
+    || new URL(env.SUPABASE_URL).origin !== 'https://eqhuiejxacgjmgrbubgw.supabase.co') {
+  throw new Error('Staging identity guard failed');
+}
+const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
+const db = new URL(env.DATABASE_URL);
+const username = decodeURIComponent(db.username);
+const direct = db.hostname === `db.${ref}.supabase.co`;
+const pooler = db.hostname.endsWith('.pooler.supabase.com') && username.endsWith(`.${ref}`);
+if (!['postgres:', 'postgresql:'].includes(db.protocol) || (!direct && !pooler)) {
+  throw new Error('Database URL does not match staging project');
+}
+
+const brand = 'qa-member-email-'+randomUUID();
+const userId = 'user_'+randomUUID().replaceAll('-','');
+const audit = randomUUID();
+const provider = randomUUID();
+const webhookId = 'msg_'+randomUUID();
+const recipient = 'delivered+member-qa@resend.dev';
+const webhookSecret = 'whsec_'+randomBytes(32).toString('base64');
+const caller = createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY,{
+  global:{ fetch:(url,options)=>fetch(url,{...options,signal:AbortSignal.timeout(8000)}) }
+});
+const app = express();
+app.use('/email', createBillingEmailWebhook({env:{...env,NODE_ENV:'staging',BILLING_TEST_ENABLED:'true',
+  WORKSPACE_MEMBER_EMAIL_STAGING_TO:recipient,BILLING_ALERT_RESEND_WEBHOOK_SECRET:webhookSecret},getDb:()=>caller}));
+const signer = new Webhook(webhookSecret);
+let seeded = false;
+
+function sql(statement) {
+  const result=spawnSync('psql',['-X','-w','-qAt','-v','ON_ERROR_STOP=1'],{
+    input:"begin; set local statement_timeout='12s';\n"+statement+"\ncommit;",
+    env:{...process.env,PGHOST:db.hostname,PGPORT:db.port||'5432',PGUSER:decodeURIComponent(db.username),
+      PGPASSWORD:decodeURIComponent(db.password),PGDATABASE:db.pathname.slice(1),PGSSLMODE:'require',PGCONNECT_TIMEOUT:'10'},
+    encoding:'utf8',timeout:30000
+  });
+  if(result.status!==0) throw Error((result.stderr||'SQL did not complete').replaceAll(decodeURIComponent(db.password),'[redacted]').split('\n')[0]);
+  return result.stdout.trim();
+}
+
+async function rpc(name,args) {
+  const {data,error}=await caller.rpc(name,args);
+  if(error) throw Error(name+' failed: '+error.code);
+  return data;
+}
+
+async function main() {
+  const server=app.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  async function callback(type) {
+    const id = webhookId;
+    const date=new Date();
+    const body=JSON.stringify({type,created_at:date.toISOString(),data:{
+      email_id:provider,from:ALERT_FROM,to:[recipient],subject:MEMBER_EMAIL_SUBJECT
+    }});
+    const response=await fetch('http://127.0.0.1:'+server.address().port+'/email',{
+      method:'POST',body,signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json',
+        'svix-id':id,'svix-timestamp':String(Math.floor(date.getTime()/1000)),'svix-signature':signer.sign(id,date,body)}
+    });
+    return {status:response.status,date,body};
+  }
+  async function repeat({date,body}) {
+    return (await fetch('http://127.0.0.1:'+server.address().port+'/email',{
+      method:'POST',body,signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json',
+        'svix-id':webhookId,'svix-timestamp':String(Math.floor(date.getTime()/1000)),
+        'svix-signature':signer.sign(webhookId,date,body)}
+    })).status;
+  }
+  const args={p_brand:brand,p_event:audit};
+  const events=[];
+  const options={
+    db:caller,config:{brand,recipient,userId,key:'mock-only'},
+    clerk:{users:{getUser:async id=>({id,primaryEmailAddressId:'qa',
+      emailAddresses:[{id:'qa',emailAddress:recipient,verification:{status:'verified'}}]})}},
+    report:message=>{throw Error(message);}
+  };
+  try {
+    sql(`
+      insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+      values ('${brand}','QA Member Email Pipeline','fashion','English',true);
+      insert into public.workspace_team_member_audit
+        (id,brand_id,actor_user_id,member_user_id,previous_status,new_status,occurred_at)
+      values ('${audit}','${brand}','system:billing_seat_reconciliation','${userId}','active','suspended',now());
+    `);
+    seeded=true;
+    const first=createWorkspaceMemberEmailWorker({...options,send:async message=>{
+      events.push(message.idempotencyKey);
+      assert.deepEqual(message.body.to,[recipient]);
+      assert.match(message.body.text,/suspended after the plan changed/);
+      const contender=await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()});
+      assert.equal(contender,null);
+      return {status:'queued'};
+    }});
+    await first.drain();
+    assert.deepEqual(await rpc('workspace_member_email_delivery_review',args),{
+      eventId:audit,state:'queued',attempts:1,deliveryStatus:null,deliveryAt:null
+    });
+    sql(`update public.workspace_member_email_outbox set next_attempt_at=now()-interval '1 second' where event_id='${audit}';`);
+    const second=createWorkspaceMemberEmailWorker({...options,send:async message=>{
+      events.push(message.idempotencyKey);
+      const evidence=await callback('email.delivered');
+      assert.equal(evidence.status,200);
+      assert.equal(await repeat(evidence),200);
+      assert.equal(await (await callback('email.bounced')).status,409);
+      assert.equal((await rpc('workspace_member_email_delivery_review',args)).deliveryStatus,null);
+      return {status:'accepted',providerId:provider};
+    }});
+    await second.drain();
+    const review=await rpc('workspace_member_email_delivery_review',args);
+    assert.equal(review.state,'accepted');
+    assert.equal(review.attempts,2);
+    assert.equal(review.deliveryStatus,'delivered');
+    assert.equal(await rpc('workspace_member_email_delivery_review',{p_brand:brand+'-foreign',p_event:audit}),null);
+    assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
+    assert.deepEqual(events,Array(2).fill('teviq-staging-team-activity/'+audit));
+    console.log('PASS real isolated PostgREST: fenced claims, uncertain retry, identical idempotency key, signed early webhook, replay and exact scoped delivery evidence.');
+  } finally {
+    if(seeded){
+      const remaining=sql(`
+        delete from public.workspace_member_email_delivery_events where webhook_id='${webhookId}' and provider_email_id='${provider}';
+        delete from public.workspace_team_member_audit where id='${audit}' and brand_id='${brand}';
+        delete from public.brands where id='${brand}';
+        select
+          (select count(*) from public.workspace_member_email_outbox where event_id='${audit}')
+          + (select count(*) from public.workspace_member_email_delivery_events where webhook_id='${webhookId}')
+          + (select count(*) from public.brands where id='${brand}');
+      `);
+      assert.equal(remaining,'0');
+      console.log('Removed synthetic staging fixture and webhook evidence.');
+    }
+    server.closeAllConnections();
+    await new Promise(resolve=>server.close(resolve));
+  }
+}
+main().catch(error=>{console.error(error.message);process.exitCode=1;});
