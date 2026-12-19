@@ -12,7 +12,7 @@ const subscriptionSupportStates = new Set([
   "ended_verified_paid_period", "no_subscription"
 ]);
 const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
-const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support"]);
+const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity"]);
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
 function createPlatformTeamRouter({
@@ -195,7 +195,15 @@ function createPlatformTeamRouter({
       const canSupportOnboarding = ["platform_owner", "cofounder_admin", "operations_manager"].includes(req.platformTeamRole);
       const showOnboarding = canSupportOnboarding &&
         typeof onboarding?.playgroundConfirmed === "boolean" && typeof onboarding.liveMessageConfirmed === "boolean";
+      const activity = data.supportActivity;
+      const showActivity = canSupportOnboarding &&
+        [activity?.conversations, activity?.humanReplies, activity?.escalatedTurns].every(
+          value => Number.isSafeInteger(value) && value >= 0
+        );
       return res.json({
+        ...(showActivity ? { supportActivity: {
+          conversations: activity.conversations, humanReplies: activity.humanReplies, escalatedTurns: activity.escalatedTurns
+        } } : {}),
         ...(canReadTechnicalDiagnostics && shopifyConnectionStates.has(data.shopifyStatus)
           ? { shopifyStatus: data.shopifyStatus } : {}),
         ...(canSupportOnboarding && subscriptionSupportStates.has(data.subscriptionSupport)

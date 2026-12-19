@@ -103,7 +103,7 @@ async function main() {
   let mfaReads = 0;
   let removeDuringMfaRead = false;
   let targetMemberStatus = "active";
-  let permissionOptions = { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] };
+  let permissionOptions = { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support", "support_activity"] };
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
     next();
@@ -137,6 +137,7 @@ async function main() {
           shopDomain: "fixture-secret",
           inboxReview: { whatsapp: false, instagram: true, hidden: "fixture-secret" },
           subscriptionSupport: "review_required",
+          supportActivity: { conversations: 4, humanReplies: 2, escalatedTurns: 1, hidden: "fixture-secret" },
           onboarding: { playgroundConfirmed: true, liveMessageConfirmed: false, hidden: "fixture-secret" },
           providerCredential: "fixture-secret"
         } : null };
@@ -288,12 +289,14 @@ async function main() {
     assert.equal(JSON.stringify(diagnostics).includes("fixture-secret"), false);
     assert.equal(diagnostics.onboarding, undefined);
     assert.equal(diagnostics.subscriptionSupport, undefined);
+    assert.equal(diagnostics.supportActivity, undefined);
     httpRole = "operations_manager";
     const operations = await (await fetch(`${base}/workspaces/assigned/setup`)).json();
     assert.deepEqual(operations.onboarding, { playgroundConfirmed: true, liveMessageConfirmed: false });
     assert.equal(operations.shopifyStatus, undefined);
     assert.equal(operations.inboxReview, undefined);
     assert.equal(operations.subscriptionSupport, "review_required");
+    assert.deepEqual(operations.supportActivity, { conversations: 4, humanReplies: 2, escalatedTurns: 1 });
     assert.equal(JSON.stringify(operations).includes("fixture-secret"), false);
     httpRole = "support_staff";
     const grant = () => fetch(`${base}/workspace-scopes`, {

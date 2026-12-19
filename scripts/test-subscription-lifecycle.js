@@ -115,7 +115,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261218193000_workspace_invitation_email_status.sql',
   '20261218194000_workspace_manual_reply_reservations.sql',
   '20261218195000_include_manual_replies_in_support_erasure.sql',
-  '20261218200000_workspace_ownership_transfer_requests.sql'
+  '20261218200000_workspace_ownership_transfer_requests.sql',
+  '20261219171157_bind_workspace_handoff_to_conversation.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`, 'utf8'));
  }
