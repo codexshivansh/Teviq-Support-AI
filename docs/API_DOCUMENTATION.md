@@ -448,6 +448,8 @@ Use the [staging dashboard](https://teviq-support-ai-dashboard-git-staging-teviq
 | Test a customer question | `POST /api/chat/playground` | Owner or operational Admin. Body carries canonical `brandId`, `message` and optional `sessionToken`. Existing widget billing admission applies |
 | Read usage counters | `GET /api/ai-trial/:brandId` | Same permission as Analytics. Team response excludes provider cost and internal fields |
 
+Team activity can return a `seat_capacity_reached` event with a `seat-capacity:<id>` identifier. The event belongs to the owner who held authority when the final team seat was allocated. The current ownership check also applies when reading, paging or acknowledging that event. The existing `next` cursor and read receipt contract apply to capacity events.
+
 On invitation creation, `readOverrides` is an optional object with boolean `knowledge.read` and `analytics.read` values. Omitted permissions follow the invited role's defaults. Agent invitations cannot grant either permission. The owner-only pending list returns the saved overrides. Resending rotates the credential and preserves the saved overrides. Acceptance verifies the recipient email, owner, seat and plan before applying the overrides atomically. If the plan is now Starter, a pending custom invitation cannot be accepted or resent. The owner can revoke it and create a new invitation using the role defaults.
 
 ## Staged Platform Team API
