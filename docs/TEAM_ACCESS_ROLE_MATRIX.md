@@ -25,6 +25,7 @@ These rules describe the staged Team paths. The public Website chat is a custome
 | Read roster and member audit or manage invitations, statuses and overrides | Yes | Denied | Denied | Denied | Denied | Exact owner, workspace locks, seat capacity and plan rules |
 | Review invitation history | Yes | Denied | Denied | Denied | Denied | Current owner and exact workspace. The history reports role, actor and timestamps without email addresses, codes or delivery credentials |
 | Initiate protected ownership transfer | Yes | Denied | Denied | Denied | Denied | Current owner and fresh session. Active, exact nominee can accept with fresh session |
+| Cancel or decline a pending ownership transfer | Cancel with fresh session | Exact active nominee can decline | Exact active nominee can decline | Exact active nominee can decline | Exact active nominee can decline | The current owner still sees the outgoing request if the nominee is suspended or removed. Nominee actions require current active membership and a fresh session. |
 | Read Team activity or mark its notices read | Own notices | Own notices | Own notices | Own notices | Own notices | Exact recipient. Historical notices remain accessible to their recipient after suspension |
 
 Standard and Growth permit explicit Knowledge and Analytics read overrides. Starter uses the role defaults. Overrides cannot grant ownership, editing, payment or channel administration. The owner is counted once. Active members and valid pending invitations share the plan's 3, 5 or 10 seats.
