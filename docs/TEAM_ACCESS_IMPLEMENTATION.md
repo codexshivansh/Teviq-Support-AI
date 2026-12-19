@@ -2,6 +2,8 @@
 
 Goal 2 implementation can proceed alongside externally blocked Goal 1 acceptance under the founder’s revised sequencing. Hosted acceptance remains required. The [program, section 4](TEVIQ_MASTER_ENGINEERING_PROGRAM.txt) is authoritative.
 
+The [role matrix](TEAM_ACCESS_ROLE_MATRIX.md) records the staged Workspace and Platform authorization rules and remaining platform coverage.
+
 ## Kickoff review
 
 | Existing path | Goal 2 implementation dependency |

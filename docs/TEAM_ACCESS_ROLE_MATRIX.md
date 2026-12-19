@@ -1,0 +1,45 @@
+# Team access role matrix
+
+These rules describe the staged Team paths. The public Website chat is a customer surface with its existing widget session and billing admission controls. The Team Playground is an authenticated operator surface. The approved platform and customer roles share Clerk identity but use independent role records.
+
+## Workspace
+
+| Action | Owner | Admin | Manager | Support Agent | Viewer | Enforcement |
+| --- | --- | --- | --- | --- | --- | --- |
+| Discover the workspace and read safe subscription or setup status | Yes | Yes | Yes | Yes | Yes | Verified Clerk identity and active membership or authoritative owner claim |
+| Read inbox and conversation history | All | All | All | Assigned only | Denied | Role and server-side query scope |
+| Reply to channel conversations | Yes | Yes | Yes | Assigned only | Denied | Role, assignment, provider window, exact conversation and send fencing |
+| Assign, reassign, or change AI handoff | Yes | Yes | Yes | Denied | Denied | Role and transaction-time scope of the conversation |
+| Review delivery and mark handled | Yes | Yes | Yes | Denied | Denied | Current role plus workspace lock at resolution |
+| Retry a saved delivery | Denied | Denied | Denied | Denied | Denied | Separate scoped platform action |
+| Read or edit Knowledge | Read and edit | Read and edit by default | Delegated read only | Denied | Delegated read only | Operational role. Eligible overrides affect read only |
+| View Analytics and shared AI usage | Yes | Yes by default | Yes by default | Denied | Delegated read only | Operational role and eligible read override. Team usage excludes provider costs |
+| View advanced team activity reports | Eligible | Eligible | Eligible | Denied | Denied | Active paid Growth entitlement and current Analytics access |
+| Configure operational settings and use AI Playground | Yes | Yes | Denied | Denied | Denied | Current operational role, plus existing AI admission for test requests |
+| Read channel status | Yes | Yes | Yes | Yes | Denied | Workspace role |
+| Connect or disconnect channels and confirm installation or live setup | Yes | Denied | Denied | Denied | Denied | Current owner authority and applicable entitlements |
+| Confirm an AI Playground test | Yes | Yes | Denied | Denied | Denied | Operational role rechecked inside the setup mutation |
+| Manage billing, wallet, spending controls and retention selection | Yes | Denied | Denied | Denied | Denied | Current owner, feature and lifecycle gates. Legacy payment verification also binds to the original payer |
+| Read roster and member audit or manage invitations, statuses and overrides | Yes | Denied | Denied | Denied | Denied | Exact owner, workspace locks, seat capacity and plan rules |
+| Initiate protected ownership transfer | Yes | Denied | Denied | Denied | Denied | Current owner and fresh session. Active, exact nominee can accept with fresh session |
+| Read Team activity or mark its notices read | Own notices | Own notices | Own notices | Own notices | Own notices | Exact recipient. Historical notices remain accessible to their recipient after suspension |
+
+Standard and Growth permit explicit Knowledge and Analytics read overrides. Starter uses the role defaults. Overrides cannot grant ownership, editing, payment or channel administration. The owner is counted once. Active members and valid pending invitations share the plan's 3, 5 or 10 seats.
+
+## Platform
+
+All supported paths require an active and verified platform membership and Clerk MFA, except invitation acceptance, which checks the intended verified email and fresh MFA before membership is created. Workspace surfaces require an active, time-limited explicit grant for that workspace. Publishing a staging gate cannot establish real-owner provenance.
+
+| Action | Platform Owner | Co-founder Admin | Technical Admin | Operations Manager | Support Staff | Enforcement |
+| --- | --- | --- | --- | --- | --- | --- |
+| Own profile and assigned workspace directory | Yes | Yes | Yes | Yes | Yes | Current membership and scoped directory |
+| Basic workspace setup diagnostics | Scoped | Scoped | Scoped | Scoped | Scoped | Grant, active workspace and audit |
+| Onboarding and redacted subscription status in setup | Scoped | Scoped | Denied | Scoped | Denied | Role and grant |
+| Inbox review flags in setup | Scoped | Denied | Scoped | Denied | Denied | Role and grant. Flags contain no message content |
+| Queue a saved reply retry | Scoped | Denied | Denied | Denied | Denied | Recent MFA, exact active grant, explicit confirmation, event and replay checks |
+| Platform members, counts, invitations, grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA |
+| Billing review and sensitive billing mutations | Yes | Denied | Denied | Denied | Denied | Platform gate and owner role. Mutations require recent MFA |
+| Initiate platform ownership transfer | Yes | Denied | Denied | Denied | Denied | Current owner and recent MFA. Exact nominated active participant can accept |
+| Customer billing, Knowledge and inbox access | Independent workspace authority required | Independent workspace authority required | Independent workspace authority required | Independent workspace authority required | Independent workspace authority required | A platform role does not confer a customer role |
+
+The current platform implementation does not expose arbitrary permission overrides or broad access to customer resources. The approved program's remaining platform operational and financial surfaces require explicit authorization coverage and staging evidence before release. Auto Top-up remains separately gated and deferred. Provider-side email delivery, actual Meta dispatch and provider-effective renewal and downgrade are tracked as open acceptance in the [implementation tracker](TEAM_ACCESS_IMPLEMENTATION.md).
