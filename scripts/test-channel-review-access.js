@@ -2,6 +2,16 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const storeCalls = [];
 const handoffs = [];
+let teamRole;
+stub('@supabase/supabase-js', {
+  createClient: () => ({
+    async rpc(name, params) {
+      assert.equal(name, 'workspace_team_role');
+      assert.ok(params.p_user_id);
+      return { data: params.p_brand_id === 'brand-a' ? teamRole : null };
+    }
+  })
+});
 function stub(path, exports) { const id = require.resolve(path); require.cache[id] = { id, filename: id, loaded: true, exports }; }
 stub('../services/clerkMetadata.service', {
   getUserPublicMetadata: async id => id === 'admin' ? { role: 'teviq_admin' } : { brandId: 'brand-a' },
@@ -58,6 +68,27 @@ async function run() {
     assert.equal(await change('brand-a'), 200);
     assert.equal(handoffs[0].actorId, 'client');
     assert.equal(handoffs[0].paused, true);
+    process.env.NODE_ENV = 'test';
+    process.env.WORKSPACE_TEAM_STAGING_ENABLED = 'true';
+    process.env.SUPABASE_URL = 'http://127.0.0.1';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'fixture-key';
+    for (const role of ['owner', 'admin', 'manager']) {
+      teamRole = role;
+      assert.equal(await request('/brand-a'), 200);
+      assert.equal(await request('/brand-a/1/review', { body: resolve }), 200);
+    }
+    const authorizedCalls = storeCalls.length;
+    for (const role of ['agent', 'viewer', null]) {
+      teamRole = role;
+      assert.equal(await request('/brand-a'), 403);
+      assert.equal(await request('/brand-a/1/review', { body: resolve }), 403);
+    }
+    teamRole = 'owner';
+    assert.equal(await request('/brand-b'), 403);
+    assert.equal(await request('/brand-a/1/review', { user: 'admin',
+      body: { ...resolve, action: 'retry_reply', confirmedNotDelivered: true } }), 403);
+    assert.equal(storeCalls.length, authorizedCalls);
+    console.log('PASS Team delivery review: current workspace role and tenant scope, revoked access, legacy admin retry denied');
     console.log('PASS delivery review: demo denied, client workspace isolation, cursor validation, actor attribution, admin-only confirmed retry');
   } finally { await new Promise(resolve => server.close(resolve)); }
 }
