@@ -8,7 +8,9 @@ const labels = {
   dispatching: "This reply is still being checked. Wait before retrying.",
   uncertain: "Delivery could not be confirmed. Check the conversation before sending again.",
   request_conflict: "This reply request was already used for a different message.",
-  conversation_busy: "Another teammate is sending a reply. Refresh the conversation before retrying."
+  conversation_busy: "Another teammate is sending a reply. Refresh the conversation before retrying.",
+  review_state_changed: "This delivery review changed. Refresh before taking another action.",
+  review_reply_already_attempted: "A reply was already attempted for this review. Check the provider conversation before marking it handled."
 };
 
 function manualReplyReservationsEnabled(env = process.env) {
@@ -19,10 +21,16 @@ function dispatchError(code, statusCode) {
   return Object.assign(new Error(labels[code] || "Could not verify the reply request."), { code, statusCode });
 }
 
-async function dispatchWorkspaceManualReply({ brandId, channel, customerId, actorId, requestId, text, send, messageIdFrom },
+async function dispatchWorkspaceManualReply({ brandId, channel, customerId, actorId, requestId, reviewEventId, reviewAccountId, text, send, messageIdFrom },
   { env = process.env, connect = createClient } = {}) {
   if (typeof requestId !== "string" || !uuid.test(requestId)) throw dispatchError("invalid_reply_request", 400);
   if (typeof text !== "string" || !text.trim() || text.length > 4096) throw dispatchError("invalid_reply_request", 400);
+  if (reviewEventId !== undefined &&
+    (typeof reviewEventId !== "string" || !/^[1-9][0-9]{0,18}$/.test(reviewEventId)
+      || BigInt(reviewEventId) > 9223372036854775807n
+      || typeof reviewAccountId !== "string" || !reviewAccountId.trim() || reviewAccountId.length > 200)) {
+    throw dispatchError("invalid_reply_request", 400);
+  }
   const key = env.WORKSPACE_MANUAL_REPLY_HASH_KEY;
   if (!manualReplyReservationsEnabled(env) || !isBillingTestDatabaseConfigured(env, { allowLoopback: true }) ||
       !env.SUPABASE_SERVICE_ROLE_KEY || !key || key.length < 32) {
@@ -30,10 +38,13 @@ async function dispatchWorkspaceManualReply({ brandId, channel, customerId, acto
   }
   const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
   const contentHash = createHmac("sha256", key).update(JSON.stringify([brandId, channel, customerId, text])).digest("hex");
-  const claimed = await db.rpc("claim_workspace_manual_reply", {
+  const scope = {
     p_brand: brandId, p_channel: channel, p_customer: customerId,
     p_actor: actorId, p_request: requestId, p_content_hash: contentHash
-  });
+  };
+  const claimed = reviewEventId === undefined
+    ? await db.rpc("claim_workspace_manual_reply", scope)
+    : await db.rpc("claim_workspace_delivery_review_reply", { ...scope, p_event: reviewEventId, p_account: reviewAccountId });
   if (claimed.error) throw dispatchError("reply_reservation_unavailable", 503);
   if (!claimed.data) throw dispatchError("workspace_access_denied", 403);
   if (claimed.data.status === "accepted") return { messageId: claimed.data.messageId, replayed: true };

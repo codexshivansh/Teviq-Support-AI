@@ -235,11 +235,15 @@ router.post(
       const messageIdFrom = (result) => result?.messages?.[0]?.id || null;
       let providerMessageId;
       const reservedSend = manualReplyReservationsEnabled();
+      const reviewEventId = verifyTeamAccess ? req.body?.reviewEventId : undefined;
+      if (reviewEventId !== undefined && !reservedSend) {
+        return res.status(503).json({ error: 'reply_reservation_unavailable', message: 'Delivery review replies are unavailable.' });
+      }
       if (reservedSend) {
         try {
           const result = await dispatchWorkspaceManualReply({
             brandId, channel: 'whatsapp', customerId: to, actorId: req.auth.userId,
-            requestId: req.body?.requestId, text, send, messageIdFrom
+            requestId: req.body?.requestId, reviewEventId, reviewAccountId: String(connection.phoneNumberId || ""), text, send, messageIdFrom
           });
           if (result.replayed) return res.json({ ok: true, messageId: result.messageId, replayed: true });
           providerMessageId = result.messageId;

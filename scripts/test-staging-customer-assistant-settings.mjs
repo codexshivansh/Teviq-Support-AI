@@ -15,10 +15,11 @@ const knowledgeAccess = process.argv.includes('--knowledge-access');
 const ownerPanel = process.argv.includes('--owner-panel-revocation');
 const conversationRevocation = process.argv.includes('--conversation-revocation');
 const analyticsRevocation = process.argv.includes('--analytics-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation].filter(Boolean).length <= 1,
+const deliveryReview = process.argv.includes('--delivery-review');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -186,6 +187,80 @@ async function verifyConversationRevocation() {
   assert.equal(await page.getByText(/Second synthetic transcript/).count(), 0);
   const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
   console.log('PASS staging Website inbox concealment, assignment revocation, clean selection and same-session suspension with ' + assets + '.');
+}
+
+async function verifyDeliveryReview() {
+  const inbox = (account, suffix = '', method = 'GET', body) =>
+    api(account, '/' + brand + suffix, method, body, '/api/channel-inbox');
+  const initial = await inbox(admin);
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get('cache-control'), 'private, no-store');
+  const { items } = await initial.json();
+  assert.equal(items.length, 2);
+  const whatsapp = items.find(item => item.channel === 'whatsapp');
+  const instagram = items.find(item => item.channel === 'instagram');
+  assert.match(whatsapp.id, /^[1-9][0-9]{0,18}$/);
+  assert.match(instagram.id, /^[1-9][0-9]{0,18}$/);
+  assert.notEqual(whatsapp.id, instagram.id);
+
+  const attempt = randomUUID();
+  const note = 'QA reviewed the exact provider outcome.';
+  const resolveReview = (event, account = admin) => inbox(account, '/' + event.id + '/review', 'POST', {
+    action: 'resolve', reason: note
+  });
+  sql(`do $$ begin
+    if public.claim_workspace_delivery_review_reply(
+      '${brand}','whatsapp','qa-wa-review','${admin.id}','${attempt}',repeat('a',64),${whatsapp.id},'${brand}'
+    )->>'status' is distinct from 'claimed'
+    then raise exception 'Could not reserve the synthetic reviewed reply'; end if;
+  end $$;`);
+  const waiting = await resolveReview(whatsapp);
+  assert.equal(waiting.status, 409);
+  assert.equal((await waiting.json()).error, 'reply_dispatching');
+  sql(`do $$ begin
+    if not public.finish_workspace_manual_reply('${brand}','${attempt}','${admin.id}',null,null)
+    then raise exception 'Could not close the synthetic dispatch observation'; end if;
+  end $$;`);
+
+  const { page } = admin;
+  let providerRequests = 0;
+  const preventProviderSend = route => {
+    providerRequests++;
+    return route.abort();
+  };
+  await page.route(backend + '/api/whatsapp/send', preventProviderSend);
+  await page.route(backend + '/api/instagram/*/send', preventProviderSend);
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await page.goto(origin + '/conversations');
+  await page.locator('summary').getByText(/^Delivery review/).click();
+  await page.getByText(whatsapp.message, { exact: true }).locator('..')
+    .getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Review note', exact: true }).fill(note);
+  page.once('dialog', dialog => dialog.accept());
+  const handled = page.waitForResponse(response => response.url() === backend + '/api/channel-inbox/' + brand + '/' + whatsapp.id + '/review'
+    && response.request().method() === 'POST');
+  await page.getByRole('button', { name: 'Mark handled', exact: true }).click();
+  assert.equal((await handled).status(), 200);
+  await page.getByText(whatsapp.message, { exact: true }).waitFor({ state: 'detached' });
+  assert.equal((await resolveReview(whatsapp)).status, 409);
+  await page.getByText(instagram.message, { exact: true }).locator('..')
+    .getByRole('button', { name: 'Review', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Manual reply', exact: true }).fill('Unsent private review draft.');
+
+  assert.equal((await api(owner, '/' + brand + '/members/' + admin.id + '/role', 'PATCH', { role: 'viewer' })).status, 204);
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await inbox(admin)).status, 403);
+  assert.equal((await resolveReview(instagram)).status, 403);
+  await page.getByRole('textbox', { name: 'Manual reply', exact: true }).waitFor({ state: 'detached', timeout: 42000 });
+  assert.equal(await page.getByText(instagram.message, { exact: true }).count(), 0);
+  assert.equal(providerRequests, 0);
+  sql(`do $$ begin
+    if (select count(*) from public.channel_message_reviews where event_id=${whatsapp.id}
+          and actor_id='${admin.id}' and action='resolve') <> 1
+       or exists (select 1 from public.channel_message_reviews where event_id=${instagram.id})
+    then raise exception 'Unexpected hosted review attribution or replay'; end if;
+  end $$;`);
+  console.log('PASS hosted delivery review scope, exact event IDs, pending resolution guard, actor attribution and same-session revocation.');
 }
 
 async function verifyAnalyticsRevocation() {
@@ -754,12 +829,20 @@ try {
     insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
     values ('${owner.id}','${brand}','${brand}-provisioner');
     ${invitationHistory ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
-    values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : analyticsRevocation ? 'manager' : 'admin'}','active');`}
+    values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : analyticsRevocation || deliveryReview ? 'manager' : 'admin'}','active');`}
     ${conversationRevocation ? `insert into public.chat_logs(brand_id,customer_id,channel,message)
       values ('${brand}','qa-first','widget','First synthetic transcript'),
              ('${brand}','qa-second','widget','Second synthetic transcript');
       insert into public.conversation_handoffs(brand_id,customer_id,channel,assigned_user_id)
       values ('${brand}','qa-first','widget','${admin.id}'), ('${brand}','qa-second','widget','${admin.id}');` : ''}
+    ${deliveryReview ? `
+      insert into public.chat_logs (brand_id,customer_id,channel,message)
+      values ('${brand}','qa-wa-review','whatsapp','QA WhatsApp transcript'),
+             ('${brand}','qa-ig-review','instagram','QA Instagram transcript');
+      insert into public.channel_message_inbox(channel,account_id,message_id,brand_id,customer_id,message,event_at,status)
+      values ('whatsapp','${brand}','${brand}','${brand}','qa-wa-review','Synthetic WhatsApp delivery review',now(),'needs_review'),
+             ('instagram','${brand}','${brand}','${brand}','qa-ig-review','Synthetic Instagram delivery review',now(),'needs_review');
+    ` : ''}
     ${analyticsRevocation ? `
       insert into public.conversation_handoff_actions(brand_id,channel,customer_id,actor_id,paused,action_kind)
       values ('${brand}','widget','qa-private-analytics','${owner.id}',true,'handoff');
@@ -795,6 +878,7 @@ try {
   else if (ownerPanel) await verifyOwnerPanelRevocation();
   else if (conversationRevocation) await verifyConversationRevocation();
   else if (analyticsRevocation) await verifyAnalyticsRevocation();
+  else if (deliveryReview) await verifyDeliveryReview();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -829,6 +913,12 @@ try {
           delete from public.knowledge_documents where brand_id='${brand}';` : ''}
         ${structuredKnowledge || knowledgeAccess ? `delete from public.knowledge_chunks where brand_id='${brand}';
         delete from public.structured_knowledge where brand_id='${brand}';` : ''}
+        ${deliveryReview ? `delete from public.workspace_manual_reply_reservations where brand_id='${brand}';
+        delete from public.channel_message_reviews where event_id in (select id from public.channel_message_inbox where brand_id='${brand}');
+        delete from public.channel_message_inbox where brand_id='${brand}';
+        delete from public.conversation_handoff_actions where brand_id='${brand}';
+        delete from public.conversation_handoffs where brand_id='${brand}';
+        delete from public.chat_logs where brand_id='${brand}';` : ''}
         ${analyticsRevocation ? `delete from public.ai_usage_events where brand_id='${brand}';
         delete from public.conversation_handoff_actions where brand_id='${brand}';` : ''}
         ${conversationRevocation ? `delete from public.conversation_handoff_actions where brand_id='${brand}';

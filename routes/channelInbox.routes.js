@@ -34,6 +34,9 @@ router.post('/:brandId/:id/review', manageDeliveryReview, asyncHandler(async (re
   if (isWorkspaceTeamMode()) {
     const result = await resolveWorkspaceChannelMessage(review);
     if (result === 'denied') return res.status(403).json({ error: 'workspace_access_denied' });
+    if (result === 'reply_dispatching') {
+      return res.status(409).json({ error: 'reply_dispatching', message: 'A manual reply is being checked. Wait before marking this review handled.' });
+    }
     changed = result === 'resolved';
   } else {
     changed = await reviewChannelMessage({ ...review, action });

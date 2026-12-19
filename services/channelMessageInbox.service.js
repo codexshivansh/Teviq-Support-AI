@@ -61,7 +61,7 @@ async function transitionChannelMessage(event, action, values = {}) {
 
 async function listChannelMessageReviews(brandId, before) {
   const query = new URLSearchParams({ brand_id: `eq.${brandId}`, status: 'eq.needs_review',
-    select: 'id,channel,customer_id,message,reply,event_at,error_code,updated_at', order: 'id.desc', limit: '51' });
+    select: 'id::text,channel,customer_id,message,reply,event_at,error_code,updated_at', order: 'id.desc', limit: '51' });
   if (before) query.set('id', `lt.${before}`);
   const rows = await rest(`channel_message_inbox?${query}`);
   return { items: rows.slice(0, 50), nextCursor: rows.length > 50 ? String(rows[49].id) : null };

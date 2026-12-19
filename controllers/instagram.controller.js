@@ -99,11 +99,15 @@ async function sendManualReply(req, res) {
   const messageIdFrom = (result) => result?.message_id || result?.message?.mid || result?.messageId || null;
   let providerMessageId;
   const reservedSend = manualReplyReservationsEnabled();
+  const reviewEventId = verifyTeamAccess ? req.body?.reviewEventId : undefined;
+  if (reviewEventId !== undefined && !reservedSend) {
+    return res.status(503).json({ error: 'reply_reservation_unavailable', message: 'Delivery review replies are unavailable.' });
+  }
   if (reservedSend) {
     try {
       const result = await dispatchWorkspaceManualReply({
         brandId: brand.brandId, channel: "instagram", customerId, actorId: req.auth.userId,
-        requestId: req.body?.requestId, text, send, messageIdFrom
+        requestId: req.body?.requestId, reviewEventId, reviewAccountId: String(connection.instagram_user_id || ""), text, send, messageIdFrom
       });
       if (result.replayed) return res.json({ ok: true, messageId: result.messageId, replayed: true });
       providerMessageId = result.messageId;
