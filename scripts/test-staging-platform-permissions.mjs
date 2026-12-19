@@ -15,8 +15,9 @@ const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
+const authoritySeparation = process.argv.includes('--authority-separation');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, supportActivity, assistant, transferAudit].filter(Boolean).length <= 1,
+assert.ok([finance, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -38,6 +39,7 @@ const { role: staffRole, permission, label: permissionLabel } = scenario;
 const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
 assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
 assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
+assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 const dashboardBuild = resolve(dashboard, 'dist');
 if (localAssets) {
   assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
@@ -55,6 +57,8 @@ const tag = randomUUID().slice(0, 8);
 const marker = 'synthetic-platform-permissions-' + tag;
 const brand = 'qa-platform-scope-' + tag;
 const subscriptionId = randomUUID();
+const customerBrand = brand + '-customer';
+const customerSubscriptionId = randomUUID();
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
 const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
 assert.ok(requireBackend('./config/env').isBillingTestDatabaseConfigured(env));
@@ -129,17 +133,19 @@ async function first(account, expectsMfa) {
   if (expectsMfa) assert.equal(status, 'needs_second_factor');
   else await page.waitForFunction(() => window.Clerk?.user?.id);
 }
-async function api(account, path, method = 'GET', payload, target = hosted ? backend : local) {
+async function api(account, path, method = 'GET', payload, target = hosted ? backend : local, namespace = '/api/platform-team') {
   const token = await account.page.evaluate(() => window.Clerk.session.getToken());
-  return fetch(target + '/api/platform-team' + path, {
+  return fetch(target + namespace + path, {
     method, headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' },
-    body: payload === undefined ? undefined : JSON.stringify(payload)
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000)
   });
 }
-async function enroll(email) {
-  const page = await (await browser.newContext()).newPage();
-  const account = { page, email };
-  accounts.push(account);
+function customerTeamApi(account, path, method = 'GET', payload) {
+  return api(account, path, method, payload, backend, '/api/workspace-team');
+}
+
+async function configurePreview(page) {
   await page.route(origin + '/**', route => route.continue({
     headers: {...route.request().headers(), 'x-vercel-trusted-oidc-idp-token':process.env.VERCEL_OIDC_TOKEN}
   }));
@@ -147,7 +153,7 @@ async function enroll(email) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/', '/platform/team', '/sign-in', '/login'].includes(path)) {
+    if (request.isNavigationRequest() && ['/', '/platform/team', '/settings', '/sign-in', '/login'].includes(path)) {
       return route.fulfill({ path: resolve(dashboardBuild, 'index.html'), contentType: 'text/html' });
     }
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(path)) {
@@ -155,6 +161,13 @@ async function enroll(email) {
     }
     return route.fallback();
   });
+}
+
+async function enroll(email) {
+  const page = await (await browser.newContext()).newPage();
+  const account = { page, email };
+  accounts.push(account);
+  await configurePreview(page);
   await page.goto(origin);
   await first(account, false);
   account.id = await page.evaluate(() => window.Clerk.user.id);
@@ -245,6 +258,72 @@ async function verifyTransferAudit() {
   console.log('PASS ownership request, cancellation, acceptance, replay, audit ordering and former-owner denial.');
 }
 
+async function verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId }) {
+  const customerPath = '/' + customerBrand + '/assistant-settings';
+  const platformSettingsPath = '/workspaces/' + customerBrand + '/assistant-settings';
+  const original = await customerTeamApi(staff, customerPath);
+  assert.equal(original.status, 200);
+  assert.deepEqual(await original.json(), {
+    brandId: customerBrand, replyTone: 'default', salesLanguage: 'English', version: 0
+  });
+  assert.equal((await api(staff, platformSettingsPath)).status, 403);
+  assert.equal((await api(staff, platformSettingsPath, 'PATCH', { version: 0, replyTone: 'formal' })).status, 403);
+  assert.equal((await api(staff, setupPath)).status, 403);
+
+  await staff.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), customerBrand);
+  const customerPage = await staff.page.context().newPage();
+  try {
+    await configurePreview(customerPage);
+    await customerPage.goto(origin + '/settings');
+    await customerPage.waitForFunction(() => window.Clerk?.session?.id);
+    assert.equal(await customerPage.evaluate(() => window.Clerk.session.id), staffSessionId);
+    const editor = customerPage.getByRole('region', { name: 'Assistant settings', exact: true });
+    const tone = editor.getByLabel('AI support reply tone', { exact: true });
+    await editor.getByRole('button', { name: 'Edit assistant settings', exact: true }).click();
+    await tone.selectOption('formal');
+    await editor.getByRole('button', { name: 'Save assistant settings', exact: true }).click();
+    await editor.getByRole('status').filter({ hasText: 'Assistant settings saved.' }).waitFor();
+
+    const audit = await customerTeamApi(owner, customerPath + '/audit');
+    assert.equal(audit.status, 200);
+    const { events } = await audit.json();
+    assert.equal(events.length, 1);
+    assert.equal(events[0].actorId, staff.id);
+    assert.equal(events[0].actorRole, 'admin');
+
+    const regranted = await api(owner, '/workspace-scopes', 'POST', { ...grant, evidenceReference: marker + '-regrant' });
+    assert.equal(regranted.status, 201);
+    assert.equal((await customerTeamApi(staff, '/' + brand + '/assistant-settings')).status, 403);
+    assert.equal((await customerTeamApi(staff, '/' + brand + '/assistant-settings', 'PATCH',
+      { version: 0, replyTone: 'formal' })).status, 403);
+    assert.equal((await api(staff, setupPath)).status, 200);
+
+    await tone.selectOption('friendly');
+    const suspension = await customerTeamApi(owner, '/' + customerBrand + '/members/' + staff.id + '/status',
+      'PATCH', { status: 'suspended' });
+    assert.equal(suspension.status, 204);
+    assert.equal((await customerTeamApi(staff, customerPath)).status, 403);
+    assert.equal((await customerTeamApi(staff, customerPath, 'PATCH', { version: 1, replyTone: 'friendly' })).status, 403);
+    assert.equal(await customerPage.evaluate(() => window.Clerk.session.id), staffSessionId);
+    if (await tone.isVisible()) await editor.getByRole('button', { name: 'Save assistant settings', exact: true }).press('Enter');
+    await tone.waitFor({ state: 'detached' });
+    const saved = await customerTeamApi(owner, customerPath);
+    assert.equal(saved.status, 200);
+    assert.deepEqual(await saved.json(), {
+      brandId: customerBrand, replyTone: 'formal', salesLanguage: 'English', version: 1
+    });
+
+    assert.equal((await api(staff, setupPath)).status, 200);
+    await staff.page.goto(origin + '/platform/team');
+    await staff.page.getByRole('button', { name: 'View setup status', exact: true }).click();
+    await staff.page.getByText('Installation unconfirmed', { exact: true }).waitFor();
+    assert.equal(await staff.page.evaluate(() => window.Clerk.session.id), staffSessionId);
+    console.log('PASS one Clerk MFA session preserves independent Customer editing and Platform scope under separate revocations.');
+  } finally {
+    await customerPage.close();
+  }
+}
+
 const express = requireBackend('express');
 const app = express();
 process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
@@ -295,6 +374,22 @@ try {
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
     ${finance ? ledgerFixture : ''}
+    ${authoritySeparation ? `
+      insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+      values ('${customerBrand}','Synthetic Customer Team','fashion','English',true);
+      insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+      values ('${owner.id}','${customerBrand}','${marker}');
+      insert into public.workspace_team_members(brand_id,user_id,role,status)
+      values ('${customerBrand}','${staff.id}','admin','active');
+      insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+        amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
+      values ('${customerSubscriptionId}','${customerBrand}','${owner.id}','starter-test-v1','fixture',99900,
+        'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
+      insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+      select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
+        'trial',100000 from public.billing_subscriptions where id='${customerSubscriptionId}';
+    ` : ''}
+
     ${supportActivity ? `insert into public.chat_logs(brand_id,customer_id,channel,message,source,escalated)
       values ('${brand}','synthetic-customer','widget','fixture-private-message','human_agent',false),
              ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',true),
@@ -517,6 +612,7 @@ try {
     console.log('PASS peer owner grant, self-grant denial and revocation on hosted or local API.');
   }
   if (transferAudit) await verifyTransferAudit();
+  if (authoritySeparation) await verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId });
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
@@ -541,6 +637,15 @@ try {
         ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
+        ${authoritySeparation ? `
+          delete from public.customer_assistant_settings_audit where brand_id='${customerBrand}';
+          delete from public.workspace_team_member_audit where brand_id='${customerBrand}';
+          delete from public.workspace_team_members where brand_id='${customerBrand}' and user_id='${staff.id}';
+          delete from public.ai_usage_cycles where brand_id='${customerBrand}' and subscription_id='${customerSubscriptionId}';
+          delete from public.billing_subscriptions where brand_id='${customerBrand}' and id='${customerSubscriptionId}';
+          delete from public.client_workspace_owners where brand_id='${customerBrand}' and provisioned_by_user_id='${marker}';
+          delete from public.brands where id='${customerBrand}';
+        ` : ''}
         delete from public.brands where id='${brand}';`);
       console.log('Staging platform fixtures removed');
     }
