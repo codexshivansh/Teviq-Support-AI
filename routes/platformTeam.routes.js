@@ -183,14 +183,21 @@ function createPlatformTeamRouter({
     try {
       const requested = new Set(brandIds);
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("revalidate_platform_workspace_directory", {
+      const { data, error } = await db.rpc("refresh_platform_workspace_grant_expiry", {
         p_actor: req.auth.userId, p_brand_ids: [...requested]
       }).abortSignal(AbortSignal.timeout(6000));
-      if (error || (data !== null && (!Array.isArray(data) || data.some(id => !requested.has(id))))) {
+      if (error || (data !== null && (!Array.isArray(data) || data.length > requested.size || data.some(grant =>
+        !requested.has(grant?.brandId) || typeof grant.expiresAt !== "string" || !Number.isFinite(Date.parse(grant.expiresAt))
+      )))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
       if (data === null) return res.status(403).json({ error: "platform_access_denied" });
-      return res.json({ brandIds: data });
+      const grants = data.map(({ brandId, expiresAt }) => ({ brandId, expiresAt }));
+      const activeBrandIds = grants.map(grant => grant.brandId);
+      if (new Set(activeBrandIds).size !== activeBrandIds.length) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ brandIds: activeBrandIds, grants });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }

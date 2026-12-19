@@ -457,6 +457,7 @@ The Platform Team gate is separate from Workspace Team. It requires a Clerk Deve
 | Operation | Request | Scope |
 | --- | --- | --- |
 | Read platform profile or assigned workspaces | `GET /api/platform-team/me` or `GET /api/platform-team/workspaces` | Current platform member |
+| Refresh cached workspace grant deadlines | `POST /api/platform-team/workspaces/revalidate` | Current platform member. Accepts up to 50 previously listed `brandIds` and returns only active grants for that member |
 | Read safe workspace setup and troubleshooting status | `GET /api/platform-team/workspaces/:brandId/setup` | Current platform member with exact grant. Role limits which fields are returned |
 | Queue a saved reply retry | `POST /api/platform-team/workspaces/:brandId/delivery-review/:eventId/retry` | Platform Owner with recent MFA and an exact workspace grant. Body requires `reason` and `confirmedNotDelivered: true` |
 | Read platform audit or manage grants | `GET /api/platform-team/audit`, `GET /api/platform-team/workspace-scopes`, `POST /api/platform-team/workspace-scopes` or `DELETE /api/platform-team/workspace-scopes/:scopeId` | Platform Owner. Writes require recent MFA |
@@ -464,5 +465,7 @@ The Platform Team gate is separate from Workspace Team. It requires a Clerk Deve
 | Read or change workspace diagnostics restrictions | `GET /api/platform-team/workspace-scopes/:scopeId/permissions` or `PUT /api/platform-team/workspace-scopes/:scopeId/permissions/:permission` | Platform Owner. Writes require recent MFA and a still-active staff grant |
 
 The permissions read returns `eligible` and `restricted` arrays. Supported values are `inbox_review`, `onboarding` and `subscription_support`. Send `restricted: true` to remove an eligible diagnostic and `restricted: false` to restore the role default. Successful writes return `204`. A restriction applies to the staff member and workspace across overlapping grants.
+
+Directory refresh preserves the `brandIds` array and also returns `grants`, an array of `brandId` and ISO `expiresAt` pairs for the same IDs. The latest active grant supplies the deadline when multiple grants overlap. The response uses private, no-store caching and has no workspace names or audit contents. Successful initial directory and setup reads still have their own audit entries.
 
 A delivery retry returns `202` with `status: "queued"`. Provider delivery is verified separately. Keep `404` for a disabled staging gate distinct from `403` for an authenticated request that lacks access.

@@ -105,7 +105,8 @@ async function main() {
   let mfaReads = 0;
   let removeDuringMfaRead = false;
   let targetMemberStatus = "active";
-  let verifiedWorkspaceIds = ["assigned"];
+  const refreshedExpiry = "2030-01-01T02:00:00.123456+00:00";
+  let verifiedWorkspaceGrants = [{ brandId: "assigned", expiresAt: refreshedExpiry, privateLabel: "fixture-secret" }];
   let permissionOptions = { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support", "support_activity"] };
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
@@ -129,8 +130,8 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
-      if (name === "revalidate_platform_workspace_directory") {
-        return { abortSignal: () => ({ data: verifiedWorkspaceIds }) };
+      if (name === "refresh_platform_workspace_grant_expiry") {
+        return { abortSignal: () => ({ data: verifiedWorkspaceGrants }) };
       }
       if (name === "list_platform_workspace_read_restrictions") return { data: permissionOptions };
       if (name === "set_platform_workspace_read_restriction") return { data: args.p_permission === "onboarding" };
@@ -323,17 +324,25 @@ async function main() {
     });
     const validated = await validateDirectory(["assigned", "another-workspace", "assigned"]);
     assert.equal(validated.headers.get("cache-control"), "private, no-store");
-    assert.deepEqual(await validated.json(), { brandIds: ["assigned"] });
+    assert.deepEqual(await validated.json(), {
+      brandIds: ["assigned"], grants: [{ brandId: "assigned", expiresAt: refreshedExpiry }]
+    });
     assert.deepEqual(actorLookups.at(-1), {
-      name: "revalidate_platform_workspace_directory",
+      name: "refresh_platform_workspace_grant_expiry",
       args: { p_actor: "actor", p_brand_ids: ["assigned", "another-workspace"] }
     });
     for (const malformed of [[], "assigned", ["bad/value"], Array(51).fill("assigned")]) {
       assert.equal((await validateDirectory(malformed)).status, 400);
     }
-    verifiedWorkspaceIds = ["unexpected"];
-    assert.equal((await validateDirectory(["assigned"])).status, 503);
-    verifiedWorkspaceIds = null;
+    for (const invalid of [
+      [{ brandId: "unexpected", expiresAt: refreshedExpiry }],
+      [{ brandId: "assigned", expiresAt: "invalid" }],
+      Array(2).fill({ brandId: "assigned", expiresAt: refreshedExpiry })
+    ]) {
+      verifiedWorkspaceGrants = invalid;
+      assert.equal((await validateDirectory(["assigned", "another-workspace"])).status, 503);
+    }
+    verifiedWorkspaceGrants = null;
     assert.equal((await validateDirectory(["assigned"])).status, 403);
     const setup = await fetch(`${base}/workspaces/assigned/setup?actor=spoofed`);
     assert.equal(setup.status, 200);

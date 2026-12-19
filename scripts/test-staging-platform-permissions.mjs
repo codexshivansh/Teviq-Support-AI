@@ -15,6 +15,7 @@ const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
 const wallet = process.argv.includes('--wallet-ledger');
 const fundedUsage = process.argv.includes('--funded-usage');
+const scopeExpiry = process.argv.includes('--scope-expiry');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
 const billingReviewRevocation = process.argv.includes('--billing-review-revocation');
@@ -22,7 +23,7 @@ const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const staffRemoval = process.argv.includes('--staff-removal');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, fundedUsage, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -47,6 +48,7 @@ assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
 assert.ok(!fundedUsage || browserFlow, 'Verify funded usage review in the signed-in browser.');
+assert.ok(!scopeExpiry || browserFlow, 'Verify natural grant expiry in the signed-in browser.');
 assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
@@ -591,6 +593,43 @@ async function verifyFundedUsage({ grant, staffSessionId, button }) {
   console.log('PASS scoped funded usage review, protected evidence, actor audit and same-session grant revocation.');
 }
 
+async function verifyScopeExpiry({ grant, setupPath, staffSessionId, validateDirectory, button }) {
+  const expiryMs = Date.now() + 22000;
+  const response = await api(owner, '/workspace-scopes', 'POST', {
+    ...grant, expiresAt: new Date(expiryMs).toISOString(), evidenceReference: marker + '-expiry'
+  });
+  assert.equal(response.status, 201);
+  const { scopeId } = await response.json();
+  const current = await validateDirectory(staff);
+  assert.equal(current.status, 200);
+  const { grants } = await current.json();
+  assert.deepEqual(grants.map(row => [row.brandId, Date.parse(row.expiresAt)]), [[brand, expiryMs]]);
+
+  const page = staff.page;
+  await page.goto(origin + '/platform/team');
+  const workspace = page.getByRole('listitem').filter({ has: button(page, 'View setup status') });
+  await button(workspace, 'View setup status').click();
+  const detail = page.getByText('Installation unconfirmed', { exact: true });
+  await detail.waitFor();
+  assert.ok(Date.now() < expiryMs, 'The workspace must be visible before the actual deadline.');
+  await workspace.waitFor({ state: 'detached', timeout: 28000 });
+  assert.ok(Date.now() < expiryMs + 4000, 'Directory visibility must end before the next periodic access check.');
+  assert.equal(await detail.count(), 0);
+  await page.getByText('No workspace grants are active.', { exact: true }).waitFor();
+  assert.equal((await api(staff, setupPath)).status, 403);
+  const expired = await validateDirectory(staff);
+  assert.equal(expired.status, 200);
+  assert.deepEqual(await expired.json(), { brandIds: [], grants: [] });
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), staffSessionId);
+
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  const events = (await audit.json()).events.filter(event => event.scopeId === scopeId);
+  assert.ok(events.some(event => event.action === 'workspace.setup.read' && event.actorId === staff.id));
+  assert.ok(events.every(event => event.action !== 'workspace.scope.revoked'));
+  console.log('PASS natural workspace grant expiry, immediate browser concealment and same-session setup denial.');
+}
+
 const express = requireBackend('express');
 const app = express();
 process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
@@ -712,7 +751,9 @@ try {
   const currentDirectory = await validateDirectory(staff);
   assert.equal(currentDirectory.status, 200);
   assert.equal(currentDirectory.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await currentDirectory.json(), { brandIds: [brand] });
+  const { brandIds, grants } = await currentDirectory.json();
+  assert.deepEqual(brandIds, [brand]);
+  assert.deepEqual(grants.map(row => [row.brandId, Date.parse(row.expiresAt)]), [[brand, Date.parse(grant.expiresAt)]]);
   const staffSessionId = await staff.page.evaluate(() => window.Clerk.session.id);
 
   const path = '/workspace-scopes/'+scopeId+'/permissions';
@@ -869,7 +910,7 @@ try {
   }
   const checkedDirectory = await validateDirectory(staff);
   assert.equal(checkedDirectory.status, staffRemoval ? 403 : 200);
-  if (!staffRemoval) assert.deepEqual(await checkedDirectory.json(), { brandIds: [] });
+  if (!staffRemoval) assert.deepEqual(await checkedDirectory.json(), { brandIds: [], grants: [] });
   const afterRevocation = await api(owner, '/audit');
   assert.equal(afterRevocation.status, 200);
   const revokedEvents = (await afterRevocation.json()).events.filter(event =>
@@ -901,6 +942,7 @@ try {
   if (authoritySeparation) await verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId });
   if (wallet) await verifyWalletLedger({ grant, staffSessionId, button });
   if (fundedUsage) await verifyFundedUsage({ grant, staffSessionId, button });
+  if (scopeExpiry) await verifyScopeExpiry({ grant, setupPath, staffSessionId, validateDirectory, button });
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
