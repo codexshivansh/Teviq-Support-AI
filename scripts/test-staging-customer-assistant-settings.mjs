@@ -18,10 +18,11 @@ const analyticsRevocation = process.argv.includes('--analytics-revocation');
 const deliveryReview = process.argv.includes('--delivery-review');
 const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation');
 const playgroundRevocation = process.argv.includes('--playground-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation].filter(Boolean).length <= 1,
+const memberRemoval = process.argv.includes('--member-removal');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation', '--member-removal'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -698,6 +699,67 @@ async function verifyInvitationHistory() {
   console.log('PASS hosted invitation lifecycle, owner-only history, keyboard pagination and fresh history on reopening.');
 }
 
+async function verifyMemberRemoval() {
+  const invitations = '/' + brand + '/invitations';
+  const pending = await api(owner, invitations, 'POST', {
+    email: 'pending-' + tag + '@example.com', role: 'agent', delivery: 'manual'
+  });
+  assert.equal(pending.status, 201);
+  const { invitationId } = await pending.json();
+  assert.match(invitationId, /^[a-f0-9-]{36}$/);
+  assert.equal((await api(admin, path)).status, 200);
+  const { page } = owner;
+  const remove = page.getByRole('button', { name: 'Remove', exact: true });
+  const confirmation = page.getByRole('group', { name: 'Remove member access?', exact: true });
+  const keep = confirmation.getByRole('button', { name: 'Keep member', exact: true });
+  const confirm = confirmation.getByRole('button', { name: 'Confirm removal', exact: true });
+  const capacity = page.getByText('2 active · 1 reserved · 0 available of 3', { exact: true });
+  const review = page.getByRole('link', { name: 'Review plans and payment', exact: true });
+  const focusIsOn = locator => locator.evaluate(node => document.activeElement === node);
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate(({ brand, theme }) => {
+      localStorage.setItem('teviq:selectedBrandId', brand);
+      localStorage.setItem('teviq:theme', theme);
+    }, { brand, theme });
+    await page.goto(origin + '/settings');
+    await capacity.waitFor();
+    await page.getByText('Starter plan', { exact: true }).waitFor();
+    await review.waitFor();
+    assert.equal(await review.getAttribute('href'), '/billing');
+    assert.equal(await page.evaluate(() => document.documentElement.classList.contains('dark')), theme === 'dark');
+    assert.equal(await capacity.evaluate(node => {
+      const panel = node.closest('section');
+      return panel.getBoundingClientRect().right <= innerWidth && panel.scrollWidth <= panel.clientWidth + 1;
+    }), true, 'The workspace team panel fits a 320 px viewport.');
+    const role = page.getByRole('combobox', { name: 'Role', exact: true });
+    await role.selectOption('viewer');
+    assert.equal(await role.evaluate(node => document.getElementById(node.getAttribute('aria-describedby')).textContent),
+      'Reads Knowledge or Analytics when the owner explicitly allows access.');
+    await remove.press('Enter');
+    assert.equal(await focusIsOn(keep), true);
+    await page.keyboard.press('Escape');
+    await confirmation.waitFor({ state: 'detached' });
+    assert.equal(await focusIsOn(remove), true);
+    assert.equal((await api(admin, path)).status, 200);
+  }
+  await remove.press('Enter');
+  await page.keyboard.press('Tab');
+  assert.equal(await focusIsOn(confirm), true);
+  await page.keyboard.press('Enter');
+  await page.getByText('Member removed.', { exact: true }).waitFor();
+  await page.getByText('1 active · 1 reserved · 1 available of 3', { exact: true }).waitFor();
+  assert.equal(await focusIsOn(page.getByRole('heading', { name: 'Members', exact: true })), true);
+  assert.equal(await review.count(), 0);
+  assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await api(admin, path)).status, 403);
+  const audit = await api(owner, '/' + brand + '/member-audit');
+  assert.equal(audit.status, 200);
+  const removals = (await audit.json()).events.filter(event => event.member_user_id === admin.id && event.new_status === 'removed');
+  assert.deepEqual(removals.map(event => [event.previous_status, event.actor_user_id]), [['active', owner.id]]);
+  const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
+  console.log('PASS hosted verified plan, full seat guidance, keyboard removal, same-session denial and audit with ' + assets + '.');
+}
+
 
 async function verifyOwnerPanelRevocation() {
   const pendingEmail = 'synthetic-pending@example.com';
@@ -987,7 +1049,7 @@ try {
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
     values ('${subscription}','${brand}','${billingOwnerRevocation ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    ${invitationHistory || knowledgeAccess || analyticsRevocation || billingOwnerRevocation ? `
+    ${invitationHistory || knowledgeAccess || analyticsRevocation || billingOwnerRevocation || memberRemoval ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
         ${analyticsRevocation ? `plan_version='growth-test-v1',amount_paise=319900,features='["widget","whatsapp","instagram"]',`
           : knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
@@ -1021,6 +1083,7 @@ try {
   else if (deliveryReview) await verifyDeliveryReview();
   else if (billingOwnerRevocation) await verifyBillingOwnerRevocation();
   else if (playgroundRevocation) await verifyPlaygroundRevocation();
+  else if (memberRemoval) await verifyMemberRemoval();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));

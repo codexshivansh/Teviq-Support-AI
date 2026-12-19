@@ -3,6 +3,7 @@ const { rateLimit } = require("express-rate-limit");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
+const { plans } = require("../services/billingCatalog.service");
 const { createAssistantSettingsHandler, assistantSettingsAuditEvents, workspaceIdPattern } =
   require("../controllers/assistantSettings.controller");
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -154,6 +155,9 @@ function createWorkspaceTeamRouter({
       if (typeof data?.ownerUserId !== "string" || !Array.isArray(data.members)) {
         return res.status(503).json({ error: "workspace_access_unavailable" });
       }
+      const paidEntitlements = data.paidEntitlements;
+      const plan = paidEntitlements && plans.find(item => item.id === paidEntitlements.planVersion);
+      if (plan) return res.json({ ...data, paidEntitlements: { ...paidEntitlements, planName: plan.name } });
       return res.json(data);
     } catch {
       return res.status(503).json({ error: "workspace_access_unavailable" });

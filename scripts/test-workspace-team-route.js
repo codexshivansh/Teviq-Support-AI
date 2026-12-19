@@ -46,6 +46,7 @@ async function main() {
   const workspaces = [{ brand_id: "one", brand_name: "One", role: "agent" }];
   let issuedHash;
   let invitationPlanChanged = false;
+  let paidEntitlements;
   let calls = 0;
   let rpcUnavailable = false;
   let transferContext = null;
@@ -220,7 +221,7 @@ async function main() {
         if (name === "workspace_team_roster") {
           assert.equal(args.p_user_id, "verified-user");
           return { data: args.p_brand_id === "owned"
-            ? { ownerUserId: "verified-user", members: [] }
+            ? { ownerUserId: "verified-user", members: [], paidEntitlements }
             : null };
         }
         assert.equal(name, "list_workspace_team_access");
@@ -252,6 +253,14 @@ async function main() {
     assert.equal(roster.status, 200);
     assert.equal(roster.headers.get("cache-control"), "private, no-store");
     assert.deepEqual(await roster.json(), { ownerUserId: "verified-user", members: [] });
+    paidEntitlements = { planVersion: "starter-test-v1", seatLimit: 3, customPermissions: false, advancedAnalytics: false };
+    const paidRoster = await fetch(rosterUrl("owned"), { headers: { "x-test-session": "clerk" } });
+    assert.equal(paidRoster.status, 200);
+    assert.deepEqual((await paidRoster.json()).paidEntitlements, { ...paidEntitlements, planName: "Starter" });
+    paidEntitlements = { ...paidEntitlements, planVersion: "unknown-version" };
+    const unknownRoster = await fetch(rosterUrl("owned"), { headers: { "x-test-session": "clerk" } });
+    assert.equal(unknownRoster.status, 200);
+    assert.deepEqual((await unknownRoster.json()).paidEntitlements, paidEntitlements);
     assert.equal((await fetch(rosterUrl("other"), {
       headers: { "x-test-session": "clerk" }
     })).status, 403);
@@ -348,7 +357,7 @@ async function main() {
     assert.equal((await request("clerk")).status, 503);
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
-    assert.equal(calls, 21);
+    assert.equal(calls, 23);
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
