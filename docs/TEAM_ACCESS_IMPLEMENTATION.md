@@ -826,3 +826,7 @@ Guarded dashboard `a04aa73` and hosted `2b2d3b7` denied the former owner in the 
 The hosted owner-change case passed again on `395b766` after wallet analytics moved to a single database snapshot. The outgoing owner's original session received HTTP 403, the incoming owner's report stayed private, and financial attribution and wallet balance were preserved. [Wallet reporting evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md)
 
 Render `8005a36` and guarded dashboard `a04aa73` repeated that owner-change scenario after wallet summary moved to a single snapshot. Former-owner requests returned HTTP 403, the successor saw the exact balance, and the synthetic ledger and historical payer stayed intact. All 46 isolated Team SQL fixtures passed, including the wallet summary and verified grace cutoff.
+
+### Final access before funded reply delivery
+
+Migration `20261219231300` and Render `fc1b2c4` require a staged automated WhatsApp or Instagram worker to recheck the exact conversation's human takeover and billing entitlement when it claims the saved reply for delivery. Controlled worker and isolated database cases verified saved-reply recovery, lease ownership, exact grace and reply-window cutoff, and rejection after handoff or a changed workspace connection. The Website Playground returned a funded reply, with its permission check and billing deadline applied before response. Manual replies still use their distinct workspace and provider checks. Actual Meta delivery remains open under G1-09.
