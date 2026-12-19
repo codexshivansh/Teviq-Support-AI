@@ -80,10 +80,6 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('rollback');
  console.log('PASS Website, WhatsApp and Instagram grace require verified failure, prepaid capacity and entitlement at delivery');
  await db.exec(fs.readFileSync('supabase/migrations/20261217233206_retain_verified_grace_expiry_evidence.sql','utf8'));
- await db.exec('begin');
- await db.exec(fs.readFileSync('scripts/test-workspace-grace-retention.sql','utf8'));
- await db.exec('rollback');
- console.log('PASS workspace retention follows verified grace cutoff across retries, plan transitions and reactivation');
  for (const name of [
   '0017_add_widget_welcome_and_quick_replies.sql',
   '0018_add_widget_input_placeholder.sql',
@@ -139,6 +135,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261219225200_read_wallet_usage_analytics.sql', 'utf8'));
  await db.exec(fs.readFileSync('scripts/test-workspace-wallet-analytics.sql', 'utf8'));
  console.log('PASS wallet analytics exact funding, tenant and owner scope, range, service-only access and inconsistent data rejection');
+ for(const name of ['20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
+  '20261217210314_close_uncredited_manual_wallet_refunds.sql','20261219230100_read_wallet_summary_snapshot.sql']){
+  await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
+ await db.exec(fs.readFileSync('scripts/test-workspace-wallet-summary.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-workspace-grace-retention.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS wallet summary and retention use exact balances, caps, current owner, verified grace and its cutoff');
  await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));

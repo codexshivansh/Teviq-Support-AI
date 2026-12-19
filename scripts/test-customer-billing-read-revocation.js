@@ -26,7 +26,6 @@ const renewal = {
 const rows = {
   billing_mandate_replacements: renewal,
   billing_subscription_payments: period,
-  ai_credit_accounts: { available_subpaise: '125000000', reserved_subpaise: '0' },
   ai_spending_policies: { daily_cap_subpaise: null, cycle_cap_subpaise: null, business_timezone: 'Asia/Kolkata' }
 };
 let workspaceOwner = 'payer';
@@ -49,8 +48,6 @@ const db = {
       eq(key, value) { filters.set(key, value); return this; },
       order() { return this; },
       limit() { return this; },
-      lte() { return this; },
-      gt() { return this; },
       is() { return this; },
       maybeSingle() { return this; },
       then(resolve, reject) {
@@ -62,7 +59,6 @@ const db = {
             : ownerFilter === workspaceOwner && filters.get('workspace.is_active') === true;
           row = filters.get('brand_id') === 'fixture' && authorized ? { ...subscription } : null;
         }
-        if (table === 'ai_wallet_recharges' && !filters.has('review_required')) row = [];
         return read(table, row).then(resolve, reject);
       }
     };
@@ -72,9 +68,9 @@ const db = {
       data: args.p_brand_id === 'fixture' && args.p_user_id === workspaceOwner ? 'owner' : null,
       error: roleError
     });
-    if (name === 'recent_wallet_usage_alerts') {
-      assert.equal(args.p_owner, 'payer', 'Wallet history retains the historical payer.');
-      return Promise.resolve({ data: [], error: null });
+    if (name === 'read_wallet_summary_snapshot') {
+      assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner,p_team_scope:true});
+      return read(name,{balance:{availableSubpaise:'125000000',reservedSubpaise:'0'}});
     }
     if (name === 'read_wallet_usage_analytics') {
       assert.deepEqual(args, {
@@ -125,7 +121,7 @@ billing.dependencies = () => ({
     ['/subscriptions/fixture/renewal', 'billing_mandate_replacements', ['renewal', 'providerSubscriptionId'], 'sub_replacement'],
     ['/subscriptions/fixture/plan-change-quote?targetPlanId=standard-test-v1', 'billing_subscription_payments', ['quote', 'currency'], 'INR'],
     ['/subscriptions/fixture/spending-caps', 'ai_spending_policies', ['spendingCaps', 'business_timezone'], 'Asia/Kolkata'],
-    ['/wallet/fixture/summary', 'ai_credit_accounts', ['wallet', 'balance', 'availableSubpaise'], '125000000'],
+    ['/wallet/fixture/summary', 'read_wallet_summary_snapshot', ['wallet', 'balance', 'availableSubpaise'], '125000000'],
     ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'totalTokens'], '12'],
     ['/subscriptions/fixture/renewal/recovery', 'provider_invoice', ['checkoutUrl'], recoveryUrl]
   ];
@@ -165,7 +161,7 @@ billing.dependencies = () => ({
     }
 
     workspaceOwner = 'payer';
-    pendingRead = { name: 'ai_credit_accounts', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    pendingRead = { name: 'read_wallet_summary_snapshot', entered: Promise.withResolvers(), release: Promise.withResolvers() };
     const unreadableOwner = fetch(url + '/wallet/fixture/summary', { signal: AbortSignal.timeout(5000) });
     try {
       await Promise.race([pendingRead.entered.promise, unreadableOwner.then(() => {

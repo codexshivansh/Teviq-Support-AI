@@ -18,6 +18,7 @@ declare
   first_failure timestamptz;
   grace_end timestamptz;
   preview jsonb;
+  wallet_preview jsonb;
   expected_status text;
 begin
   if has_function_privilege('anon','public.workspace_retention_preview(text,text)','execute')
@@ -104,8 +105,25 @@ begin
       end if;
     end if;
 
+    if scenario='current-grace' then
+      insert into public.ai_spending_policies(brand_id,daily_cap_subpaise,cycle_cap_subpaise,business_timezone)
+        values(brand,700,900,'Asia/Kolkata');
+    end if;
+
     set local role service_role;
     preview := public.workspace_retention_preview(brand,owner_id);
+    wallet_preview := public.read_wallet_summary_snapshot(brand,owner_id,false);
+    if wallet_preview->'balance'->>'availableSubpaise' is distinct from '1000'
+      or wallet_preview->>'mode' is distinct from
+        (case scenario when 'current-grace' then 'grace' when 'renewed' then 'active' else 'inactive' end)
+      or wallet_preview->'prepaidUsageEligible' is distinct from to_jsonb(scenario in ('current-grace','renewed'))
+    then raise exception 'Wallet eligibility or preserved credit was incorrect for %: %', scenario, wallet_preview; end if;
+    if scenario='current-grace' and (
+      wallet_preview->'cycle' is distinct from 'null'::jsonb
+      or (wallet_preview->>'graceEndsAt')::timestamptz is distinct from grace_end
+      or wallet_preview->'spendingCapacity'->>'dailyRemainingSubpaise' is distinct from '700'
+      or wallet_preview->'spendingCapacity'->>'cycleRemainingSubpaise' is distinct from '900'
+    ) then raise exception 'Grace exposed expired included tokens or dropped the spending caps'; end if;
     if public.workspace_retention_preview(brand,owner_id || '-foreign') is not null
       or public.billing_grace_eligible(brand,'instagram') is distinct from (scenario='current-grace')
       or not exists (select 1 from public.ai_credit_accounts a where a.brand_id=brand and a.available_subpaise=1000
