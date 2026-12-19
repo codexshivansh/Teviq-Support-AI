@@ -12,10 +12,11 @@ const invitationHistory = process.argv.includes('--invitation-history');
 const structuredKnowledge = process.argv.includes('--structured-knowledge');
 const knowledgeDocuments = process.argv.includes('--knowledge-documents');
 const ownerPanel = process.argv.includes('--owner-panel-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, ownerPanel].filter(Boolean).length <= 1,
+const conversationRevocation = process.argv.includes('--conversation-revocation');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, ownerPanel, conversationRevocation].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--owner-panel-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--owner-panel-revocation', '--conversation-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -78,7 +79,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/sign-in','/login'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -136,6 +137,53 @@ async function listDocumentFiles() {
   const { data, error } = await documentBucket.list(brand, { limit: 100 });
   assert.ok(!error, 'Could not verify the synthetic storage prefix.');
   return data.map(row => row.name);
+}
+
+async function verifyConversationRevocation() {
+  const memberPath = '/' + brand + '/members/' + admin.id;
+  const conversationApi = (account, suffix, method = 'GET', body) =>
+    api(account, '/' + brand + suffix, method, body, '/api/conversations');
+  const { page } = admin;
+  await page.setViewportSize({ width: 1440, height: 920 });
+  await page.addInitScript(() => {
+    let hidden = false;
+    Object.defineProperty(document, 'hidden', { get: () => hidden });
+    window.setTestInboxVisibility = value => {
+      hidden = value;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  await page.goto(origin + '/conversations');
+  const first = page.getByLabel('Conversation with qa-first', { exact: true });
+  const second = page.getByRole('button', { name: /qa-second/ });
+  await page.getByRole('button', { name: /qa-first/ }).click();
+  await first.getByText(/First synthetic transcript/).waitFor();
+  await page.evaluate(() => window.setTestInboxVisibility(true));
+  await first.waitFor({ state: 'detached' });
+  assert.equal(await page.getByText(/First synthetic transcript/).count(), 0);
+
+  const unassign = await conversationApi(owner, '/widget/qa-first/assignment', 'PUT', { assigneeId: null });
+  assert.equal(unassign.status, 204);
+  const remaining = await conversationApi(admin, '?scope=mine');
+  assert.equal(remaining.status, 200);
+  assert.deepEqual((await remaining.json()).conversations.map(row => row.customerId), ['qa-second']);
+  await page.evaluate(() => window.setTestInboxVisibility(false));
+  await second.waitFor();
+  await page.getByText('Select a conversation', { exact: true }).waitFor();
+  assert.equal(await first.count(), 0);
+  await second.click();
+  await page.getByLabel('Conversation with qa-second', { exact: true })
+    .getByText(/Second synthetic transcript/).waitFor();
+
+  const suspended = await api(owner, memberPath + '/status', 'PATCH', { status: 'suspended' });
+  assert.equal(suspended.status, 204);
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await conversationApi(admin, '?scope=mine')).status, 403);
+  await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await page.getByRole('alert').getByText('Workspace conversation access is unavailable.', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Second synthetic transcript/).count(), 0);
+  const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
+  console.log('PASS staging Website inbox concealment, assignment revocation, clean selection and same-session suspension with ' + assets + '.');
 }
 
 async function verifyKnowledgeDocuments() {
@@ -547,7 +595,12 @@ try {
     insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
     values ('${owner.id}','${brand}','${brand}-provisioner');
     ${invitationHistory ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
-    values ('${brand}','${admin.id}','admin','active');`}
+    values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : 'admin'}','active');`}
+    ${conversationRevocation ? `insert into public.chat_logs(brand_id,customer_id,channel,message)
+      values ('${brand}','qa-first','widget','First synthetic transcript'),
+             ('${brand}','qa-second','widget','Second synthetic transcript');
+      insert into public.conversation_handoffs(brand_id,customer_id,channel,assigned_user_id)
+      values ('${brand}','qa-first','widget','${admin.id}'), ('${brand}','qa-second','widget','${admin.id}');` : ''}
     insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
     values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
@@ -572,6 +625,7 @@ try {
   else if (structuredKnowledge) await verifyStructuredKnowledge();
   else if (knowledgeDocuments) await verifyKnowledgeDocuments();
   else if (ownerPanel) await verifyOwnerPanelRevocation();
+  else if (conversationRevocation) await verifyConversationRevocation();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -604,6 +658,9 @@ try {
           delete from public.knowledge_documents where brand_id='${brand}';` : ''}
         ${structuredKnowledge ? `delete from public.knowledge_chunks where brand_id='${brand}';
         delete from public.structured_knowledge where brand_id='${brand}';` : ''}
+        ${conversationRevocation ? `delete from public.conversation_handoff_actions where brand_id='${brand}';
+        delete from public.conversation_handoffs where brand_id='${brand}';
+        delete from public.chat_logs where brand_id='${brand}';` : ''}
         delete from public.workspace_team_invitations where brand_id='${brand}';
         delete from public.customer_assistant_settings_audit where brand_id='${brand}';
         delete from public.workspace_team_member_audit where brand_id='${brand}';
