@@ -16,6 +16,8 @@ These rules describe the staged Team paths. The public Website chat is a custome
 | View Analytics and shared AI usage | Yes | Yes by default | Yes by default | Denied | Delegated read only | Operational role and eligible read override. Team usage excludes provider costs |
 | View advanced team activity reports | Eligible | Eligible | Eligible | Denied | Denied | Active paid Growth entitlement and current Analytics access |
 | Configure operational settings and use AI Playground | Yes | Yes | Denied | Denied | Denied | Current operational role, plus existing AI admission for test requests |
+| Edit AI support tone and sales reply language | Yes | Yes | Denied | Denied | Denied | Current operational role, active workspace, and matching version shared with scoped Platform editors |
+| Read assistant settings change history | Yes | Denied | Denied | Denied | Denied | Current workspace owner. Customer changes show the actor and role. Platform changes show Teviq Platform. |
 | Read channel status | Yes | Yes | Yes | Yes | Denied | Workspace role |
 | Connect or disconnect channels and confirm installation or live setup | Yes | Denied | Denied | Denied | Denied | Current owner authority and applicable entitlements |
 | Confirm an AI Playground test | Yes | Yes | Denied | Denied | Denied | Operational role rechecked inside the setup mutation |

@@ -18,7 +18,7 @@ declare
   cycle_id uuid;
   reservation_id uuid;
   replacement_id uuid;
-  checkout_created timestamptz;
+  authorized_at timestamptz;
   checkout_expires timestamptz;
   mandate_expires timestamptz;
   disabled_by_expected text;
@@ -69,12 +69,14 @@ begin
     perform public.post_wallet_credit(gen_random_uuid(),brand,'synthetic-revocation-balance:' || suffix,100000000);
     if public.claim_wallet_auto_topup_registration(consent_id,brand,owner_id,15000,10000,'qa-v1',1800,11800,25000,
        'wallet-auto-topup-v1') <> 'claimed' then raise exception 'Unable to prepare consent'; end if;
-    select created_at,checkout_expires_at,mandate_expires_at into strict checkout_created,checkout_expires,mandate_expires
+    select checkout_expires_at,mandate_expires_at into strict checkout_expires,mandate_expires
       from public.ai_wallet_auto_topup_registrations registration where registration.consent_id=fixture.consent_id;
     perform public.bind_wallet_auto_topup_registration_link(consent_id,brand,owner_id,'inv_WalletAuthorization' || suffix,
       'order_WalletAuthorization' || suffix,customer,checkout_expires,mandate_expires,11800);
+    -- Provider authorization follows the consent and checkout bind, even across a clock-second boundary.
+    authorized_at := date_trunc('second', clock_timestamp());
     perform public.bind_verified_wallet_auto_topup_authorization(consent_id,brand,owner_id,'INR',customer,token,
-      'pay_WalletAuthorization' || suffix,11800,checkout_created,mandate_expires);
+      'pay_WalletAuthorization' || suffix,11800,authorized_at,mandate_expires);
     insert into public.ai_wallet_auto_topup_reservations(id,brand_id,consent_id,cycle_id,currency,net_paise,tax_paise,
       reserved_at,provider_order_id,provider_order_bound_at,notice_create_claimed_at,notice_payment_after,
       provider_notice_id,notice_delivered_at,notice_verified_at)

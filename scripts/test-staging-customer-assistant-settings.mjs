@@ -1,0 +1,232 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const localAssets = process.argv.includes('--local-assets');
+assert.ok(process.argv.slice(2).every(arg => arg === '--local-assets'), 'Use --local-assets for the guarded local build or omit it for the canonical Preview.');
+const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
+const token = process.env.VERCEL_OIDC_TOKEN;
+assert.ok(dashboard && token, 'Use a dashboard checkout and its Preview OIDC token.');
+const fromRepo = createRequire(repo + '/package.json');
+const { chromium } = createRequire(dashboard + '/package.json')('playwright');
+const env = fromRepo('dotenv').parse(readFileSync(repo + '/.env.staging'));
+const ref = 'eqhuiejxacgjmgrbubgw';
+assert.ok(fromRepo('./config/env').isBillingTestDatabaseConfigured(env));
+assert.equal(new URL(env.ISOLATED_TEST_SUPABASE_URL).origin, 'https://' + ref + '.supabase.co');
+const db = new URL(env.DATABASE_URL);
+assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
+  (db.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(db.username).endsWith('.' + ref)));
+assert.match(env.CLERK_SECRET_KEY, /^sk_test_/);
+const origin = 'https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app';
+const backend = 'https://teviq-support-ai-staging.onrender.com';
+const health = await (await fetch(backend + '/health')).json();
+assert.equal(health.environment, 'staging');
+assert.equal(health.service, 'teviq-support-ai-backend');
+assert.equal(health.ok, true);
+if (localAssets) {
+  const html = readFileSync(resolve(dashboard, 'dist/index.html'), 'utf8');
+  assert.match(html, /\/assets\/[^"']+\.js/, 'Build the guarded dashboard before using local assets.');
+}
+const clerk = await fetch('https://api.clerk.com/v1/instance', {
+  headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY }
+});
+assert.equal(clerk.status, 200);
+const instance = await clerk.json();
+assert.equal(instance.id, 'ins_3FpCZAHvYPBc3Gjm4EY0qltvale');
+assert.equal(instance.environment_type, 'development');
+
+function sql(statement) {
+  const result = spawnSync('psql', ['-X', '-w', '-v', 'ON_ERROR_STOP=1'], {
+    input: "begin; set local statement_timeout='12s';\n" + statement + '\ncommit;',
+    env: { ...process.env, PGHOST: db.hostname, PGPORT: db.port || '5432',
+      PGUSER: decodeURIComponent(db.username), PGPASSWORD: decodeURIComponent(db.password), PGDATABASE: db.pathname.slice(1),
+      PGSSLMODE:'require', PGCONNECT_TIMEOUT:'10' },
+    encoding:'utf8', timeout:24000
+  });
+  if (result.status !== 0) throw Error('Isolated customer assistant fixture failed: ' +
+    'check the isolated database connection and fixture schema.');
+}
+
+const tag = randomUUID();
+const brand = 'qa-customer-assistant-hosted-' + tag;
+const subscription = randomUUID();
+const browser = await chromium.launch({ executablePath: process.env.TEVIQ_QA_BROWSER_PATH });
+const accounts = [];
+let owner;
+let admin;
+let seeded = false;
+
+async function enroll(email) {
+  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  page.setDefaultTimeout(15000);
+  const account = { page, email };
+  accounts.push(account);
+  await page.route(origin + '/**', route => route.continue({
+    headers: { ...route.request().headers(), 'x-vercel-trusted-oidc-idp-token': token }
+  }));
+  if (localAssets) await page.route(origin + '/**', async route => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') return route.fallback();
+    if (request.isNavigationRequest() && ['/','/settings','/sign-in','/login'].includes(pathname))
+      return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
+    if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
+      return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
+    return route.fallback();
+  });
+  await page.goto(origin);
+  await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client);
+  try {
+    await page.evaluate(async identifier => {
+      const c = window.Clerk;
+      const signIn = await c.client.signIn.create({ identifier });
+      const factor = signIn.supportedFirstFactors.find(item => item.strategy === 'email_code');
+      await signIn.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
+      const result = await signIn.attemptFirstFactor({ strategy: 'email_code', code: '424242' });
+      if (result.status !== 'complete') throw Error('Unexpected QA account second-factor setup');
+      await c.setActive({ session: result.createdSessionId });
+    }, email);
+  } catch (error) {
+    if (!error.message.includes('Execution context was destroyed')) throw error;
+  }
+  await page.waitForFunction(() => window.Clerk?.user?.id);
+  const identity = await page.evaluate(() => ({
+    id:window.Clerk.user.id, sid:window.Clerk.session.id,
+    email:window.Clerk.user.primaryEmailAddress.emailAddress
+  }));
+  Object.assign(account, identity);
+  assert.match(identity.id,/^user_[A-Za-z0-9]+$/);
+  assert.match(identity.sid,/^sess_[A-Za-z0-9]+$/);
+  assert.equal(identity.email,email);
+  return account;
+}
+
+async function api(account, path, method = 'GET', body) {
+  const jwt = await account.page.evaluate(() => window.Clerk.session.getToken());
+  return fetch(backend + '/api/workspace-team' + path, {
+    method, headers:{ Authorization:'Bearer '+jwt, Origin:origin, 'Content-Type':'application/json' },
+    body:body === undefined ? undefined : JSON.stringify(body)
+  });
+}
+const path = '/' + brand + '/assistant-settings';
+
+try {
+  owner = await enroll('teviq.platform.mfa+clerk_test@example.com');
+  admin = await enroll('teviq.transfer.recipient+clerk_test@example.com');
+  assert.notEqual(owner.id,admin.id);
+  sql(`
+    insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+    values ('${brand}','Customer Assistant QA','fashion','English',true);
+    insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+    values ('${owner.id}','${brand}','${brand}-provisioner');
+    insert into public.workspace_team_members(brand_id,user_id,role,status)
+    values ('${brand}','${admin.id}','admin','active');
+    insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+      amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
+    values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
+      99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
+    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+    select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
+      'trial',100000 from public.billing_subscriptions where id='${subscription}';`);
+  seeded = true;
+
+  const [ownerInitial, adminInitial] = await Promise.all([api(owner,path),api(admin,path)]);
+  assert.equal(ownerInitial.status,200);
+  assert.equal(ownerInitial.headers.get('cache-control'),'private, no-store');
+  assert.equal(adminInitial.status,200);
+  assert.deepEqual(await adminInitial.json(),await ownerInitial.json());
+  assert.equal((await api(admin,path+'/audit')).status,403);
+  assert.equal((await api(admin,'/' + brand + '-elsewhere/assistant-settings')).status,403);
+
+  async function open(account) {
+    await account.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId',id),brand);
+    await account.page.goto(origin + '/settings');
+    const edit = account.page.getByRole('button',{name:'Edit assistant settings',exact:true});
+    await edit.waitFor();
+    await edit.click();
+    const section = account.page.getByRole('region',{name:'Assistant settings',exact:true});
+    await section.getByLabel('AI support reply tone',{exact:true}).waitFor();
+    return section;
+  }
+
+  const [ownerPanel,adminPanel] = await Promise.all([open(owner),open(admin)]);
+  const save = panel => panel.getByRole('button',{name:'Save assistant settings',exact:true});
+  const tone = panel => panel.getByLabel('AI support reply tone',{exact:true});
+  const language = panel => panel.getByLabel('Sales reply language',{exact:true});
+  await tone(ownerPanel).selectOption('friendly');
+  await tone(adminPanel).selectOption('formal');
+  await language(adminPanel).selectOption('Hindi');
+  await save(adminPanel).click();
+  await adminPanel.getByText('Assistant settings saved.',{exact:true}).waitFor();
+  await save(ownerPanel).click();
+  await ownerPanel.getByRole('alert').filter({hasText:'Someone changed these settings.'}).waitFor();
+  await ownerPanel.getByRole('button',{name:'Reload assistant settings',exact:true}).click();
+  await tone(ownerPanel).waitFor();
+  assert.equal(await tone(ownerPanel).inputValue(),'formal');
+  assert.equal(await language(ownerPanel).inputValue(),'Hindi');
+
+  await ownerPanel.getByRole('button',{name:'View change history',exact:true}).click();
+  const history = ownerPanel.getByRole('region',{name:'Assistant settings change history',exact:true});
+  await history.getByText('Reply tone changed from Default to Formal.',{exact:true}).waitFor();
+  await history.getByText('Sales reply language changed from English to Hindi.',{exact:true}).waitFor();
+  assert.equal(await adminPanel.getByRole('button',{name:'View change history',exact:true}).count(),0);
+  const audit = await api(owner,path+'/audit');
+  assert.equal(audit.status,200);
+  const { events } = await audit.json();
+  assert.equal(events.length,1);
+  assert.equal(events[0].actorId,admin.id);
+  assert.equal(events[0].actorRole,'admin');
+
+  await tone(adminPanel).selectOption('friendly');
+  const revoke = await api(owner,'/' + brand + '/members/' + admin.id + '/status','PATCH',{status:'suspended'});
+  assert.equal(revoke.status,204);
+  const denied = await api(admin,path,'PATCH',{version:1,replyTone:'friendly'});
+  assert.equal(denied.status,403);
+  assert.equal((await api(admin,path)).status,403);
+  if (await save(adminPanel).isVisible()) await save(adminPanel).click();
+  await tone(adminPanel).waitFor({ state:'detached' });
+  assert.deepEqual(await (await api(owner,path)).json(), {
+    brandId:brand,replyTone:'formal',salesLanguage:'Hindi',version:1
+  });
+  const assetSource = localAssets ? 'guarded local assets' : 'canonical Preview assets';
+  console.log('PASS Customer Team settings, conflict, owner audit and same-session revocation with ' + assetSource + '.');
+} catch (error) {
+  console.error(error.stack?.split('\n').slice(0,12).join('\n'));
+  process.exitCode=1;
+} finally {
+  try {
+    if (seeded) {
+      sql(`
+        delete from public.customer_assistant_settings_audit where brand_id='${brand}';
+        delete from public.workspace_team_member_audit where brand_id='${brand}';
+        delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
+        delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${subscription}';
+        delete from public.billing_subscriptions where brand_id='${brand}' and id='${subscription}';
+        delete from public.client_workspace_owners where brand_id='${brand}' and owner_user_id='${owner.id}';
+        delete from public.brands where id='${brand}';`);
+      console.log('Synthetic customer settings workspace and audit fixtures removed.');
+    }
+  } finally {
+    try {
+      const cleanup = await Promise.allSettled(accounts.map(async ({ page, sid }) => {
+        const sessionId = sid ?? await page.evaluate(() => window.Clerk?.session?.id);
+        if (!sessionId) return;
+        assert.match(sessionId, /^sess_[A-Za-z0-9]+$/);
+        const response = await fetch('https://api.clerk.com/v1/sessions/' + sessionId + '/revoke', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY }
+        });
+        assert.ok(response.ok, 'Could not revoke the synthetic Clerk session.');
+        assert.equal((await response.json()).status, 'revoked');
+      }));
+      assert.ok(cleanup.every(result => result.status === 'fulfilled'), 'Synthetic Clerk session cleanup failed.');
+      console.log('Synthetic Clerk sessions revoked.');
+    } finally {
+      await browser.close();
+    }
+  }
+}
