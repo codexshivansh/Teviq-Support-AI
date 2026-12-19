@@ -231,6 +231,7 @@ try {
     }
     await button(staffPage, 'View setup status').click();
     await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
+    await staffPage.getByText('Needs attention', { exact: true }).waitFor();
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
     await button(grantRow, 'Manage permissions').click();
   }
@@ -262,6 +263,7 @@ try {
     await button(staffPage, 'Refresh setup status').click();
     await staffPage.getByRole('alert').filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
     assert.equal(await staffPage.getByText('Installation unconfirmed', { exact: true }).count(), 0);
+    assert.equal(await staffPage.getByText('Needs attention', { exact: true }).count(), 0);
     await button(ownerPage, 'Refresh audit history').click();
     for (const event of ['Workspace read access restricted', 'Workspace read access restored', 'Workspace access revoked']) {
       await ownerPage.getByText(event, { exact: true }).waitFor();
