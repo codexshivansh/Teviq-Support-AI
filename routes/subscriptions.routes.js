@@ -143,8 +143,9 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
    p_brand:req.params.brandId,p_actor:req.auth.userId,p_daily:body.dailyCapSubpaise,
    p_cycle:body.cycleCapSubpaise,p_timezone:body.businessTimezone
   };
-  if(isWorkspaceTeamMode() && workspaceTransferEnabled(process.env,req.params.brandId)){
+  if(isWorkspaceTeamMode()){
    const policy=await service.result(db.rpc('update_workspace_owner_spending_caps',args));
+   await assertCurrentBillingOwner(db,{brandId:args.p_brand,userId:args.p_actor});
    if(!policy?.brand_id)return res.sendStatus(404);
    const {daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at}=policy;
    return res.json({spendingCaps:{daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at}});
@@ -157,7 +158,10 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
    .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
    .eq('brand_id',req.params.brandId).single());
   return res.json({spendingCaps:policy});
- }catch{return res.status(503).json({message:'Could not save spending caps.'});}
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  return res.status(503).json({message:'Could not save spending caps.'});
+ }
 });
 router.get('/:brandId/payments',async(req,res)=>{
  const teamMode=isWorkspaceTeamMode();

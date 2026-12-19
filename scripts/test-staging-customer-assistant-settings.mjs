@@ -345,16 +345,37 @@ async function verifyBillingOwnerRevocation() {
     await admin.page.goto(origin + '/billing');
     await balanceOn(admin.page).waitFor();
     assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+    assert.equal((await billing(admin, '/spending-caps')).status, 200);
+    sql(`do $$ begin
+      if exists (select 1 from public.ai_spending_policy_audit where brand_id='${brand}') then
+        raise exception 'The former owner wrote spending caps';
+      end if;
+    end $$;`);
+    await admin.page.getByLabel('Daily additional spending cap in rupees', { exact: true }).fill('0');
+    await admin.page.getByLabel('Billing-cycle additional spending cap in rupees', { exact: true }).fill('1.234567');
+    const capWrite = admin.page.waitForResponse(response => response.request().method() === 'PUT' && response.url() ===
+      backend + '/api/subscriptions/' + brand + '/spending-caps');
+    await admin.page.getByRole('button', { name: 'Save limits', exact: true }).press('Enter');
+    const capResponse = await capWrite;
+    assert.equal(capResponse.status(), 200);
+    assert.equal(capResponse.headers()['cache-control'], 'private, no-store');
+    await admin.page.getByRole('status').filter({ hasText: 'Spending limits saved.' }).waitFor();
+    const caps = (await (await billing(admin, '/spending-caps')).json()).spendingCaps;
+    assert.equal(String(caps.daily_cap_subpaise), '0');
+    assert.equal(String(caps.cycle_cap_subpaise), '1234567');
     sql(`do $$ begin
       if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${owner.id}')
         or (select count(*) from public.ai_credit_ledger where brand_id='${brand}' and amount_subpaise=125000000) <> 1
-        or exists (select 1 from public.ai_spending_policies where brand_id='${brand}')
-      then raise exception 'Billing attribution, wallet ledger or spending policy changed'; end if;
+        or (select count(*) from public.ai_spending_policy_audit where brand_id='${brand}') <> 1
+        or not exists (select 1 from public.ai_spending_policy_audit where brand_id='${brand}' and actor_user_id='${admin.id}'
+          and old_daily_cap_subpaise is null and old_cycle_cap_subpaise is null
+          and new_daily_cap_subpaise=0 and new_cycle_cap_subpaise=1234567)
+      then raise exception 'Billing attribution, wallet ledger or spending cap audit did not match'; end if;
     end $$;`);
   } finally {
     heldDirectory.resolve();
   }
-  console.log('PASS hosted owner billing concealment and denial after an isolated owner change, with exact wallet continuity and original payer attribution.');
+  console.log('PASS hosted owner billing concealment, successor spending caps and audit, exact wallet continuity and original payer attribution.');
 }
 
 async function verifyBillingRetentionOwner() {

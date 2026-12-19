@@ -31,6 +31,7 @@ const rows = {
 let workspaceOwner = 'payer';
 let pendingRead;
 let roleError;
+const capActors = [];
 
 async function read(name, data) {
   if (pendingRead?.name === name) {
@@ -63,7 +64,7 @@ const db = {
       }
     };
   },
-  rpc(name, args) {
+  async rpc(name, args) {
     if (name === 'workspace_team_role') return Promise.resolve({
       data: args.p_brand_id === 'fixture' && args.p_user_id === workspaceOwner ? 'owner' : null,
       error: roleError
@@ -77,6 +78,14 @@ const db = {
         p_brand: 'fixture', p_actor: workspaceOwner, p_from: '2026-12-06', p_to: '2026-12-07', p_team_scope: true
       });
       return read(name, { totalTokens: '12' });
+    }
+    if (name === 'update_workspace_owner_spending_caps') {
+      await read(name);
+      if (args.p_brand !== 'fixture' || args.p_actor !== workspaceOwner) return { data: null, error: null };
+      capActors.push(args.p_actor);
+      rows.ai_spending_policies = { brand_id: args.p_brand, daily_cap_subpaise: args.p_daily,
+        cycle_cap_subpaise: args.p_cycle, business_timezone: args.p_timezone, updated_at: period.period_start };
+      return read('spending_caps_write_response', rows.ai_spending_policies);
     }
     throw new Error('Unexpected database operation: ' + name);
   }
@@ -100,11 +109,13 @@ billing.dependencies = () => ({
 (async () => {
   Object.assign(process.env, {
     NODE_ENV: 'test', WORKSPACE_TEAM_STAGING_ENABLED: 'true', BILLING_TEST_ENABLED: 'true',
+    WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED: 'true', WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND: 'other-workspace',
     AI_TRIAL_METERING_ENABLED: 'true', SUPABASE_URL: 'http://127.0.0.1:54321',
     SUPABASE_SERVICE_ROLE_KEY: 'fixture'
   });
   delete process.env.AI_FUNDED_USAGE_ENABLED;
   const app = express();
+  app.use(express.json());
   app.set('trust proxy', 'loopback');
   app.use((req, _res, next) => {
     req.auth = { userId: req.get('x-test-user') || 'payer', sessionType: 'clerk' };
@@ -115,6 +126,11 @@ billing.dependencies = () => ({
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
+  const saveCaps = (actor, daily) => fetch(url + '/subscriptions/fixture/spending-caps', {
+    method: 'PUT', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
+    body: JSON.stringify({ dailyCapSubpaise: daily, cycleCapSubpaise: 1234567, businessTimezone: 'Asia/Kolkata' }),
+    signal: AbortSignal.timeout(5000)
+  });
 
   const cases = [
     ['/subscriptions/fixture', 'billing_subscriptions', ['subscription', 'amount'], 99900],
@@ -176,6 +192,39 @@ billing.dependencies = () => ({
     assert.equal(unavailable.status, 503);
     assert.deepEqual(await unavailable.json(), { message: 'Could not load wallet summary.' });
     console.log('PASS current owner fence on seven in-flight billing and wallet reads, successor access and failed authority read.');
+
+    roleError = undefined;
+    for (const [pause, expectedActors] of [
+      ['update_workspace_owner_spending_caps', []], ['spending_caps_write_response', ['payer']]
+    ]) {
+      workspaceOwner = 'payer';
+      pendingRead = { name: pause, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      const response = saveCaps('payer', 42);
+      try {
+        await Promise.race([pendingRead.entered.promise, response.then(completed => {
+          throw new Error(`Spending-cap request completed with HTTP ${completed.status} before ${pause}.`);
+        })]);
+        workspaceOwner = 'successor';
+      } finally {
+        pendingRead.release.resolve();
+        pendingRead = null;
+      }
+      const denied = await response;
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await denied.json(), { error: 'workspace_access_denied' });
+      assert.deepEqual(capActors, expectedActors);
+    }
+
+    const saved = await saveCaps('successor', 0);
+    assert.equal(saved.status, 200);
+    assert.equal(saved.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual((await saved.json()).spendingCaps, {
+      daily_cap_subpaise: 0, cycle_cap_subpaise: 1234567, business_timezone: 'Asia/Kolkata', updated_at: period.period_start
+    });
+    assert.equal(subscription.owner_user_id, 'payer');
+    assert.deepEqual(capActors, ['payer', 'successor']);
+    console.log('PASS spending caps follow the current workspace owner outside the transfer scope and conceal a revoked response.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
