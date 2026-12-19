@@ -3,6 +3,7 @@ const express = require('express');
 const storeCalls = [];
 const handoffs = [];
 let teamRole;
+let resolveResult = 'resolved';
 stub('@supabase/supabase-js', {
   createClient: () => ({
     async rpc(name, params) {
@@ -19,7 +20,8 @@ stub('../services/clerkMetadata.service', {
 });
 stub('../services/channelMessageInbox.service', {
   listChannelMessageReviews: async (brandId, before) => { storeCalls.push({ brandId, before }); return { items: [], nextCursor: null }; },
-  reviewChannelMessage: async value => { storeCalls.push(value); return true; }
+  reviewChannelMessage: async value => { storeCalls.push(value); return true; },
+  resolveWorkspaceChannelMessage: async value => { storeCalls.push(value); return resolveResult; }
 });
 stub('../services/conversationHandoff.service', {
   getConversationHandoff: async value => { handoffs.push(value); return { paused: false }; },
@@ -77,6 +79,11 @@ async function run() {
       assert.equal(await request('/brand-a'), 200);
       assert.equal(await request('/brand-a/1/review', { body: resolve }), 200);
     }
+    assert.deepEqual(storeCalls.at(-1), { id: '1', brandId: 'brand-a', actorId: 'client', reason: resolve.reason });
+    resolveResult = 'denied';
+    assert.equal(await request('/brand-a/1/review', { body: resolve }), 403);
+    resolveResult = 'state_changed';
+    assert.equal(await request('/brand-a/1/review', { body: resolve }), 409);
     const authorizedCalls = storeCalls.length;
     for (const role of ['agent', 'viewer', null]) {
       teamRole = role;

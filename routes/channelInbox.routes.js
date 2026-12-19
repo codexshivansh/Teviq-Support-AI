@@ -2,7 +2,7 @@ const express = require('express');
 const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const { asyncHandler } = require('../middleware/asyncHandler');
-const { listChannelMessageReviews, reviewChannelMessage } = require('../services/channelMessageInbox.service');
+const { listChannelMessageReviews, reviewChannelMessage, resolveWorkspaceChannelMessage } = require('../services/channelMessageInbox.service');
 const router = express.Router();
 const manageDeliveryReview = requireWorkspacePermission('conversation.handoff');
 
@@ -29,8 +29,15 @@ router.post('/:brandId/:id/review', manageDeliveryReview, asyncHandler(async (re
     if (metadata.role !== 'teviq_admin') return res.status(403).json({ error: 'admin_required' });
     if (confirmedNotDelivered !== true) return res.status(400).json({ error: 'delivery_confirmation_required' });
   }
-  const changed = await reviewChannelMessage({ id: req.params.id, brandId: req.params.brandId,
-    actorId: req.auth.userId, action, reason: reason.trim() });
+  const review = { id: req.params.id, brandId: req.params.brandId, actorId: req.auth.userId, reason: reason.trim() };
+  let changed;
+  if (isWorkspaceTeamMode()) {
+    const result = await resolveWorkspaceChannelMessage(review);
+    if (result === 'denied') return res.status(403).json({ error: 'workspace_access_denied' });
+    changed = result === 'resolved';
+  } else {
+    changed = await reviewChannelMessage({ ...review, action });
+  }
   if (!changed) return res.status(409).json({ error: 'review_state_changed', message: 'This event cannot take that action. Refresh and review its latest state.' });
   res.json({ ok: true });
 }));

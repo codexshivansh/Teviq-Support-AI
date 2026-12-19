@@ -72,6 +72,12 @@ async function reviewChannelMessage({ id, brandId, actorId, action, reason }) {
     p_id: id, p_brand_id: brandId, p_actor_id: actorId, p_action: action, p_reason: reason }) });
 }
 
+async function resolveWorkspaceChannelMessage({ id, brandId, actorId, reason }) {
+  return rest('rpc/resolve_workspace_channel_message', { method: 'POST', body: JSON.stringify({
+    p_id: id, p_brand_id: brandId, p_actor_id: actorId, p_reason: reason
+  }) });
+}
+
 async function applyProviderMessageStatus({ channel, accountId, messageId, status, timestamp, failureCategory = null }) {
   if (!['whatsapp', 'instagram'].includes(channel) || !accountId || !messageId || !timestamp) return 0;
   const rows = await rest('rpc/apply_provider_message_status', { method: 'POST', body: JSON.stringify({
@@ -112,4 +118,4 @@ async function listProviderMessageStatuses(brandId, channel, messageIds) {
   return rows;
 }
 
-module.exports = { enqueueChannelMessages, claimChannelMessage, transitionChannelMessage, listChannelMessageReviews, reviewChannelMessage, applyProviderMessageStatus, recordProviderMessageAccepted, linkProviderMessageToLatestChatLog, listProviderMessageStatuses };
+module.exports = { enqueueChannelMessages, claimChannelMessage, transitionChannelMessage, listChannelMessageReviews, reviewChannelMessage, resolveWorkspaceChannelMessage, applyProviderMessageStatus, recordProviderMessageAccepted, linkProviderMessageToLatestChatLog, listProviderMessageStatuses };
