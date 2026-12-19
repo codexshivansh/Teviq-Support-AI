@@ -23,6 +23,7 @@ const scenarios = new Map([
   ['platform:owner-transfer', ['platform-permissions', '--transfer-audit', '--billing-review-revocation']],
   ['platform:authority-separation', ['platform-permissions', '--authority-separation']],
   ['platform:staff-removal', ['platform-permissions', '--staff-removal']],
+  ['platform:staff-invitation', ['platform-permissions', '--staff-invitation']],
   ['platform:retry-dispatch', ['platform-permissions', '--retry-dispatch']],
   ['customer:assistant', ['customer-assistant-settings']],
   ['customer:invitation-history', ['customer-assistant-settings', '--invitation-history']],

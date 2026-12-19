@@ -24,8 +24,9 @@ const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const staffRemoval = process.argv.includes('--staff-removal');
 const retryDispatch = process.argv.includes('--retry-dispatch');
+const staffInvitation = process.argv.includes('--staff-invitation');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch, staffInvitation].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -53,6 +54,7 @@ assert.ok(!fundedUsage || browserFlow, 'Verify funded usage review in the signed
 assert.ok(!scopeExpiry || browserFlow, 'Verify natural grant expiry in the signed-in browser.');
 assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
 assert.ok(!retryDispatch || browserFlow, 'Verify queued retry revocation in the signed-in browser.');
+assert.ok(!staffInvitation || browserFlow, 'Verify staff invitation in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
 const dashboardBuild = resolve(dashboard, 'dist');
@@ -78,6 +80,7 @@ const customerBrand = brand + '-customer';
 const customerSubscriptionId = randomUUID();
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
 const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
+const unmatchedEmail = 'teviq.platform.invitation.' + tag + '@example.com';
 assert.ok(requireBackend('./config/env').isBillingTestDatabaseConfigured(env));
 assert.equal(new URL(env.ISOLATED_TEST_SUPABASE_URL).origin, 'https://eqhuiejxacgjmgrbubgw.supabase.co');
 assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
@@ -112,6 +115,94 @@ const executablePath = process.env.TEVIQ_QA_BROWSER_PATH;
 const browser = await chromium.launch(executablePath ? { executablePath } : {});
 const accounts = [];
 let owner, staff, seeded = false;
+
+async function verifyStaffInvitation() {
+  const { page: ownerPage } = owner;
+  const { page: staffPage } = staff;
+  for (const page of [ownerPage, staffPage]) await page.setViewportSize({ width: 320, height: 812 });
+  await ownerPage.reload();
+  const create = ownerPage.getByRole('button', { name: 'Create invitation', exact: true });
+  const form = ownerPage.locator('form').filter({ has: create });
+  const email = form.getByLabel('Staff email', { exact: true });
+  const displayedCode = ownerPage.getByLabel('Invitation code', { exact: true });
+  const submit = staffPage.getByRole('button', { name: 'Accept invitation', exact: true });
+  const unavailable = staffPage.getByRole('alert').filter({ hasText: 'This invitation is unavailable.' });
+  const invitations = '/invitations';
+  const row = (recipient, status) => ownerPage.getByRole('listitem').filter({
+    has: ownerPage.getByText(recipient, { exact: true })
+  }).filter({ has: ownerPage.getByText(status, { exact: true }) });
+
+  async function captureCode() {
+    await displayedCode.waitFor();
+    const value = await displayedCode.inputValue();
+    assert.ok(/^[A-Za-z0-9_-]{43}$/.test(value), 'Expected a new manual invitation code.');
+    return value;
+  }
+
+  async function issue(recipient) {
+    await email.fill(recipient);
+    await form.getByRole('combobox').selectOption({ value: staffRole });
+    await create.click();
+    await row(recipient, 'pending').waitFor();
+    return captureCode();
+  }
+
+  async function submitCode(token) {
+    await staffPage.getByLabel('Invitation code', { exact: true }).fill(token);
+    await submit.click();
+  }
+
+  const staffSession = await staffPage.evaluate(() => window.Clerk.session.id);
+  assert.equal((await api(staff, '/me')).status, 403);
+  const wrongRecipientCode = await issue(unmatchedEmail);
+  await staffPage.goto(origin + '/platform/team/invitation');
+  await submitCode(wrongRecipientCode);
+  await unavailable.waitFor();
+  const mismatched = row(unmatchedEmail, 'pending');
+  await mismatched.getByRole('button', { name: 'Revoke', exact: true }).click();
+  await mismatched.getByRole('button', { name: 'Confirm revoke', exact: true }).click();
+  await row(unmatchedEmail, 'revoked').waitFor();
+
+  const oldCode = await issue(staffEmail);
+  await row(staffEmail, 'pending').getByRole('button', { name: 'Replace code', exact: true }).click();
+  await row(staffEmail, 'revoked').waitFor();
+  const freshCode = await captureCode();
+  assert.ok(freshCode !== oldCode, 'Replacing an invitation must issue a new code.');
+  await submitCode(oldCode);
+  await unavailable.waitFor();
+  assert.equal((await api(staff, '/me')).status, 403);
+  await submitCode(freshCode);
+  await staffPage.getByRole('heading', { name: 'Invitation accepted', exact: true }).waitFor();
+  assert.equal(await staffPage.evaluate(() => window.Clerk.session.id), staffSession);
+  const replay = await api(staff, invitations + '/accept', 'POST', { token: freshCode });
+  assert.equal(replay.status, 403);
+  assert.equal((await api(staff, invitations)).status, 403);
+  assert.equal((await api(staff, '/audit')).status, 403);
+
+  await ownerPage.getByRole('button', { name: 'Refresh invitations', exact: true }).click();
+  await row(staffEmail, 'accepted').waitFor();
+  const listing = await api(owner, invitations);
+  assert.equal(listing.status, 200);
+  assert.equal(listing.headers.get('cache-control'), 'private, no-store');
+  const directory = (await listing.json()).invitations;
+  const revoked = directory.find(entry => entry.email === staffEmail && entry.status === 'revoked');
+  const accepted = directory.find(entry => entry.email === staffEmail && entry.status === 'accepted');
+  assert.equal(accepted?.role, staffRole);
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  const auditBody = await audit.text();
+  assert.ok([staffEmail, unmatchedEmail, oldCode, freshCode, wrongRecipientCode].every(value => !auditBody.includes(value)),
+    'Invitation audit must omit contact addresses and invitation codes.');
+  const events = JSON.parse(auditBody).events;
+  const targeted = events.filter(event => [revoked?.invitationId, accepted?.invitationId].includes(event.invitationId) && event.invitationId);
+  assert.ok(targeted.some(event => event.action === 'platform.invitation.created' && event.actorId === owner.id));
+  assert.ok(targeted.some(event => event.action === 'platform.invitation.revoked' && event.actorId === owner.id));
+  assert.ok(targeted.some(event => event.action === 'platform.invitation.replaced' && event.actorId === owner.id));
+  assert.ok(targeted.some(event => event.action === 'platform.invitation.accepted' && event.actorId === staff.id));
+  await staffPage.getByRole('link', { name: 'Open Platform Team', exact: true }).click();
+  await staffPage.getByRole('heading', { name: 'Platform team', exact: true }).waitFor();
+  console.log('PASS signed-in staff invitation, verified email, replacement, exact role, replay denial and actor audit.');
+}
 
 async function verifyQueuedRetryRevocation() {
   const scope = randomUUID();
@@ -227,7 +318,7 @@ async function configurePreview(page) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/', '/platform/team', '/settings', '/sign-in', '/login', '/admin/billing-review'].includes(path)) {
+    if (request.isNavigationRequest() && ['/', '/platform/team', '/platform/team/invitation', '/settings', '/sign-in', '/login', '/admin/billing-review'].includes(path)) {
       return route.fulfill({ path: resolve(dashboardBuild, 'index.html'), contentType: 'text/html' });
     }
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(path)) {
@@ -736,8 +827,8 @@ try {
       if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
     end $$;
     insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
-      values ('${owner.id}','platform_owner','active','${marker}','${marker}',now()),
-             ('${staff.id}','${staffRole}','active','${marker}','${marker}',now());
+      values ('${owner.id}','platform_owner','active','${marker}','${marker}',now())
+      ${staffInvitation ? '' : `, ('${staff.id}','${staffRole}','active','${marker}','${marker}',now())`};
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
     ${finance ? ledgerFixture : ''}
@@ -780,6 +871,7 @@ try {
       values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');` : ''}
   `);
   seeded = true;
+  if (staffInvitation) await verifyStaffInvitation();
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
   assert.deepEqual(await (await api(staff, '/me')).json(), { role: staffRole });
   const mfaPath = '/members/' + staff.id + '/mfa';
@@ -1028,9 +1120,13 @@ try {
       sql(`delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
         delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
         delete from public.platform_team_workspace_scopes where brand_id='${brand}';
-        delete from public.platform_team_invitation_audit where invitation_id in
-          (select id from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}');
-        delete from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}';
+        ${staffInvitation ? `create temporary table qa_staff_invitations on commit drop as
+            select id from public.platform_team_invitations
+            where invited_by='${owner.id}' and invitee_email in ('${staffEmail}','${unmatchedEmail}');
+          delete from public.platform_team_invitation_audit where invitation_id in (select id from qa_staff_invitations);
+          delete from public.platform_team_invitations where id in (select id from qa_staff_invitations);
+          delete from public.platform_team_members where user_id='${staff.id}' and verification_reference in
+            (select 'platform-invitation:' || id from qa_staff_invitations);` : ''}
         delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
         ${transferAudit ? `delete from public.platform_team_owner_transfers
           where from_user_id='${owner.id}' and to_user_id='${staff.id}';
