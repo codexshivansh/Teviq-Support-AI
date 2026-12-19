@@ -440,13 +440,15 @@ Use the [staging dashboard](https://teviq-support-ai-dashboard-git-staging-teviq
 | View roster and seats | `GET /api/workspace-team/:brandId/members` | Current Owner |
 | Change a member's role or status | `PATCH /api/workspace-team/:brandId/members/:memberId/role` or `/status` | Current Owner. Body carries `role` or `status` |
 | Change delegated read access | `PUT /api/workspace-team/:brandId/members/:memberId/permissions/:permission` | Current Owner and effective Standard or Growth. Body carries `allowed` as true, false or null |
-| Issue, rotate or revoke an invitation | `POST /api/workspace-team/:brandId/invitations`, `POST /api/workspace-team/:brandId/invitations/:invitationId/resend`, or `DELETE /api/workspace-team/:brandId/invitations/:invitationId` | Current Owner. Pending reservations and active members share the seat limit |
+| Issue, rotate or revoke an invitation | `POST /api/workspace-team/:brandId/invitations`, `POST /api/workspace-team/:brandId/invitations/:invitationId/resend`, or `DELETE /api/workspace-team/:brandId/invitations/:invitationId` | Current Owner. Pending reservations and active members share the seat limit. Creation may include `readOverrides` on effective Standard or Growth |
 | Accept an invitation | `POST /api/workspace-team/invitations/accept` | Body carries `token`. Verified invited email and available, still-reserved seat required |
 | Read personal Team activity | `GET /api/workspace-team/activity?after=:eventId` | Exact recipient. Use `next` as the opaque cursor for the next page |
 | Acknowledge a Team update | `PUT /api/workspace-team/activity/:eventId/read` | Exact recipient. Repeated acknowledgment returns `204` |
 | Start or resolve a workspace ownership transfer | `POST /api/workspace-team/:brandId/ownership-transfers`, `POST /api/workspace-team/:brandId/ownership-transfers/:requestId/accept`, or `DELETE /api/workspace-team/:brandId/ownership-transfers/:requestId` | Exact participant with fresh session and transaction-time billing checks |
 | Test a customer question | `POST /api/chat/playground` | Owner or operational Admin. Body carries canonical `brandId`, `message` and optional `sessionToken`. Existing widget billing admission applies |
 | Read usage counters | `GET /api/ai-trial/:brandId` | Same permission as Analytics. Team response excludes provider cost and internal fields |
+
+On invitation creation, `readOverrides` is an optional object with boolean `knowledge.read` and `analytics.read` values. Omitted permissions follow the invited role's defaults. Agent invitations cannot grant either permission. The owner-only pending list returns the saved overrides. Resending rotates the credential and preserves the saved overrides. Acceptance verifies the recipient email, owner, seat and plan before applying the overrides atomically. If the plan is now Starter, a pending custom invitation cannot be accepted or resent. The owner can revoke it and create a new invitation using the role defaults.
 
 ## Staged Platform Team API
 

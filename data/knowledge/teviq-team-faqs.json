@@ -21,7 +21,7 @@
   },
   {
     "question": "What happens to team seats during a plan downgrade?",
-    "answer": "Before an eligible downgrade takes effect, the owner can select which teammates to retain. The current seat allocation applies until the downgrade is verified and effective. Teammates above the new limit can lose access. The workspace keeps its conversation history.",
+    "answer": "Before an eligible downgrade takes effect, the owner can select which teammates to retain. The current seat allocation applies until the downgrade is verified and effective. Teammates above the new limit can lose access. The workspace keeps its conversation history. After a downgrade to Starter, an owner can revoke a pending invitation with custom read permissions and send a fresh invitation using the role defaults.",
     "tags": ["team", "downgrade"]
   },
   {
