@@ -8,6 +8,7 @@ declare
   member_id text := brand || '-ops';
   technical_id text := brand || '-tech';
   technical_scope uuid := gen_random_uuid();
+  technical_replacement uuid := gen_random_uuid();
   technical_other_scope uuid := gen_random_uuid();
   scope_id uuid := gen_random_uuid();
   other_scope uuid := gen_random_uuid();
@@ -73,11 +74,29 @@ begin
   then raise exception 'Technical Admin restriction crossed workspace boundaries'; end if;
   reset role;
 
+  insert into public.platform_team_workspace_scopes
+    (id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+  values (technical_replacement,technical_id,brand,owner_id,'fixture',now(),now()+interval '2 hours');
   update public.platform_team_workspace_scopes set revoked_at=now() where id=technical_scope;
   set local role service_role;
-  if public.read_platform_workspace_setup_status(technical_id,brand) is not null
+  payload := public.read_platform_workspace_setup_status(technical_id,brand);
+  if payload is null or payload ? 'inboxReview'
+    or public.list_platform_workspace_read_restrictions(owner_id,technical_replacement) is distinct from
+      '{"restricted":["inbox_review"],"eligible":["inbox_review"]}'::jsonb
     or public.set_platform_workspace_read_restriction(owner_id,technical_scope,'inbox_review',false)
-  then raise exception 'Revoked Technical Admin grant still allows access or restore'; end if;
+  then raise exception 'Replacement grant bypassed an existing restriction or revived a revoked grant'; end if;
+
+  if not public.set_platform_workspace_read_restriction(owner_id,technical_replacement,'inbox_review',false)
+    or not (public.read_platform_workspace_setup_status(technical_id,brand) ? 'inboxReview')
+  then raise exception 'Current grant could not restore the Technical Admin role default'; end if;
+  reset role;
+
+  update public.platform_team_members set status='suspended' where user_id=technical_id;
+  set local role service_role;
+  if public.read_platform_workspace_setup_status(technical_id,brand) is not null
+    or public.list_platform_workspace_read_restrictions(owner_id,technical_replacement) is not null
+    or public.set_platform_workspace_read_restriction(owner_id,technical_replacement,'inbox_review',true)
+  then raise exception 'An active grant retained authority after staff suspension'; end if;
   reset role;
 
   update public.platform_team_workspace_scopes set revoked_at=now() where id=fixture.scope_id;
