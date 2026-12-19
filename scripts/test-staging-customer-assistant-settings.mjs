@@ -11,10 +11,11 @@ const localAssets = process.argv.includes('--local-assets');
 const invitationHistory = process.argv.includes('--invitation-history');
 const structuredKnowledge = process.argv.includes('--structured-knowledge');
 const knowledgeDocuments = process.argv.includes('--knowledge-documents');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments].filter(Boolean).length <= 1,
+const ownerPanel = process.argv.includes('--owner-panel-revocation');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, ownerPanel].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--owner-panel-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -69,11 +70,7 @@ let owner;
 let admin;
 let seeded = false;
 
-async function enroll(email) {
-  const page = await (await browser.newContext({ viewport: { width: 320, height: 740 } })).newPage();
-  page.setDefaultTimeout(15000);
-  const account = { page, email };
-  accounts.push(account);
+async function configurePreview(page) {
   await page.route(origin + '/**', route => route.continue({
     headers: { ...route.request().headers(), 'x-vercel-trusted-oidc-idp-token': token }
   }));
@@ -87,6 +84,14 @@ async function enroll(email) {
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
     return route.fallback();
   });
+}
+
+async function enroll(email) {
+  const page = await (await browser.newContext({ viewport: { width: 320, height: 740 } })).newPage();
+  page.setDefaultTimeout(15000);
+  const account = { page, email };
+  accounts.push(account);
+  await configurePreview(page);
   await page.goto(origin);
   await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client);
   try {
@@ -277,6 +282,73 @@ async function verifyInvitationHistory() {
   console.log('PASS hosted invitation lifecycle, owner-only history, keyboard pagination and fresh history on reopening.');
 }
 
+
+async function verifyOwnerPanelRevocation() {
+  const pendingEmail = 'synthetic-pending@example.com';
+  sql(`insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
+    values ('${brand}','${owner.id}','${pendingEmail}','agent',
+      replace('${subscription}','-','') || repeat('a',32),now(),now()+interval '48 hours');`);
+
+  const context = owner.page.context();
+  await context.addInitScript(() => {
+    let state = 'visible';
+    Object.defineProperty(document, 'visibilityState', { get: () => state });
+    window.setTestVisibility = visibility => {
+      state = visibility;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  const second = await context.newPage();
+  second.setDefaultTimeout(15000);
+  await configurePreview(second);
+  await owner.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await Promise.all([owner.page.goto(origin + '/settings'), second.goto(origin + '/settings')]);
+  await second.waitForFunction(() => window.Clerk?.session?.id);
+  assert.equal(await second.evaluate(() => window.Clerk.session.id), owner.sid);
+
+  const disclosure = page => page.getByText(pendingEmail, { exact: true });
+  await Promise.all([disclosure(owner.page).waitFor(), disclosure(second).waitFor()]);
+  await second.evaluate(() => window.setTestVisibility('hidden'));
+  await disclosure(second).waitFor({ state: 'detached' });
+  await second.evaluate(() => window.setTestVisibility('visible'));
+  await disclosure(second).waitFor();
+
+  // Keep the shell's background directory request pending to verify that the
+  // Team panel clears independently of a subsequent workspace directory read.
+  const directory = backend + '/api/workspace-team';
+  const holdDirectory = Promise.withResolvers();
+  for (const page of [owner.page, second]) {
+    await page.route(directory, async route => {
+      await holdDirectory.promise;
+      await route.abort().catch(() => {});
+    });
+  }
+  await second.evaluate(() => {
+    window.ownerPanelSignal = null;
+    window.ownerPanelObserver = new BroadcastChannel('teviq:workspace-team-owner-access');
+    window.ownerPanelObserver.onmessage = event => { window.ownerPanelSignal = event.data; };
+  });
+  try {
+    sql(`update public.client_workspace_owners set owner_user_id='${admin.id}'
+      where brand_id='${brand}' and owner_user_id='${owner.id}' and provisioned_by_user_id='${brand}-provisioner';`);
+    const memberPath = '/api/workspace-team/' + brand + '/members';
+    const deniedMutation = owner.page.waitForResponse(response => new URL(response.url()).pathname ===
+      memberPath + '/' + admin.id + '/status' && response.request().method() === 'PATCH');
+    await owner.page.getByRole('button', { name: 'Suspend', exact: true }).click();
+    const denied = await deniedMutation;
+    assert.equal(denied.status(), 403);
+    assert.equal((await denied.json()).error, 'workspace_access_denied');
+    await second.waitForFunction(id => window.ownerPanelSignal?.brandId === id, brand);
+    await Promise.all([disclosure(owner.page).waitFor({ state: 'detached' }), disclosure(second).waitFor({ state: 'detached' })]);
+    assert.equal(await owner.page.evaluate(() => window.Clerk.session.id), owner.sid);
+    assert.equal(await second.evaluate(() => window.Clerk.session.id), owner.sid);
+    assert.equal((await api(owner, '/' + brand + '/member-audit')).status, 403);
+    assert.equal((await api(admin, '/' + brand + '/members')).status, 200);
+    console.log('PASS returning tab revalidation and cross-tab clearing after hosted owner access denial.');
+  } finally {
+    holdDirectory.resolve();
+  }
+}
 
 async function verifyStructuredKnowledge() {
   const knowledge = (account, path, method = 'GET', body) =>
@@ -499,6 +571,7 @@ try {
   if (invitationHistory) await verifyInvitationHistory();
   else if (structuredKnowledge) await verifyStructuredKnowledge();
   else if (knowledgeDocuments) await verifyKnowledgeDocuments();
+  else if (ownerPanel) await verifyOwnerPanelRevocation();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -537,7 +610,7 @@ try {
         delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
         delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${subscription}';
         delete from public.billing_subscriptions where brand_id='${brand}' and id='${subscription}';
-        delete from public.client_workspace_owners where brand_id='${brand}' and owner_user_id='${owner.id}';
+        delete from public.client_workspace_owners where brand_id='${brand}' and provisioned_by_user_id='${brand}-provisioner';
         delete from public.brands where id='${brand}';`);
       console.log('Synthetic customer settings workspace and audit fixtures removed.');
     }
