@@ -2,6 +2,7 @@ const { createClient } = require('@supabase/supabase-js');
 
 const MIN_AGE_MS = 5 * 60 * 1000;
 const PAGE_SIZE = 100;
+const PLATFORM_PAGE_SIZE = 20;
 const RECOVERY_BATCH_SIZE = 10;
 
 const cursorTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
@@ -39,6 +40,45 @@ async function listStaleReservations(db, now = Date.now(), after = null) {
   const last = reservations.at(-1);
   const next = more ? Buffer.from(`${last.created_at}|${last.id}`).toString('base64url') : null;
   return { reservations, more, next };
+}
+
+async function readPlatformFundedUsageReview(db, actor, brandId, after) {
+  const { data, error } = await db.rpc("read_platform_funded_usage_review", {
+    p_actor: actor,
+    p_brand_id: brandId,
+    p_after_at: after?.createdAt ?? null,
+    p_after_id: after?.id ?? null
+  });
+  if (error) throw error;
+  if (data === null) return null;
+  if (!Array.isArray(data) || data.length > PLATFORM_PAGE_SIZE + 1) throw new Error("Invalid funded usage review page.");
+  const reservations = data.slice(0, PLATFORM_PAGE_SIZE).map(row => {
+    const { id, createdAt, channel, status, maximumTokens, includedTokensHeld, prepaidSubpaiseHeld, receipt } = row;
+    if (typeof id !== "string" || !cursorId.test(id) || typeof createdAt !== "string" ||
+        !cursorTimestamp.test(createdAt) || !Number.isFinite(Date.parse(createdAt)) ||
+        !["widget", "whatsapp", "instagram"].includes(channel) || !["reserved", "unknown"].includes(status) ||
+        !Number.isSafeInteger(maximumTokens) || maximumTokens < 1 ||
+        !Number.isSafeInteger(includedTokensHeld) || includedTokensHeld < 0 ||
+        typeof prepaidSubpaiseHeld !== "string" || !/^(0|[1-9][0-9]{0,18})$/.test(prepaidSubpaiseHeld)) {
+      throw new Error("Invalid funded usage review row.");
+    }
+    let evidence = null;
+    if (receipt !== null) {
+      const { requestId, completionId, httpStatus, recordedTokens } = receipt;
+      if ((requestId !== null && (typeof requestId !== "string" || !/^(req|rq)_[A-Za-z0-9_-]{6,100}$/.test(requestId))) ||
+          (completionId !== null && (typeof completionId !== "string" || !/^chatcmpl-[A-Za-z0-9_-]{6,100}$/.test(completionId))) ||
+          !Number.isInteger(httpStatus) || httpStatus < 200 || httpStatus > 599 ||
+          (recordedTokens !== null && (!Number.isSafeInteger(recordedTokens) || recordedTokens < 0))) {
+        throw new Error("Invalid funded usage receipt.");
+      }
+      evidence = { requestId, completionId, httpStatus, recordedTokens };
+    }
+    return { id, createdAt, channel, status, maximumTokens, includedTokensHeld, prepaidSubpaiseHeld, receipt: evidence };
+  });
+  const last = reservations.at(-1);
+  const next = data.length > PLATFORM_PAGE_SIZE
+    ? Buffer.from(`${last.createdAt}|${last.id}`).toString("base64url") : null;
+  return { reservations, next };
 }
 
 async function recoverFundedGroqReceipts({ env = process.env, db } = {}) {
@@ -96,4 +136,5 @@ function startAiUsageReconciliationMonitor({ db, intervalMs = 5 * 60 * 1000 } = 
   return () => clearInterval(timer);
 }
 
-module.exports = { listStaleReservations, parseStaleReservationCursor, recoverFundedGroqReceipts, startAiUsageReconciliationMonitor };
+module.exports = { listStaleReservations, parseStaleReservationCursor, readPlatformFundedUsageReview,
+  recoverFundedGroqReceipts, startAiUsageReconciliationMonitor };

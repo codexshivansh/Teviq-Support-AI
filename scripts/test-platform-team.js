@@ -9,6 +9,8 @@ async function main() {
   const env = {
     NODE_ENV: "test",
     PLATFORM_TEAM_STAGING_ENABLED: "true",
+    AI_FUNDED_USAGE_ENABLED: "true",
+    AI_WALLET_FOUNDATION_ENABLED: "true",
     CLERK_SECRET_KEY: "sk_test_fixture",
     SUPABASE_URL: "http://127.0.0.1:54321",
     SUPABASE_SERVICE_ROLE_KEY: "fixture",
@@ -110,6 +112,8 @@ async function main() {
     next();
   });
   const actorLookups = [];
+  const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
+  const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
   app.use(createPlatformTeamRouter({
     env,
     getClerkUser: async id => {
@@ -157,6 +161,19 @@ async function main() {
           reservedSubpaise: args.p_brand_id === "inconsistent" ? "-1" : "233001",
           depositsSubpaise: "10009007199254740995", usageSubpaise: "-260009", refundsSubpaise: "-81001",
           correctionsSubpaise: "55006", reference: "fixture-secret" } };
+      }
+      if (name === "read_platform_funded_usage_review") {
+        if (args.p_brand_id === "inconsistent") return { data: [{ id: "bad" }] };
+        if (args.p_brand_id !== "assigned") return { data: null };
+        const row = index => ({
+          id: reviewId(index), createdAt: reviewTimestamp, channel: "instagram", status: "unknown",
+          maximumTokens: 3880, includedTokensHeld: 2880, prepaidSubpaiseHeld: "9007199254740993",
+          receipt: index === 21 ? {
+            requestId: "rq_fixture", completionId: null, httpStatus: 200, recordedTokens: 180, raw: "fixture-secret"
+          } : null,
+          model: "fixture-secret"
+        });
+        return { data: args.p_after_id ? [row(21)] : Array.from({ length: 21 }, (_, index) => row(index + 1)) };
       }
       if (name === "read_platform_workspace_setup_status") {
         return { data: args.p_brand_id === "assigned" ? {
@@ -387,6 +404,40 @@ async function main() {
     });
     assert.equal((await fetch(`${base}/workspaces/unassigned/wallet-ledger`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/inconsistent/wallet-ledger`)).status, 503);
+    const fundedReviewUrl = `${base}/workspaces/assigned/funded-usage-review`;
+    for (const role of ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]) {
+      httpRole = role;
+      const count = actorLookups.length;
+      assert.equal((await fetch(fundedReviewUrl)).status, 403);
+      assert.ok(actorLookups.slice(count).every(call => call.name !== "read_platform_funded_usage_review"));
+    }
+    httpRole = "platform_owner";
+    env.AI_FUNDED_USAGE_ENABLED = "false";
+    assert.equal((await fetch(fundedReviewUrl)).status, 404);
+    env.AI_FUNDED_USAGE_ENABLED = "true";
+    assert.equal((await fetch(fundedReviewUrl + "?after=bad&after=bad")).status, 400);
+    assert.equal((await fetch(`${base}/workspaces/unassigned/funded-usage-review`)).status, 403);
+    assert.equal((await fetch(`${base}/workspaces/inconsistent/funded-usage-review`)).status, 503);
+    const firstReview = await fetch(fundedReviewUrl + "?actor=spoofed");
+    assert.equal(firstReview.status, 200);
+    assert.equal(firstReview.headers.get("cache-control"), "private, no-store");
+    const firstReviewPage = await firstReview.json();
+    assert.equal(firstReviewPage.reservations.length, 20);
+    assert.equal(firstReviewPage.reservations[0].prepaidSubpaiseHeld, "9007199254740993");
+    assert.equal(firstReviewPage.reservations[0].receipt, null);
+    assert.equal(Buffer.from(firstReviewPage.next, "base64url").toString(), `${reviewTimestamp}|${reviewId(20)}`);
+    const secondReview = await fetch(fundedReviewUrl + "?" + new URLSearchParams({ after: firstReviewPage.next }));
+    assert.equal(secondReview.status, 200);
+    const secondReviewPage = await secondReview.json();
+    assert.deepEqual(secondReviewPage, { next: null, reservations: [{
+      id: reviewId(21), createdAt: reviewTimestamp, channel: "instagram", status: "unknown", maximumTokens: 3880,
+      includedTokensHeld: 2880, prepaidSubpaiseHeld: "9007199254740993",
+      receipt: { requestId: "rq_fixture", completionId: null, httpStatus: 200, recordedTokens: 180 }
+    }] });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "read_platform_funded_usage_review",
+      args: { p_actor: "actor", p_brand_id: "assigned", p_after_at: reviewTimestamp, p_after_id: reviewId(20) }
+    });
     const assistantUrl = `${base}/workspaces/assigned/assistant-settings`;
     const updateAssistant = (input, url = assistantUrl) => fetch(url, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(input)

@@ -14,6 +14,7 @@ const browserFlow = process.argv.includes('--browser');
 const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
 const wallet = process.argv.includes('--wallet-ledger');
+const fundedUsage = process.argv.includes('--funded-usage');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
 const billingReviewRevocation = process.argv.includes('--billing-review-revocation');
@@ -21,7 +22,7 @@ const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const staffRemoval = process.argv.includes('--staff-removal');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -45,6 +46,7 @@ assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging 
 assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
+assert.ok(!fundedUsage || browserFlow, 'Verify funded usage review in the signed-in browser.');
 assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
@@ -65,6 +67,8 @@ const tag = randomUUID().slice(0, 8);
 const marker = 'synthetic-platform-permissions-' + tag;
 const brand = 'qa-platform-scope-' + tag;
 const subscriptionId = randomUUID();
+const fundingCycleId = randomUUID();
+const reservationId = randomUUID();
 const customerBrand = brand + '-customer';
 const customerSubscriptionId = randomUUID();
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
@@ -535,6 +539,58 @@ async function verifyWalletLedger({ grant, staffSessionId, button }) {
   console.log('PASS scoped wallet ledger, exact credit totals, owner audit and same-session grant revocation.');
 }
 
+async function verifyFundedUsage({ grant, staffSessionId, button }) {
+  const path = '/workspaces/' + brand + '/funded-usage-review';
+  sql(`update public.platform_team_members set role='platform_owner'
+    where user_id='${staff.id}' and verification_reference='${marker}' and role='technical_admin';`);
+  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'platform_owner' });
+  assert.equal((await api(staff, path)).status, 403);
+  assert.equal((await api(owner, path)).status, 403);
+  const peerGrant = await api(owner, '/workspace-scopes', 'POST', { ...grant, evidenceReference: marker + '-usage' });
+  assert.equal(peerGrant.status, 201);
+  const { scopeId } = await peerGrant.json();
+
+  const review = await api(staff, path);
+  assert.equal(review.status, 200);
+  assert.equal(review.headers.get('cache-control'), 'private, no-store');
+  const { reservations, next } = await review.json();
+  assert.equal(next, null);
+  assert.equal(reservations.length, 1);
+  assert.deepEqual(reservations[0], {
+    id: reservationId, createdAt: reservations[0].createdAt, channel: 'whatsapp', status: 'unknown',
+    maximumTokens: 3880, includedTokensHeld: 2880, prepaidSubpaiseHeld: '100003', receipt: null
+  });
+  assert.equal((await api(staff, '/workspaces/' + brand + '-other/funded-usage-review')).status, 403);
+
+  const { page } = staff;
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(origin + '/platform/team');
+  await button(page, 'View setup status').click();
+  await button(page, 'View funded usage review').click();
+  const panel = page.getByRole('region', { name: 'Funded usage review', exact: true });
+  for (const displayed of ['WhatsApp · Provider outcome unknown', '3,880 tokens', '₹0.100003', 'No Groq receipt recorded.']) {
+    await panel.getByText(displayed, { exact: true }).waitFor();
+  }
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  assert.ok((await audit.json()).events.some(event => event.action === 'workspace.funded_usage_review.read'
+    && event.scopeId === scopeId && event.actorId === staff.id && event.brandId === brand));
+
+  assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
+  assert.equal((await api(staff, path)).status, 403);
+  await panel.waitFor({ state: 'detached', timeout: 42000 });
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), staffSessionId);
+  sql(`do $$ begin
+    if not exists(select from public.ai_wallet_reservations where id='${reservationId}'
+      and brand_id='${brand}' and status='unknown' and credit_reserved_subpaise=100003 and actual_tokens is null)
+    or exists(select from public.ai_credit_ledger where brand_id='${brand}')
+    or exists(select from public.ai_groq_request_receipts where reservation_id='${reservationId}')
+    then raise exception 'Funded usage review changed staged financial records'; end if;
+  end $$;`);
+  console.log('PASS scoped funded usage review, protected evidence, actor audit and same-session grant revocation.');
+}
+
 const express = requireBackend('express');
 const app = express();
 process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
@@ -592,6 +648,14 @@ try {
         (gen_random_uuid(),'${brand}','usage',-250003,'wallet-fixture-usage'),
         (gen_random_uuid(),'${brand}','refund',-800000,'wallet-fixture-refund'),
         (gen_random_uuid(),'${brand}','correction',10006,'wallet-fixture-correction');` : ''}
+    ${fundedUsage ? `
+      insert into public.ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance,included_reserved)
+      values ('${fundingCycleId}','${brand}',now()-interval '1 day',now()+interval '29 days',100000,2880);
+      insert into public.ai_credit_accounts(brand_id,reserved_subpaise) values ('${brand}',100003);
+      insert into public.ai_wallet_reservations(id,brand_id,cycle_id,channel,model,max_tokens,included_reserved,
+        credit_reserved_subpaise,rate_subpaise_per_million,status,created_at)
+      values ('${reservationId}','${brand}','${fundingCycleId}','whatsapp','fixture-model',3880,2880,
+        100003,100003000,'unknown',now()-interval '10 minutes');` : ''}
     ${authoritySeparation ? `
       insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${customerBrand}','Synthetic Customer Team','fashion','English',true);
@@ -641,6 +705,7 @@ try {
   const { scopeId } = await grantResponse.json();
   assert.match(scopeId, /^[0-9a-f-]{36}$/i);
   if (wallet) assert.equal((await api(staff, '/workspaces/' + brand + '/wallet-ledger')).status, 403);
+  if (fundedUsage) assert.equal((await api(staff, '/workspaces/' + brand + '/funded-usage-review')).status, 403);
   const validateDirectory = account => api(account, '/workspaces/revalidate', 'POST', {
     brandIds: [brand, brand + '-unassigned']
   });
@@ -835,6 +900,7 @@ try {
   if (transferAudit) await verifyTransferAudit();
   if (authoritySeparation) await verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId });
   if (wallet) await verifyWalletLedger({ grant, staffSessionId, button });
+  if (fundedUsage) await verifyFundedUsage({ grant, staffSessionId, button });
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
@@ -857,6 +923,9 @@ try {
         delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
         ${supportActivity ? `delete from public.chat_logs where brand_id='${brand}';` : ''}
         ${wallet ? `delete from public.ai_credit_ledger where brand_id='${brand}';
+          delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
+        ${fundedUsage ? `delete from public.ai_wallet_reservations where brand_id='${brand}' and id='${reservationId}';
+          delete from public.ai_usage_cycles where brand_id='${brand}' and id='${fundingCycleId}';
           delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
         ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';

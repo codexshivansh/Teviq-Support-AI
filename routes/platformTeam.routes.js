@@ -6,6 +6,7 @@ const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
 const { createAssistantSettingsHandler } = require("../controllers/assistantSettings.controller");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
+const { parseStaleReservationCursor, readPlatformFundedUsageReview } = require("../services/aiUsageReconciliation.service");
 
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const subscriptionSupportStates = new Set([
@@ -313,6 +314,28 @@ function createPlatformTeamRouter({
       }
       return res.json({ brandId, currency, availableSubpaise, reservedSubpaise, depositsSubpaise,
         usageSubpaise, refundsSubpaise, correctionsSubpaise });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.get("/workspaces/:brandId/funded-usage-review", async (req, res) => {
+    if (env.AI_FUNDED_USAGE_ENABLED !== "true" || env.AI_WALLET_FOUNDATION_ENABLED !== "true") {
+      return res.status(404).json({ error: "not_found" });
+    }
+    if (req.platformTeamRole !== "platform_owner") {
+      return res.status(403).json({ error: "platform_access_denied" });
+    }
+    const { brandId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) return res.status(400).json({ error: "invalid_workspace_id" });
+    const cursor = req.query.after;
+    const after = cursor === undefined ? null : parseStaleReservationCursor(cursor);
+    if (cursor !== undefined && !after) return res.status(400).json({ error: "invalid_usage_review_cursor" });
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const review = await readPlatformFundedUsageReview(db, req.auth.userId, brandId, after);
+      if (review === null) return res.status(403).json({ error: "platform_access_denied" });
+      return res.json(review);
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
