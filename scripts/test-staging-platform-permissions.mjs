@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHmac, randomUUID } from 'node:crypto';
+import { assertExpectedPreviewAsset, previewOrigin, stagingBackend } from './staging-team-preview.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
@@ -60,8 +61,8 @@ if (localAssets) {
 const requireBackend = createRequire(repo + '/package.json');
 const { chromium } = createRequire(dashboard + '/package.json')('playwright');
 const env = requireBackend('dotenv').parse(readFileSync(repo + '/.env.staging'));
-const origin = 'https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app';
-const backend = 'https://teviq-support-ai-staging.onrender.com';
+const origin = previewOrigin;
+const backend = stagingBackend;
 let local;
 const db = new URL(env.DATABASE_URL);
 const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
@@ -183,6 +184,7 @@ async function enroll(email) {
   accounts.push(account);
   await configurePreview(page);
   await page.goto(origin);
+  await assertExpectedPreviewAsset(page, localAssets);
   await first(account, false);
   account.id = await page.evaluate(() => window.Clerk.user.id);
   assert.match(account.id, /^user_[a-zA-Z0-9]+$/);

@@ -5,6 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { assertExpectedPreviewAsset, previewOrigin, stagingBackend } from './staging-team-preview.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const localAssets = process.argv.includes('--local-assets');
@@ -39,8 +40,8 @@ const db = new URL(env.DATABASE_URL);
 assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
   (db.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(db.username).endsWith('.' + ref)));
 assert.match(env.CLERK_SECRET_KEY, /^sk_test_/);
-const origin = 'https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app';
-const backend = 'https://teviq-support-ai-staging.onrender.com';
+const origin = previewOrigin;
+const backend = stagingBackend;
 const health = await (await fetch(backend + '/health')).json();
 assert.equal(health.environment, 'staging');
 assert.equal(health.service, 'teviq-support-ai-backend');
@@ -101,6 +102,7 @@ async function enroll(email) {
   accounts.push(account);
   await configurePreview(page);
   await page.goto(origin);
+  await assertExpectedPreviewAsset(page, localAssets);
   await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client);
   try {
     await page.evaluate(async identifier => {

@@ -39,6 +39,17 @@ Each row stays open until its remaining evidence is recorded. Hosted checks perf
 | Scheduled downgrade owner email | An authenticated seat-reduction observation queued one owner notice. Isolated PostgREST verified the exact owner email through a mocked transport and suppressed a subsequent notice cancelled after claim. Rollback SQL verified that a changed owner claim also makes the notice ineligible. | Real Resend delivery or failure confirmation under G2-03 and provider-effective downgrade evidence. |
 | Transfer billing readiness | The exact workspace owner checked an existing payment-review hold in guarded staging at 320 px. A different Clerk session was denied and tab return cleared the previous result. The API exposes only scoped advisory reasons and the form preserves the owner's nomination selection. | Repeat the owner and non-owner browser cases on the canonical Preview. Provider-effective successor payment acceptance remains separate. |
 
+## Canonical Preview browser acceptance
+
+Run the [canonical Preview suite](../scripts/test-canonical-staging-team.mjs) from the backend checkout after the dashboard and backend staging revisions have deployed. Use the linked dashboard Preview environment with the existing Vercel CLI login and the intended dashboard checkout. The runner matches the ready Preview project's staging Git commit to the dashboard checkout and the healthy Render staging revision to the backend checkout. The canonical alias and exact deployment hostname must serve the same entry module. The checks use Vercel's authenticated deployment API and branch Preview environment. [Vercel CLI deployment inspection](https://vercel.com/docs/cli/inspect)
+
+```sh
+npx vercel --cwd "$TEVIQ_QA_DASHBOARD_CHECKOUT" env run -e preview --git-branch staging -- \
+  node "$PWD/scripts/test-canonical-staging-team.mjs" --check-only
+```
+
+Use `--list` to show scenario names. Pass selected names such as `platform:scope-expiry customer:invitation-permissions`, or omit arguments for all 23 browser scenarios. Runs are sequential because they share isolated Clerk Development QA accounts. The browser verifies the pinned entry module before sign-in, and the runner rechecks both deployments after each scenario before recording a pass. The existing harnesses retain their isolated database checks and fixture cleanup. The report includes the two Git revisions, Vercel deployment ID and dashboard entry module. Provider delivery, verified owner provenance and provider-effective billing transitions remain separately tracked in the acceptance matrix.
+
 ## Database foundation
 
 The additive workspace membership migration resolves owners through the existing authoritative ownership claim at request time. It grants role lookup only to the backend service role, scopes every lookup to an active workspace, and excludes suspended and removed members. Local PostgreSQL role and direct-access assertions passed. Route integration, production owner migration, platform permissions, seat enforcement and hosted staging acceptance remain open.
