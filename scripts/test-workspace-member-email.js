@@ -31,6 +31,7 @@ async function main() {
   let event = null;
   let nextEvent = null;
   let currentNomination = true;
+  let currentDowngrade = true;
   const worker = createWorkspaceMemberEmailWorker({
     config,
     clerk: { users: { getUser: async id => ({
@@ -41,6 +42,7 @@ async function main() {
     db: { rpc: async (name, args) => {
       calls.push({ name, args });
       if (name === "confirm_workspace_transfer_email_lease") return { data: currentNomination };
+      if (name === "confirm_workspace_downgrade_email_lease") return { data: currentDowngrade };
       if (name !== "claim_workspace_member_email") return { data: true };
       const claimed = event;
       event = nextEvent;
@@ -91,6 +93,22 @@ async function main() {
   await worker.drain();
   assert.equal(sent.length, 3);
   assert.equal(calls.at(-2).args.p_state, "needs_review");
+  const downgradeId = "0520c8fb-208d-4460-a204-53179f9c67a6";
+  event = { id: downgradeId, kind: "seat_downgrade_scheduled" };
+  await worker.drain();
+  assert.equal(sent.length, 4);
+  assert.match(sent[3].body.text, /scheduled plan change reduces the number of team seats/);
+  assert.equal(sent[3].idempotencyKey, `teviq-staging-team-activity/${downgradeId}`);
+  const downgradeCheck = calls.find(call => call.name === "confirm_workspace_downgrade_email_lease");
+  const downgradeFinish = calls.find(call => call.name === "finish_workspace_member_email" && call.args.p_id === downgradeId);
+  assert.deepEqual(downgradeCheck.args, { p_brand: config.brand, p_recipient: config.userId,
+    p_id: downgradeId, p_lease: downgradeFinish.args.p_lease });
+  const staleDowngrade = "0520c8fb-208d-4460-a204-53179f9c67a7";
+  currentDowngrade = false;
+  event = { id: staleDowngrade, kind: "seat_downgrade_scheduled" };
+  await worker.drain();
+  assert.equal(sent.length, 4);
+  assert.equal(calls.some(call => call.name === "finish_workspace_member_email" && call.args.p_id === staleDowngrade), false);
   console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
 }
 

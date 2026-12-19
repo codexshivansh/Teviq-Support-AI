@@ -10,6 +10,7 @@ const simulator = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@resend\.d
 const MEMBER_EMAIL_SUBJECT = "Teviq Staging · Workspace access update";
 const summaries = {
   seat_limit_changed: "Your workspace membership was suspended after the plan changed.",
+  seat_downgrade_scheduled: "Your scheduled plan change reduces the number of team seats. Review your retained members in Workspace team settings before the change takes effect.",
   membership_status_changed: "Your workspace membership status changed.",
   role_changed: "Your workspace role changed.",
   permission_changed: "Your workspace permissions changed.",
@@ -22,6 +23,11 @@ const summaries = {
   invitee_joined: "A staff member accepted your Teviq workspace invitation.",
   invitation_revoked: "One of your Teviq workspace invitations was revoked.",
   invitation_expired: "One of your Teviq workspace invitations expired."
+};
+const confirmations = {
+  ownership_transfer_requested: "confirm_workspace_transfer_email_lease",
+  ownership_transfer_received: "confirm_workspace_transfer_email_lease",
+  seat_downgrade_scheduled: "confirm_workspace_downgrade_email_lease"
 };
 
 function workspaceMemberEmailConfig(env) {
@@ -76,8 +82,8 @@ function createWorkspaceMemberEmailWorker({ db, clerk, config, send = sendTestEm
           p_brand: config.brand, p_recipient: config.userId, p_lease: lease
         });
         if (!event) break;
-        if ((event.kind === "ownership_transfer_requested" || event.kind === "ownership_transfer_received") &&
-            !await rpc("confirm_workspace_transfer_email_lease", {
+        if (Object.hasOwn(confirmations, event.kind) &&
+            !await rpc(confirmations[event.kind], {
               p_brand: config.brand, p_recipient: config.userId, p_id: event.id, p_lease: lease
             })) continue;
         const summary = Object.hasOwn(summaries,event.kind) ? summaries[event.kind] : null;
