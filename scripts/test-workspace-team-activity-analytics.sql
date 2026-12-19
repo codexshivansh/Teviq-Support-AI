@@ -24,14 +24,41 @@ values ('team-analytics-qa','private-customer-id','human_agent','team-agent','wh
 insert into public.conversation_handoff_actions (brand_id,channel,customer_id,actor_id,paused,action_kind,created_at)
 values ('team-analytics-qa','widget','private-customer-id','team-agent',true,'handoff',now()-interval '1 hour'),
        ('team-analytics-qa','instagram','private-customer-id','team-manager',false,'assignment',now()-interval '1 hour');
+insert into public.ai_trial_limits (brand_id, enabled, access_mode, max_calls_per_day, max_tokens_per_day)
+values ('team-analytics-qa', true, 'paid', 4, 1000);
+insert into public.ai_usage_events (id, brand_id, usage_day, channel, model, status, reserved_tokens, total_tokens, created_at)
+select gen_random_uuid(), fixture.brand_id, (now() at time zone 'Asia/Kolkata')::date + fixture.day_offset,
+  fixture.channel, 'fixture', fixture.status, fixture.reserved, fixture.settled, now() + fixture.time_offset
+from (values
+  ('team-analytics-qa', 0, 'widget', 'completed', 500, 120, interval '0 seconds'),
+  ('team-analytics-qa', 0, 'whatsapp', 'reserved', 200, null, interval '0 seconds'),
+  ('team-analytics-qa', 0, 'instagram', 'unknown', 30, null, interval '0 seconds'),
+  ('team-analytics-qa', -1, 'widget', 'completed', 500, 500, interval '-1 day'),
+  ('team-analytics-qa', 0, 'widget', 'reserved', 900, null, interval '1 hour'),
+  ('team-analytics-other', 0, 'widget', 'reserved', 900, null, interval '0 seconds')
+) fixture(brand_id, day_offset, channel, status, reserved, settled, time_offset);
 set local role service_role;
 do $$
 declare
   report jsonb := public.read_workspace_team_activity_analytics('team-analytics-qa','team-analytics-owner',null);
   agent jsonb := report->'contributors'->0;
   manager jsonb := report->'contributors'->1;
+  usage jsonb := public.read_workspace_team_ai_usage('team-analytics-qa','team-manager');
 begin
-  if report is null or jsonb_array_length(report->'contributors') <> 2
+  if usage is null or usage->'calls' is distinct from '3'::jsonb
+     or usage->'tokens' is distinct from '350'::jsonb
+     or usage->'remainingCalls' is distinct from '1'::jsonb
+     or usage->'remainingTokens' is distinct from '650'::jsonb
+     or usage ? 'estimatedUsd' or usage->'trial' ? 'starts_at'
+     or public.read_workspace_team_ai_usage('team-analytics-qa','team-agent') is not null
+     or public.read_workspace_team_ai_usage('team-analytics-other','team-manager') is not null then
+    raise exception 'Shared usage accounting, isolation or redaction failed';
+  end if;
+  if not public.workspace_team_activity_analytics_allowed('team-analytics-qa','team-analytics-owner')
+     or not public.workspace_team_activity_analytics_allowed('team-analytics-qa','team-manager')
+     or public.workspace_team_activity_analytics_allowed('team-analytics-qa','team-agent')
+     or public.workspace_team_activity_analytics_allowed('team-analytics-other','team-analytics-owner')
+     or report is null or jsonb_array_length(report->'contributors') <> 2
      or agent is distinct from '{"actorId":"team-agent","replies":1,"assignments":0,"handoffs":1}'::jsonb
      or manager is distinct from '{"actorId":"team-manager","replies":0,"assignments":1,"handoffs":0}'::jsonb
      or report::text like '%private%' then raise exception 'Incorrect or unsafe analytics'; end if;
@@ -49,7 +76,10 @@ update public.billing_subscriptions set plan_version = 'standard-test-v1' where 
 set local role service_role;
 do $$
 begin
-  if public.read_workspace_team_activity_analytics('team-analytics-qa','team-analytics-owner',null) is not null then
+  if public.read_workspace_team_ai_usage('team-analytics-qa','team-manager')->'tokens' is distinct from '350'::jsonb
+     or public.workspace_team_activity_analytics_allowed('team-analytics-qa','team-analytics-owner')
+     or public.workspace_team_activity_analytics_allowed('team-analytics-qa','team-manager')
+     or public.read_workspace_team_activity_analytics('team-analytics-qa','team-analytics-owner',null) is not null then
     raise exception 'Advanced analytics allowed after downgrade';
   end if;
 end;
@@ -57,7 +87,11 @@ $$;
 reset role;
 do $$
 begin
-  if has_function_privilege('authenticated','public.read_workspace_team_activity_analytics(text,text,text)','execute') then
+  if has_function_privilege('authenticated','public.read_workspace_team_activity_analytics(text,text,text)','execute')
+     or has_function_privilege('authenticated','public.workspace_team_activity_analytics_allowed(text,text)','execute')
+     or has_function_privilege('anon','public.workspace_team_activity_analytics_allowed(text,text)','execute')
+     or has_function_privilege('authenticated','public.read_workspace_team_ai_usage(text,text)','execute')
+     or has_function_privilege('anon','public.read_workspace_team_ai_usage(text,text)','execute') then
     raise exception 'Direct client analytics access allowed';
   end if;
 end;

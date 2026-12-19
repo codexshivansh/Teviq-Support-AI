@@ -114,6 +114,12 @@ async function finishAiCall(reservation, usage, receipt) {
   if (result === 'settlement_review_required') throw new Error('Groq settlement needs manual reconciliation');
 }
 
+function getSharedAiUsageSummary(brandId, actorId) {
+  return rest('rpc/read_workspace_team_ai_usage', {
+    method: 'POST', body: JSON.stringify({ p_brand_id: brandId, p_actor: actorId })
+  });
+}
+
 async function getAiUsageSummary(brandId) {
   const parts = new Intl.DateTimeFormat('en-US', {
     timeZone: 'Asia/Kolkata', year: 'numeric', month: '2-digit', day: '2-digit'
@@ -170,4 +176,4 @@ async function saveTrialLimit(brandId, values) {
   return rows[0];
 }
 
-module.exports = { meteringEnabled, reserveAiCall, finishAiCall, getAiUsageSummary, saveTrialLimit };
+module.exports = { meteringEnabled, reserveAiCall, finishAiCall, getAiUsageSummary, getSharedAiUsageSummary, saveTrialLimit };

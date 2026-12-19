@@ -9,7 +9,8 @@ function stub(path, exports) {
 
 let analyticsGranted = true;
 let saves = 0;
-let reads = 0;
+let sharedReads = 0;
+let sharedAllowed = true;
 stub('@supabase/supabase-js', {
   createClient: () => ({
     async rpc(name, args) {
@@ -26,8 +27,12 @@ stub('../services/clerkMetadata.service', {
 });
 stub('../services/aiUsage.service', {
   meteringEnabled: () => true,
+  getSharedAiUsageSummary: async (brandId, actorId) => {
+    sharedReads++;
+    assert.deepEqual([brandId, actorId], ['fixture', 'user_test']);
+    return sharedAllowed ? { calls: 2, tokens: 30, trial: { enabled: true, max_calls_per_day: 30 } } : null;
+  },
   getAiUsageSummary: async () => {
-    reads++;
     return { meteringEnabled: true, calls: 2, tokens: 30, estimatedUsd: 1, knownEstimatedUsd: 1,
       trial: { enabled: true, max_calls_per_day: 30, internalNote: 'private' } };
   },
@@ -65,7 +70,11 @@ async function main() {
     assert.equal((await fetch(base + '/foreign')).status, 403);
     analyticsGranted = false;
     assert.equal((await fetch(base + '/fixture')).status, 403);
-    assert.equal(reads, 1);
+    assert.equal(sharedReads, 1);
+    analyticsGranted = true;
+    sharedAllowed = false;
+    assert.equal((await fetch(base + '/fixture')).status, 403);
+    assert.equal(sharedReads, 2);
     assert.equal((await put()).status, 403);
     assert.equal(saves, 0);
 

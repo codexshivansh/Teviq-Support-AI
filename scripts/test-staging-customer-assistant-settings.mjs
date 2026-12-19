@@ -14,10 +14,11 @@ const knowledgeDocuments = process.argv.includes('--knowledge-documents');
 const knowledgeAccess = process.argv.includes('--knowledge-access');
 const ownerPanel = process.argv.includes('--owner-panel-revocation');
 const conversationRevocation = process.argv.includes('--conversation-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation].filter(Boolean).length <= 1,
+const analyticsRevocation = process.argv.includes('--analytics-revocation');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -80,7 +81,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/sign-in','/login'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -185,6 +186,52 @@ async function verifyConversationRevocation() {
   assert.equal(await page.getByText(/Second synthetic transcript/).count(), 0);
   const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
   console.log('PASS staging Website inbox concealment, assignment revocation, clean selection and same-session suspension with ' + assets + '.');
+}
+
+async function verifyAnalyticsRevocation() {
+  const activityPath = '/' + brand + '/activity-analytics';
+  const metrics = () => api(admin, '/' + brand + '?days=30', 'GET', undefined, '/api/analytics');
+  const sharedUsage = () => api(admin, '/' + brand, 'GET', undefined, '/api/ai-trial');
+  const access = await api(admin, activityPath + '?view=access');
+  assert.equal(access.status, 204);
+  assert.equal(access.headers.get('cache-control'), 'private, no-store');
+  const initialUsage = await sharedUsage();
+  assert.equal(initialUsage.status, 200);
+  const initial = await initialUsage.json();
+  assert.equal(initial.tokens, 4132);
+  assert.ok(!Object.hasOwn(initial, 'estimatedUsd'));
+  assert.deepEqual((await (await api(admin, activityPath)).json()).contributors, [
+    { actorId: owner.id, replies: 0, assignments: 0, handoffs: 1 }
+  ]);
+
+  const { page } = admin;
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await page.goto(origin + '/analytics');
+  await page.getByText('4,132', { exact: true }).waitFor();
+  const contributor = page.getByRole('rowheader', { name: owner.id, exact: true });
+  await page.getByRole('button', { name: 'View team activity', exact: true }).click();
+  await contributor.waitFor();
+
+  sql(`
+    update public.billing_subscriptions set plan_version='standard-test-v1'
+      where brand_id='${brand}' and id='${subscription}';
+    insert into public.ai_usage_events (id,brand_id,usage_day,channel,model,status,reserved_tokens)
+      values(gen_random_uuid(),'${brand}',(now() at time zone 'Asia/Kolkata')::date,'instagram','fixture','unknown',1286);
+  `);
+  assert.equal((await api(admin, activityPath + '?view=access')).status, 403);
+  assert.equal((await api(admin, activityPath)).status, 403);
+  assert.equal((await metrics()).status, 200);
+  const updated = await sharedUsage();
+  assert.equal(updated.status, 200);
+  assert.equal((await updated.json()).tokens, 5418);
+
+  await page.getByRole('alert').getByText(/authorized Growth teams/).waitFor({ timeout: 43000 });
+  assert.equal(await contributor.count(), 0);
+  await page.getByText('5,418', { exact: true }).waitFor();
+  await page.getByText('Total conversations', { exact: true }).waitFor();
+  assert.equal(await page.getByRole('heading', { name: 'Support performance', exact: true }).count(), 1);
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
+  console.log('PASS hosted Growth report revocation after a synthetic downgrade, continued Analytics and shared daily usage refresh in the same Clerk session.');
 }
 
 async function verifyKnowledgeAccess() {
@@ -707,23 +754,30 @@ try {
     insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
     values ('${owner.id}','${brand}','${brand}-provisioner');
     ${invitationHistory ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
-    values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : 'admin'}','active');`}
+    values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : analyticsRevocation ? 'manager' : 'admin'}','active');`}
     ${conversationRevocation ? `insert into public.chat_logs(brand_id,customer_id,channel,message)
       values ('${brand}','qa-first','widget','First synthetic transcript'),
              ('${brand}','qa-second','widget','Second synthetic transcript');
       insert into public.conversation_handoffs(brand_id,customer_id,channel,assigned_user_id)
       values ('${brand}','qa-first','widget','${admin.id}'), ('${brand}','qa-second','widget','${admin.id}');` : ''}
+    ${analyticsRevocation ? `
+      insert into public.conversation_handoff_actions(brand_id,channel,customer_id,actor_id,paused,action_kind)
+      values ('${brand}','widget','qa-private-analytics','${owner.id}',true,'handoff');
+      insert into public.ai_usage_events (id,brand_id,usage_day,channel,model,status,reserved_tokens,total_tokens)
+      values(gen_random_uuid(),'${brand}',(now() at time zone 'Asia/Kolkata')::date,'widget','fixture','completed',4500,4132);
+    ` : ''}
     insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
     values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    ${invitationHistory || knowledgeAccess ? `
+    ${invitationHistory || knowledgeAccess || analyticsRevocation ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
-        ${knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
+        ${analyticsRevocation ? `plan_version='growth-test-v1',amount_paise=319900,features='["widget","whatsapp","instagram"]',`
+          : knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
         trial_started_at=now()-interval '43 days', trial_ends_at=now()-interval '40 days',
         access_started_at=now()-interval '43 days' where id='${subscription}';
       insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
-      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${knowledgeAccess ? 3000000 : 1000000});
+      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${analyticsRevocation ? 6000000 : knowledgeAccess ? 3000000 : 1000000});
       ${invitationHistory ? `insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
       select '${brand}','${owner.id}','expired-'||n||'@example.com','agent',
         replace('${subscription}','-','')||lpad(n::text,32,'f'),now()-interval '60 hours',now()-interval '12 hours'
@@ -740,6 +794,7 @@ try {
   else if (knowledgeAccess) await verifyKnowledgeAccess();
   else if (ownerPanel) await verifyOwnerPanelRevocation();
   else if (conversationRevocation) await verifyConversationRevocation();
+  else if (analyticsRevocation) await verifyAnalyticsRevocation();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -774,6 +829,8 @@ try {
           delete from public.knowledge_documents where brand_id='${brand}';` : ''}
         ${structuredKnowledge || knowledgeAccess ? `delete from public.knowledge_chunks where brand_id='${brand}';
         delete from public.structured_knowledge where brand_id='${brand}';` : ''}
+        ${analyticsRevocation ? `delete from public.ai_usage_events where brand_id='${brand}';
+        delete from public.conversation_handoff_actions where brand_id='${brand}';` : ''}
         ${conversationRevocation ? `delete from public.conversation_handoff_actions where brand_id='${brand}';
         delete from public.conversation_handoffs where brand_id='${brand}';
         delete from public.chat_logs where brand_id='${brand}';` : ''}

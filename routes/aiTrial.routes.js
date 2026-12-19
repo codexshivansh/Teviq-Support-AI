@@ -3,15 +3,17 @@ const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middlewa
 const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
-const { getAiUsageSummary, saveTrialLimit, meteringEnabled } = require('../services/aiUsage.service');
+const { getAiUsageSummary, getSharedAiUsageSummary, saveTrialLimit, meteringEnabled } = require('../services/aiUsage.service');
 
 const router = express.Router();
 
 router.get('/:brandId', requireWorkspacePermission('analytics.read'), asyncHandler(async (req, res) => {
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'brand_access_denied' });
   if (!meteringEnabled()) return res.json({ meteringEnabled: false, trial: null });
-  const usage = await getAiUsageSummary(req.params.brandId);
-  if (!isWorkspaceTeamMode()) return res.json(usage);
+  const { brandId } = req.params;
+  if (!isWorkspaceTeamMode()) return res.json(await getAiUsageSummary(brandId));
+  const usage = await getSharedAiUsageSummary(brandId, req.auth.userId);
+  if (usage === null) return res.status(403).json({ error: 'workspace_access_denied' });
   const { day, calls, tokens, remainingCalls, remainingTokens, trial } = usage;
   return res.json({
     day, meteringEnabled: true, calls, tokens, remainingCalls, remainingTokens,

@@ -79,6 +79,11 @@ async function main() {
     connect: () => ({
       rpc(name, args) {
         calls++;
+        if (name === "workspace_team_activity_analytics_allowed") {
+          assert.deepEqual(Object.keys(args).sort(), ["p_actor", "p_brand_id"]);
+          assert.equal(args.p_actor, "verified-user");
+          return { data: args.p_brand_id === "owned" };
+        }
         if (name === "read_workspace_team_activity_analytics") {
           assert.equal(args.p_actor, "verified-user");
           assert.equal(args.p_after_actor, "previous");
@@ -380,6 +385,15 @@ async function main() {
     assert.equal(report.headers.get("cache-control"), "private, no-store");
     assert.deepEqual(await report.json(), { startAt: "2026-11-18", endAt: "2026-12-18", contributors: [], next: null });
     assert.equal((await analytics("unowned")).status, 403);
+    const reportAccess = brand => fetch(new URL(
+      `/api/workspace-team/${brand}/activity-analytics?view=access&actor=forged`, url
+    ), { headers });
+    const access = await reportAccess("owned");
+    assert.equal(access.status, 204);
+    assert.equal(access.headers.get("cache-control"), "private, no-store");
+    assert.equal(await access.text(), "");
+    assert.equal((await reportAccess("unowned")).status, 403);
+
     env.ISOLATED_TEST_DASHBOARD_URL = "https://staging.example";
     env.WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED = "true";
     const accept = (brand, session = "clerk") => fetch(new URL(

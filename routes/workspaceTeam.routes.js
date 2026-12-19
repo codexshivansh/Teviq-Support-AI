@@ -72,6 +72,14 @@ function createWorkspaceTeamRouter({
     }
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      if (req.query.view === "access") {
+        const { data: allowed, error } = await db.rpc("workspace_team_activity_analytics_allowed", {
+          p_brand_id: brandId, p_actor: req.auth.userId
+        });
+        if (error || typeof allowed !== "boolean") return res.status(503).json({ error: "workspace_access_unavailable" });
+        if (!allowed) return res.status(403).json({ error: "team_analytics_unavailable" });
+        return res.status(204).end();
+      }
       const { data, error } = await db.rpc("read_workspace_team_activity_analytics", {
         p_brand_id: brandId, p_actor: req.auth.userId, p_after_actor: after ?? null
       });
