@@ -312,3 +312,5 @@ Goal 2 hosted indexing and retrieval passed for all six draft Team FAQs in a ded
 Goal 2 Team FAQ staging command is ready for the verified official workspace. Its read-only preflight confirmed the isolated staging database still has no active official Teviq workspace. The rollout dependency is recorded under G2-02. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted API verification passed for staff access during verified renewal grace and denial after expiry. The fixture used synthetic renewal evidence and was removed. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+The local cross-goal checkpoint passed the billing regression, workspace Team and permission tests, Platform Team, messaging inbox and conversation delivery tests, and all 16 dashboard tests. A subsequent focused regression verified fresh current-owner authorization on legacy billing order reconciliation in Team mode. Razorpay ticket #22437699 still showed acknowledgment only in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)

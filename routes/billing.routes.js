@@ -1,6 +1,6 @@
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
-const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
+const { requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { createBillingGateway } = require('../services/billingGateway.service');
 const router = express.Router();
 // Off by default. Only use against an isolated test database with migration 0038.
@@ -10,8 +10,9 @@ router.use((req, res, next) => {
   next();
 });
 router.get('/plans', (req, res) => res.json({ mode: 'test', plans: require('../services/billingCatalog.service').plans }));
-router.post('/:brandId/orders', requireBrandAccess, (req, res) => res.status(410).json({ message: 'Use subscription checkout for new purchases.' }));
-router.post('/:brandId/orders/:orderId/reconcile', requireBrandAccess, async (req, res) => {
+const requireBillingOwner = requireWorkspacePermission('billing.owner');
+router.post('/:brandId/orders', requireBillingOwner, (req, res) => res.status(410).json({ message: 'Use subscription checkout for new purchases.' }));
+router.post('/:brandId/orders/:orderId/reconcile', requireBillingOwner, async (req, res) => {
   try {
     const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     const { data: order, error } = await db.from('billing_orders').select('*')
