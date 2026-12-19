@@ -166,7 +166,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219004000_add_scoped_platform_subscription_support.sql',
   '20261219005000_page_workspace_team_activity.sql',
   '20261219194800_workspace_team_activity_access.sql',
-  '20261219203014_billing_renewal_charge_review_evidence.sql'
+  '20261219203014_billing_renewal_charge_review_evidence.sql',
+  '20261219210651_workspace_transfer_nominee_access.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -178,6 +179,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-platform-workspace-setup.sql',
   'test-workspace-team-activity-analytics.sql',
   'test-workspace-transfer-activity.sql',
+  'test-workspace-transfer-nominee-access.sql',
   'test-workspace-downgrade-activity.sql',
   'test-workspace-invitation-expiry-activity.sql',  'test-platform-team-member-filter.sql',
   'test-platform-team-member-counts.sql',
