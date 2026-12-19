@@ -1,4 +1,5 @@
 const express = require('express');
+const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { requireBrandAccess } = require('../middleware/brandAccess.middleware');
 const { asyncHandler } = require('../middleware/asyncHandler');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
@@ -6,13 +7,28 @@ const { getAiUsageSummary, saveTrialLimit, meteringEnabled } = require('../servi
 
 const router = express.Router();
 
-router.get('/:brandId', requireBrandAccess, asyncHandler(async (req, res) => {
+router.get('/:brandId', requireWorkspacePermission('analytics.read'), asyncHandler(async (req, res) => {
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'brand_access_denied' });
   if (!meteringEnabled()) return res.json({ meteringEnabled: false, trial: null });
-  return res.json(await getAiUsageSummary(req.params.brandId));
+  const usage = await getAiUsageSummary(req.params.brandId);
+  if (!isWorkspaceTeamMode()) return res.json(usage);
+  const { day, calls, tokens, remainingCalls, remainingTokens, trial } = usage;
+  return res.json({
+    day, meteringEnabled: true, calls, tokens, remainingCalls, remainingTokens,
+    trial: trial ? {
+      enabled: trial.enabled, no_cap: trial.no_cap, access_mode: trial.access_mode,
+      max_calls_per_day: trial.max_calls_per_day, max_tokens_per_day: trial.max_tokens_per_day
+    } : null
+  });
 }));
 
-router.put('/:brandId', requireBrandAccess, asyncHandler(async (req, res) => {
+router.put('/:brandId', (req, res, next) => {
+  if (isWorkspaceTeamMode()) {
+    res.set('Cache-Control', 'private, no-store');
+    return res.status(403).json({ error: 'admin_required' });
+  }
+  return requireBrandAccess(req, res, next);
+}, asyncHandler(async (req, res) => {
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'admin_required' });
   const metadata = await getUserPublicMetadata(req.auth.userId);
   if (metadata.role !== 'teviq_admin') return res.status(403).json({ error: 'admin_required' });
