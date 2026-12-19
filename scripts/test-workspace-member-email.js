@@ -65,9 +65,15 @@ async function main() {
   assert.equal(calls[0].args.p_recipient, config.userId);
   assert.equal(calls[1].args.p_lease, calls[0].args.p_lease);
   assert.equal(calls[1].args.p_state, "accepted");
+  const transferId = "0520c8fb-208d-4460-a204-53179f9c67a4";
+  event = { id: transferId, kind: "ownership_transfer_received" };
+  await worker.drain();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].idempotencyKey, `teviq-staging-team-activity/${transferId}`);
+  assert.match(sent[1].body.text, /nominated to become a workspace owner/);
   event = { id, kind: "unexpected" };
   await worker.drain();
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
   assert.equal(calls.at(-2).args.p_state, "needs_review");
   console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
 }

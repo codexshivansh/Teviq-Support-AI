@@ -12,7 +12,11 @@ const summaries = {
   seat_limit_changed: "Your workspace membership was suspended after the plan changed.",
   membership_status_changed: "Your workspace membership status changed.",
   role_changed: "Your workspace role changed.",
-  permission_changed: "Your workspace permissions changed."
+  permission_changed: "Your workspace permissions changed.",
+  ownership_transfer_requested: "You requested a workspace ownership transfer.",
+  ownership_transfer_received: "You were nominated to become a workspace owner.",
+  ownership_transfer_cancelled: "A workspace ownership transfer involving you was cancelled.",
+  ownership_transfer_accepted: "A workspace ownership transfer involving you was accepted."
 };
 
 function workspaceMemberEmailConfig(env) {
