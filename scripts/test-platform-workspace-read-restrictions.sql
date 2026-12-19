@@ -6,6 +6,9 @@ declare
   other_brand text := brand || '-other';
   owner_id text := brand || '-owner';
   member_id text := brand || '-ops';
+  technical_id text := brand || '-tech';
+  technical_scope uuid := gen_random_uuid();
+  technical_other_scope uuid := gen_random_uuid();
   scope_id uuid := gen_random_uuid();
   other_scope uuid := gen_random_uuid();
   payload jsonb;
@@ -15,10 +18,13 @@ begin
     (other_brand,'Unrestricted QA','fashion','English',true);
   insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
   values (owner_id,'platform_owner','active','fixture','fixture',now()),
-    (member_id,'operations_manager','active','fixture','fixture',now());
+    (member_id,'operations_manager','active','fixture','fixture',now()),
+    (technical_id,'technical_admin','active','fixture','fixture',now());
   insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
   values (scope_id,member_id,brand,owner_id,'fixture',now(),now()+interval '1 hour'),
-    (other_scope,member_id,other_brand,owner_id,'fixture',now(),now()+interval '1 hour');
+    (other_scope,member_id,other_brand,owner_id,'fixture',now(),now()+interval '1 hour'),
+    (technical_scope,technical_id,brand,owner_id,'fixture',now(),now()+interval '1 hour'),
+    (technical_other_scope,technical_id,other_brand,owner_id,'fixture',now(),now()+interval '1 hour');
 
   set local role service_role;
   if public.set_platform_workspace_read_restriction(member_id,scope_id,'onboarding',true)
@@ -51,6 +57,28 @@ begin
   if has_table_privilege('authenticated','public.platform_workspace_read_restrictions','select')
     or has_function_privilege('anon','public.set_platform_workspace_read_restriction(text,uuid,text,boolean)','execute')
   then raise exception 'Permission store available to clients'; end if;
+
+  set local role service_role;
+  if public.list_platform_workspace_read_restrictions(owner_id,technical_scope) is distinct from
+      '{"restricted":[],"eligible":["inbox_review"]}'::jsonb
+    or not (public.read_platform_workspace_setup_status(technical_id,brand) ? 'inboxReview')
+    or public.set_platform_workspace_read_restriction(owner_id,technical_scope,'subscription_support',true)
+  then raise exception 'Technical Admin role defaults or eligibility are incorrect'; end if;
+
+  if not public.set_platform_workspace_read_restriction(owner_id,technical_scope,'inbox_review',true)
+  then raise exception 'Technical Admin inbox restriction failed'; end if;
+  payload := public.read_platform_workspace_setup_status(technical_id,brand);
+  if payload is null or payload ? 'inboxReview'
+    or not (public.read_platform_workspace_setup_status(technical_id,other_brand) ? 'inboxReview')
+  then raise exception 'Technical Admin restriction crossed workspace boundaries'; end if;
+  reset role;
+
+  update public.platform_team_workspace_scopes set revoked_at=now() where id=technical_scope;
+  set local role service_role;
+  if public.read_platform_workspace_setup_status(technical_id,brand) is not null
+    or public.set_platform_workspace_read_restriction(owner_id,technical_scope,'inbox_review',false)
+  then raise exception 'Revoked Technical Admin grant still allows access or restore'; end if;
+  reset role;
 
   update public.platform_team_workspace_scopes set revoked_at=now() where id=fixture.scope_id;
   set local role service_role;
