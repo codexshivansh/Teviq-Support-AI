@@ -318,3 +318,5 @@ The local cross-goal checkpoint passed the billing regression, workspace Team an
 Hosted legacy billing authorization passed on Render staging `46a90b5` for current ownership, historical payer scope and authenticated Admin denial. Cancelled synthetic orders exercised the route without a provider call. The full local billing suite passed on the same revision. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 delivery review now enforces current workspace conversation management authority. Local role, tenant, revocation and resend-denial checks passed. The staging API deployed before the dashboard candidate was pushed. Hosted browser and scoped platform resend acceptance remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted Brave delivery review passed for Manager resolution with audit attribution, cross-workspace denial and same-session Viewer revocation including draft clearing. Razorpay ticket #22437699 still showed acknowledgment only in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
