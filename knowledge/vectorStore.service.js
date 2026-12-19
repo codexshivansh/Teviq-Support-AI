@@ -251,6 +251,17 @@ async function upsertSourceChunks({ brandId, sourceId, sourceType, chunks }) {
   };
 }
 
+async function mutateWorkspaceStructuredKnowledge({ actorId, brandId, type, itemId, action, expectedUpdatedAt, item, chunks }) {
+  return request("rpc/mutate_workspace_structured_knowledge", {
+    method: "POST",
+    body: JSON.stringify({
+      p_actor: actorId, p_brand_id: brandId, p_type: type, p_item_id: itemId,
+      p_action: action, p_expected_updated_at: expectedUpdatedAt ?? null, p_item: item ?? null,
+      p_chunks: chunks ? chunks.map(toChunkRow) : null
+    })
+  });
+}
+
 async function listDocuments(brandId) {
   const rows = await request(
     `knowledge_documents?brand_id=eq.${encodeFilter(brandId)}&select=*&order=uploaded_at.desc`
@@ -382,6 +393,7 @@ module.exports = {
   vectorStorePath,
   upsertDocument,
   upsertSourceChunks,
+  mutateWorkspaceStructuredKnowledge,
   listDocuments,
   listDocumentChunks,
   deleteDocument,

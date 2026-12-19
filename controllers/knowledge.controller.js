@@ -7,6 +7,12 @@ const vectorStore = require("../knowledge/vectorStore.service");
 const knowledgeFileStorage = require("../knowledge/knowledgeFileStorage.service");
 const structuredKnowledge = require("../knowledge/structuredKnowledge.service");
 const { getBrandOrRespond } = require("./helpers/brandLookup");
+const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
+
+function knowledgeActor(req) {
+  return isWorkspaceTeamMode() ? req.auth.userId : undefined;
+}
+
 
 async function uploadKnowledgeDocument(req, res, next) {
   try {
@@ -238,6 +244,7 @@ async function createPolicy(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.createPolicy({
+    actorId: knowledgeActor(req),
     brandId: brand.brandId,
     policyType: req.body?.policyType,
     title: req.body?.title,
@@ -262,6 +269,7 @@ async function updatePolicy(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.updatePolicy({
+    actorId: knowledgeActor(req),
     brandId: brand.brandId,
     policyId: req.params.policyId,
     updates: req.body || {}
@@ -289,6 +297,8 @@ async function deletePolicy(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.deleteItem({
+    actorId: knowledgeActor(req),
+    expectedUpdatedAt: req.query?.expectedUpdatedAt,
     brandId: brand.brandId,
     itemId: req.params.policyId,
     type: "policy"
@@ -331,6 +341,7 @@ async function createFaq(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.createFaq({
+    actorId: knowledgeActor(req),
     brandId: brand.brandId,
     question: req.body?.question,
     answer: req.body?.answer,
@@ -354,6 +365,7 @@ async function updateFaq(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.updateFaq({
+    actorId: knowledgeActor(req),
     brandId: brand.brandId,
     faqId: req.params.faqId,
     updates: req.body || {}
@@ -381,6 +393,8 @@ async function deleteFaq(req, res) {
   if (!brand) return;
 
   const result = await structuredKnowledge.deleteItem({
+    actorId: knowledgeActor(req),
+    expectedUpdatedAt: req.query?.expectedUpdatedAt,
     brandId: brand.brandId,
     itemId: req.params.faqId,
     type: "faq"

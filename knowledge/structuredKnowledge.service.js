@@ -243,19 +243,50 @@ function decorateStructuredChunk(chunk, item) {
   };
 }
 
-async function indexStructuredItem(item) {
+async function prepareStructuredChunks(item) {
   const chunks = chunkText(getStructuredText(item), getSourceMetadata(item)).map((chunk) =>
     decorateStructuredChunk(chunk, item)
   );
   const embeddingValues = await embedBatchForStorage(chunks.map((chunk) => chunk.text));
-  const embeddedChunks = chunks.map((chunk, index) => ({ ...chunk, embedding: embeddingValues[index] }));
+  return chunks.map((chunk, index) => ({ ...chunk, embedding: embeddingValues[index] }));
+}
 
+async function indexStructuredItem(item) {
+  const embeddedChunks = await prepareStructuredChunks(item);
   return vectorStore.upsertSourceChunks({
     brandId: item.brandId,
     sourceId: item.id,
     sourceType: item.type,
     chunks: embeddedChunks
   });
+}
+
+async function writeWorkspaceStructuredItem({ actorId, brandId, itemId, type, action, item, expectedUpdatedAt }) {
+  if (expectedUpdatedAt !== undefined && (typeof expectedUpdatedAt !== "string"
+      || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(expectedUpdatedAt)
+      || !Number.isFinite(Date.parse(expectedUpdatedAt)))) {
+    throw Object.assign(new Error("Invalid knowledge item revision."), { statusCode: 400, code: "invalid_knowledge_revision" });
+  }
+  const chunks = item ? await prepareStructuredChunks(item) : null;
+  const result = await vectorStore.mutateWorkspaceStructuredKnowledge({
+    actorId, brandId, itemId, type, action, expectedUpdatedAt, item: item && toRow(item), chunks
+  });
+  if (result?.status === "ok") {
+    return action === "delete" ? { deleted: true, deletedChunks: result.deletedChunks } : { item: fromRow(result.item) };
+  }
+  if (result?.status === "denied") {
+    throw Object.assign(new Error("Workspace edit access is unavailable."), { statusCode: 403, code: "workspace_access_denied" });
+  }
+  if (result?.status === "conflict") {
+    throw Object.assign(new Error("This item changed while you were editing. Reopen it before saving."),
+      { statusCode: 409, code: "knowledge_revision_conflict" });
+  }
+  if (result?.status === "not_found") {
+    if (action === "delete") return { deleted: false };
+    return { error: { error: type + "_not_found", message: "Knowledge item not found for this workspace." } };
+  }
+  throw Object.assign(new Error("Workspace knowledge could not be updated."),
+    { statusCode: 503, code: "workspace_knowledge_unavailable" });
 }
 
 async function deleteStructuredIndex({ brandId, itemId, type }) {
@@ -276,7 +307,7 @@ async function listItems({ brandId, type, search = "" }) {
     .filter((item) => itemMatchesSearch(item, search));
 }
 
-async function createPolicy({ brandId, policyType, title, content, tags }) {
+async function createPolicy({ brandId, policyType, title, content, tags, actorId }) {
   const validationError = validatePolicyInput({ policyType, title, content });
   if (validationError) return { error: validationError };
 
@@ -297,6 +328,8 @@ async function createPolicy({ brandId, policyType, title, content, tags }) {
     createdAt: now,
     updatedAt: now
   };
+
+  if (actorId) return writeWorkspaceStructuredItem({ actorId, brandId, itemId: policy.id, type: "policy", action: "create", item: policy });
 
   try {
     await indexStructuredItem(policy);
@@ -334,7 +367,7 @@ async function createPolicy({ brandId, policyType, title, content, tags }) {
   return { item: policy };
 }
 
-async function updatePolicy({ brandId, policyId, updates }) {
+async function updatePolicy({ brandId, policyId, updates, actorId }) {
   const validationError = validatePolicyInput(updates, { partial: true });
   if (validationError) return { error: validationError };
 
@@ -355,6 +388,9 @@ async function updatePolicy({ brandId, policyId, updates }) {
     tags: updates.tags !== undefined ? normalizeTags(updates.tags) : current.tags,
     updatedAt: new Date().toISOString()
   };
+
+  if (actorId) return writeWorkspaceStructuredItem({ actorId, brandId, itemId: policyId, type: "policy",
+    action: "update", item: updated, expectedUpdatedAt: updates.expectedUpdatedAt ?? current.updatedAt });
 
   try {
     await indexStructuredItem(updated);
@@ -395,7 +431,7 @@ async function updatePolicy({ brandId, policyId, updates }) {
   return { item: updated };
 }
 
-async function createFaq({ brandId, question, answer, tags }) {
+async function createFaq({ brandId, question, answer, tags, actorId }) {
   const validationError = validateFaqInput({ question, answer });
   if (validationError) return { error: validationError };
 
@@ -415,6 +451,8 @@ async function createFaq({ brandId, question, answer, tags }) {
     createdAt: now,
     updatedAt: now
   };
+
+  if (actorId) return writeWorkspaceStructuredItem({ actorId, brandId, itemId: faq.id, type: "faq", action: "create", item: faq });
 
   try {
     await indexStructuredItem(faq);
@@ -452,7 +490,7 @@ async function createFaq({ brandId, question, answer, tags }) {
   return { item: faq };
 }
 
-async function updateFaq({ brandId, faqId, updates }) {
+async function updateFaq({ brandId, faqId, updates, actorId }) {
   const validationError = validateFaqInput(updates, { partial: true });
   if (validationError) return { error: validationError };
 
@@ -472,6 +510,9 @@ async function updateFaq({ brandId, faqId, updates }) {
     tags: updates.tags !== undefined ? normalizeTags(updates.tags) : current.tags,
     updatedAt: new Date().toISOString()
   };
+
+  if (actorId) return writeWorkspaceStructuredItem({ actorId, brandId, itemId: faqId, type: "faq",
+    action: "update", item: updated, expectedUpdatedAt: updates.expectedUpdatedAt ?? current.updatedAt });
 
   try {
     await indexStructuredItem(updated);
@@ -512,7 +553,8 @@ async function updateFaq({ brandId, faqId, updates }) {
   return { item: updated };
 }
 
-async function deleteItem({ brandId, itemId, type }) {
+async function deleteItem({ brandId, itemId, type, actorId, expectedUpdatedAt }) {
+  if (actorId) return writeWorkspaceStructuredItem({ actorId, brandId, itemId, type, action: "delete", expectedUpdatedAt });
   const deletedRows = await request(
     `?brand_id=eq.${encodeFilter(brandId)}&type=eq.${encodeFilter(type)}&id=eq.${encodeFilter(itemId)}`,
     {
