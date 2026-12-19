@@ -12,7 +12,7 @@ These rules describe the staged Team paths. The public Website chat is a custome
 | Assign, reassign, or change AI handoff | Yes | Yes | Yes | Denied | Denied | Role and transaction-time scope of the conversation |
 | Review delivery and mark handled | Yes | Yes | Yes | Denied | Denied | Current role plus workspace lock at resolution |
 | Retry a saved delivery | Denied | Denied | Denied | Denied | Denied | Separate scoped platform action |
-| Read or edit Knowledge | Read and edit | Read and edit by default | Delegated read only | Denied | Delegated read only | Operational role. Eligible overrides affect read only |
+| Read or edit Knowledge | Read and edit | Read and edit by default | Delegated read only | Denied | Delegated read only | Operational role. Eligible overrides affect read only. Dashboard editing uses the current server capability |
 | View Analytics and shared AI usage | Yes | Yes by default | Yes by default | Denied | Delegated read only | Operational role and eligible read override. Team usage excludes provider costs |
 | View advanced team activity reports | Eligible | Eligible | Eligible | Denied | Denied | Active paid Growth entitlement and current Analytics access |
 | Configure operational settings and use AI Playground | Yes | Yes | Denied | Denied | Denied | Current operational role, plus existing AI admission for test requests |

@@ -244,6 +244,7 @@ async function verifyKnowledgeAccess() {
   };
 
   const { page } = admin;
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
   await page.goto(origin + '/knowledge');
   await page.getByRole('button', { name: 'View / Edit', exact: true }).click();
   const editor = page.locator('textarea');
