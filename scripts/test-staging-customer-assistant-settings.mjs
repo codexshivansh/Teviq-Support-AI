@@ -62,7 +62,7 @@ let admin;
 let seeded = false;
 
 async function enroll(email) {
-  const page = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+  const page = await (await browser.newContext({ viewport: { width: 320, height: 740 } })).newPage();
   page.setDefaultTimeout(15000);
   const account = { page, email };
   accounts.push(account);
@@ -143,29 +143,53 @@ try {
   assert.equal((await api(admin,path+'/audit')).status,403);
   assert.equal((await api(admin,'/' + brand + '-elsewhere/assistant-settings')).status,403);
 
-  async function open(account) {
-    await account.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId',id),brand);
+  const save = panel => panel.getByRole('button', { name: 'Save assistant settings', exact: true });
+  const tone = panel => panel.getByLabel('AI support reply tone', { exact: true });
+  const language = panel => panel.getByLabel('Sales reply language', { exact: true });
+  const focused = locator => locator.evaluate(node => document.activeElement === node);
+
+  async function open(account, theme) {
+    await account.page.evaluate(({ id, theme }) => {
+      localStorage.setItem('teviq:selectedBrandId', id);
+      localStorage.setItem('teviq:theme', theme);
+    }, { id: brand, theme });
     await account.page.goto(origin + '/settings');
-    const edit = account.page.getByRole('button',{name:'Edit assistant settings',exact:true});
-    await edit.waitFor();
-    await edit.click();
-    const section = account.page.getByRole('region',{name:'Assistant settings',exact:true});
-    await section.getByLabel('AI support reply tone',{exact:true}).waitFor();
+    const edit = account.page.getByRole('button', { name: 'Edit assistant settings', exact: true });
+    await edit.press('Enter');
+    const section = account.page.getByRole('region', { name: 'Assistant settings', exact: true });
+    await tone(section).waitFor();
+    await account.page.keyboard.press('Tab');
+    assert.equal(await focused(tone(section)), true);
+    await account.page.keyboard.press('Tab');
+    assert.equal(await focused(language(section)), true);
+    const layout = await section.evaluate(panel => ({
+      viewport: innerWidth, left: panel.getBoundingClientRect().left, right: panel.getBoundingClientRect().right,
+      width: panel.clientWidth, contentWidth: panel.scrollWidth
+    }));
+    assert.ok(layout.left >= 0 && layout.right <= layout.viewport && layout.contentWidth <= layout.width + 1,
+      'Assistant settings should fit the narrow viewport ' + JSON.stringify(layout));
+    assert.equal(await account.page.evaluate(() => document.documentElement.classList.contains('dark')), theme === 'dark');
     return section;
   }
 
-  const [ownerPanel,adminPanel] = await Promise.all([open(owner),open(admin)]);
-  const save = panel => panel.getByRole('button',{name:'Save assistant settings',exact:true});
-  const tone = panel => panel.getByLabel('AI support reply tone',{exact:true});
-  const language = panel => panel.getByLabel('Sales reply language',{exact:true});
+  const [ownerPanel, adminPanel] = await Promise.all([open(owner, 'dark'), open(admin, 'light')]);
   await tone(ownerPanel).selectOption('friendly');
   await tone(adminPanel).selectOption('formal');
   await language(adminPanel).selectOption('Hindi');
-  await save(adminPanel).click();
-  await adminPanel.getByText('Assistant settings saved.',{exact:true}).waitFor();
-  await save(ownerPanel).click();
-  await ownerPanel.getByRole('alert').filter({hasText:'Someone changed these settings.'}).waitFor();
-  await ownerPanel.getByRole('button',{name:'Reload assistant settings',exact:true}).click();
+  await save(adminPanel).press('Enter');
+  await adminPanel.getByText('Assistant settings saved.', { exact: true }).waitFor();
+  assert.equal(await focused(save(adminPanel)), true);
+  await save(adminPanel).press('Enter');
+
+  const staleResponse = owner.page.waitForResponse(response =>
+    response.url() === backend + '/api/workspace-team' + path && response.request().method() === 'PATCH');
+  await save(ownerPanel).press('Enter');
+  assert.equal((await staleResponse).status(), 409);
+  await ownerPanel.getByRole('alert').filter({ hasText: 'Someone changed these settings.' }).waitFor();
+  const reload = ownerPanel.getByRole('button', { name: 'Reload assistant settings', exact: true });
+  assert.equal(await focused(reload), true);
+  await reload.press('Enter');
+  assert.equal(await focused(ownerPanel.getByRole('button', { name: 'Close assistant settings', exact: true })), true);
   await tone(ownerPanel).waitFor();
   assert.equal(await tone(ownerPanel).inputValue(),'formal');
   assert.equal(await language(ownerPanel).inputValue(),'Hindi');
@@ -182,19 +206,58 @@ try {
   assert.equal(events[0].actorId,admin.id);
   assert.equal(events[0].actorRole,'admin');
 
+  const memberPath = '/' + brand + '/members/' + admin.id;
+  const roleSelector = owner.page.getByRole('combobox', { name: 'Role for ' + admin.id, exact: true });
+  async function setRole(role) {
+    const pending = owner.page.waitForResponse(response =>
+      response.url() === backend + '/api/workspace-team' + memberPath + '/role' &&
+      response.request().method() === 'PATCH');
+    await roleSelector.selectOption(role);
+    assert.equal((await pending).status(), 204);
+    await owner.page.waitForFunction(({ label, value }) => Array.from(document.querySelectorAll('select'))
+      .some(select => select.getAttribute('aria-label') === label && select.value === value),
+    { label: 'Role for ' + admin.id, value: role });
+  }
+  const sameSession = async () => assert.equal(
+    await admin.page.evaluate(() => window.Clerk.session.id), admin.sid
+  );
+
+  // Confirm an already-open draft loses access on demotion with the existing session.
   await tone(adminPanel).selectOption('friendly');
-  const revoke = await api(owner,'/' + brand + '/members/' + admin.id + '/status','PATCH',{status:'suspended'});
+  for (const role of ['manager', 'agent', 'viewer']) {
+    await setRole(role);
+    await sameSession();
+    assert.equal((await api(admin, path)).status, 403);
+    assert.equal((await api(admin, path, 'PATCH', { version: 1, replyTone: 'friendly' })).status, 403);
+    if (role === 'manager' && await save(adminPanel).isVisible()) await save(adminPanel).press('Enter');
+    await tone(adminPanel).waitFor({ state: 'detached' });
+  }
+  await setRole('admin');
+  await sameSession();
+  const restored = await open(admin, 'light');
+  assert.equal(await tone(restored).inputValue(), 'formal');
+  await tone(restored).selectOption('friendly');
+
+  const revoke = await api(owner, memberPath + '/status', 'PATCH', { status: 'suspended' });
   assert.equal(revoke.status,204);
+  await sameSession();
   const denied = await api(admin,path,'PATCH',{version:1,replyTone:'friendly'});
   assert.equal(denied.status,403);
   assert.equal((await api(admin,path)).status,403);
-  if (await save(adminPanel).isVisible()) await save(adminPanel).click();
-  await tone(adminPanel).waitFor({ state:'detached' });
+  if (await save(restored).isVisible()) await save(restored).press('Enter');
+  await tone(restored).waitFor({ state:'detached' });
   assert.deepEqual(await (await api(owner,path)).json(), {
     brandId:brand,replyTone:'formal',salesLanguage:'Hindi',version:1
   });
+  const roleAudit = await api(owner, '/' + brand + '/member-audit');
+  assert.equal(roleAudit.status, 200);
+  const membership = (await roleAudit.json()).events.filter(event => event.previous_role !== event.new_role);
+  assert.deepEqual(membership.map(event => [event.previous_role, event.new_role, event.actor_user_id]).reverse(), [
+    ['admin', 'manager', owner.id], ['manager', 'agent', owner.id],
+    ['agent', 'viewer', owner.id], ['viewer', 'admin', owner.id]
+  ]);
   const assetSource = localAssets ? 'guarded local assets' : 'canonical Preview assets';
-  console.log('PASS Customer Team settings, conflict, owner audit and same-session revocation with ' + assetSource + '.');
+  console.log('PASS Customer Team settings, keyboard, conflict, role changes, audit and same-session revocation with ' + assetSource + '.');
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
   process.exitCode=1;
