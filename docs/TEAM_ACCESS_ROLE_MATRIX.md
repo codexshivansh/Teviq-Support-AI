@@ -44,6 +44,7 @@ All supported paths require an active and verified platform membership and Clerk
 | Queue a saved reply retry | Scoped | Denied | Denied | Denied | Denied | Recent MFA, exact active grant, explicit confirmation, event and replay checks |
 | Platform members, counts, invitations, grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA |
 | Thirty-day posted subscription charges and refunds | Scoped | Scoped | Denied | Denied | Denied | Active grant, current role and separately audited ledger read. Owner can restrict or restore Co-founder access per workspace |
+| Current INR prepaid balance and thirty-day wallet credit postings | Scoped | Denied | Denied | Denied | Denied | Current Platform Owner with Clerk MFA and an active exact-workspace grant. Separately audited read of signed credit amounts. |
 | Assistant reply tone and sales reply language | Scoped | Scoped | Scoped | Denied | Denied | Current workspace grant and verified role. Writes require recent Clerk MFA, matching settings version and an atomic before/after audit |
 | Billing review and sensitive billing mutations | Yes | Denied | Denied | Denied | Denied | Platform gate and owner role. Mutations require recent MFA |
 | Initiate platform ownership transfer | Yes | Denied | Denied | Denied | Denied | Current owner and recent MFA. Exact nominated active participant can accept |
