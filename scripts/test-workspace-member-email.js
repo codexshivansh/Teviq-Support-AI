@@ -1,0 +1,75 @@
+const assert = require("node:assert/strict");
+const { createWorkspaceMemberEmailWorker, workspaceMemberEmailConfig } = require("../services/workspaceMemberEmail.service");
+
+const env = {
+  NODE_ENV: "staging",
+  WORKSPACE_MEMBER_EMAIL_STAGING_ENABLED: "true",
+  WORKSPACE_TEAM_STAGING_ENABLED: "true",
+  BILLING_TEST_ENABLED: "true",
+  WORKSPACE_MEMBER_EMAIL_STAGING_BRAND: "qa-team",
+  WORKSPACE_MEMBER_EMAIL_STAGING_USER: "user_fixture",
+  WORKSPACE_MEMBER_EMAIL_STAGING_TO: "delivered+team@resend.dev",
+  WORKSPACE_INVITATION_RESEND_API_KEY: "re_fixture",
+  SUPABASE_URL: "https://isolated.example.test",
+  ISOLATED_TEST_SUPABASE_URL: "https://isolated.example.test",
+  PRODUCTION_SUPABASE_URL: "https://production.example.test",
+  SUPABASE_SERVICE_ROLE_KEY: "fixture",
+  ISOLATED_TEST_DASHBOARD_URL: "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app",
+  CLERK_SECRET_KEY: "sk_test_fixture"
+};
+const config = workspaceMemberEmailConfig(env);
+assert.ok(config);
+assert.equal(workspaceMemberEmailConfig({ ...env, NODE_ENV: "production" }), null);
+assert.equal(workspaceMemberEmailConfig({ ...env, WORKSPACE_MEMBER_EMAIL_STAGING_ENABLED: "false" }), null);
+assert.equal(workspaceMemberEmailConfig({ ...env, WORKSPACE_MEMBER_EMAIL_STAGING_TO: "person@example.test" }), null);
+assert.equal(workspaceMemberEmailConfig({ ...env, SUPABASE_URL: env.PRODUCTION_SUPABASE_URL }), null);
+
+async function main() {
+  const calls = [];
+  const sent = [];
+  let verified = false;
+  let event = null;
+  const worker = createWorkspaceMemberEmailWorker({
+    config,
+    clerk: { users: { getUser: async id => ({
+      id, primaryEmailAddressId: "primary", emailAddresses: [
+        { id: "primary", emailAddress: config.recipient, verification: { status: verified ? "verified" : "unverified" } }
+      ]
+    }) } },
+    db: { rpc: async (name, args) => {
+      calls.push({ name, args });
+      if (name !== "claim_workspace_member_email") return { data: true };
+      const claimed = event;
+      event = null;
+      return { data: claimed };
+    } },
+    send: async message => {
+      sent.push(message);
+      return { status: "accepted", providerId: "0520c8fb-208d-4460-a204-53179f9c67a3" };
+    },
+    report: () => {}
+  });
+
+  await worker.drain();
+  assert.equal(calls.length, 0);
+  assert.equal(sent.length, 0);
+  verified = true;
+  event = { id: "0520c8fb-208d-4460-a204-53179f9c67a2", kind: "seat_limit_changed", recipient: "untrusted@example.test" };
+  const id = event.id;
+  await Promise.all([worker.drain(), worker.drain()]);
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].body.to, [config.recipient]);
+  assert.match(sent[0].body.text, /suspended after the plan changed/);
+  assert.equal(sent[0].idempotencyKey, `teviq-staging-team-activity/${id}`);
+  assert.equal(calls[0].args.p_brand, config.brand);
+  assert.equal(calls[0].args.p_recipient, config.userId);
+  assert.equal(calls[1].args.p_lease, calls[0].args.p_lease);
+  assert.equal(calls[1].args.p_state, "accepted");
+  event = { id, kind: "unexpected" };
+  await worker.drain();
+  assert.equal(sent.length, 1);
+  assert.equal(calls.at(-2).args.p_state, "needs_review");
+  console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });
