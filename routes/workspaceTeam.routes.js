@@ -16,7 +16,7 @@ function isActivityEventId(value) {
 
 const inviteRoles = new Set(["admin", "manager", "agent", "viewer"]);
 const reservationErrors = new Set([
-  "team_paid_cycle_required", "team_invitation_exists", "team_seat_limit_reached"
+  "team_paid_cycle_required", "team_invitation_exists", "team_seat_limit_reached", "team_custom_permissions_unavailable"
 ]);
 
 const { isBillingTestDatabaseConfigured, workspaceTransferEnabled } = require("../config/env");
@@ -421,6 +421,14 @@ function createWorkspaceTeamRouter({
         return res.status(400).json({ error: "invalid_invitation_details" });
       }
 
+      const readOverrides = req.body?.readOverrides;
+      if (readOverrides !== undefined && (replace || !readOverrides || typeof readOverrides !== "object" ||
+          Array.isArray(readOverrides) || Object.entries(readOverrides).some(([permission, allowed]) =>
+            !["knowledge.read", "analytics.read"].includes(permission) ||
+            typeof allowed !== "boolean" || (allowed && role === "agent")))) {
+        return res.status(400).json({ error: "invalid_permission_override" });
+      }
+
       const delivery = req.body?.delivery ?? "manual";
       if (!["manual", "email"].includes(delivery)) {
         return res.status(400).json({ error: "invalid_invitation_delivery" });
@@ -440,13 +448,22 @@ function createWorkspaceTeamRouter({
       };
       try {
         const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-        const rpc = emailConfig ? "queue_workspace_team_invitation_email"
-          : replace ? "replace_workspace_team_invitation" : "reserve_workspace_team_invitation";
-        const rpcParams = emailConfig ? {
-          ...params, p_invitation_id: invitationId ?? null, p_email: replace ? null : email,
-          p_role: replace ? null : role, p_test_recipient: emailConfig.recipient,
-          p_encrypted_code: encryptInvitationCode(token, params.p_token_hash, emailConfig.key)
-        } : params;
+        let rpc = replace ? "replace_workspace_team_invitation" : "reserve_workspace_team_invitation";
+        let rpcParams = params;
+        if (readOverrides && Object.keys(readOverrides).length) {
+          rpc = "reserve_workspace_team_invitation_with_overrides";
+          rpcParams = {
+            ...params, p_read_overrides: readOverrides, p_test_recipient: emailConfig?.recipient ?? null,
+            p_encrypted_code: emailConfig ? encryptInvitationCode(token, params.p_token_hash, emailConfig.key) : null
+          };
+        } else if (emailConfig) {
+          rpc = "queue_workspace_team_invitation_email";
+          rpcParams = {
+            ...params, p_invitation_id: invitationId ?? null, p_email: replace ? null : email,
+            p_role: replace ? null : role, p_test_recipient: emailConfig.recipient,
+            p_encrypted_code: encryptInvitationCode(token, params.p_token_hash, emailConfig.key)
+          };
+        }
         const { data, error } = await db.rpc(rpc, rpcParams);
         if (error) {
           if (error.code === "PT429" && error.message === "team_invitation_rate_limited") {

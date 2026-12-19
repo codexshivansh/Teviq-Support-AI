@@ -53,6 +53,7 @@ async function main() {
   app.use(express.json());
   app.use((req, res, next) => {
     req.auth = { userId: "verified-user", sessionType: req.get("x-test-session") };
+    if (req.get("x-test-invitation-overrides")) req.auth.userId = "overrides-owner-fixture";
     if (req.get("x-test-invitation-rate-limit")) req.auth.userId = "rate-limit-fixture";
     if (req.get("x-transfer-session")) {
       req.auth.userId = "transfer-recipient";
@@ -160,6 +161,15 @@ async function main() {
             assert.equal(args.p_invitation_id, "228f3986-1f35-4895-860d-4ac5b400a9ba");
           }
           issuedHash = args.p_token_hash;
+          return { data: "228f3986-1f35-4895-860d-4ac5b400a9ba" };
+        }
+        if (name === "reserve_workspace_team_invitation_with_overrides") {
+          assert.equal(args.p_actor, "overrides-owner-fixture");
+          assert.equal(args.p_brand_id, "owned");
+          assert.equal(args.p_role, "viewer");
+          assert.deepEqual(args.p_read_overrides, {"knowledge.read": true, "analytics.read": false});
+          assert.equal(args.p_test_recipient, null);
+          assert.equal(args.p_encrypted_code, null);
           return { data: "228f3986-1f35-4895-860d-4ac5b400a9ba" };
         }
         if (name === "accept_workspace_team_invitation") {
@@ -303,6 +313,14 @@ async function main() {
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
+    const inviteWithOverrides = (role, readOverrides) => fetch(inviteUrl("owned"), {
+      method: "POST", headers: { ...headers, "Content-Type": "application/json", "x-test-invitation-overrides": "true" },
+      body: JSON.stringify({ email: "invitee@example.com", role, readOverrides })
+    });
+    assert.equal((await inviteWithOverrides("viewer", {"knowledge.read": true, "analytics.read": false})).status, 201);
+    assert.equal((await inviteWithOverrides("agent", {"knowledge.read": true})).status, 400);
+    assert.equal((await inviteWithOverrides("viewer", {"billing.manage": true})).status, 400);
+    assert.equal((await inviteWithOverrides("viewer", {"knowledge.read": "true"})).status, 400);
     const limited = await fetch(inviteUrl("owned", `${id}/resend`), {
       method: "POST", headers: { ...headers, "x-test-invitation-rate-limit": "true" }
     });
