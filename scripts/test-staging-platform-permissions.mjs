@@ -14,7 +14,10 @@ const browserFlow = process.argv.includes('--browser');
 const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
 const assistant = process.argv.includes('--assistant');
-assert.ok([finance, supportActivity, assistant].filter(Boolean).length <= 1, 'Choose one additional permission scenario.');
+const transferAudit = process.argv.includes('--transfer-audit');
+const localAssets = process.argv.includes('--local-assets');
+assert.ok([finance, supportActivity, assistant, transferAudit].filter(Boolean).length <= 1,
+  'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
   detail: 'Needs attention', eligible: ['inbox_review', 'assistant_settings']
@@ -34,6 +37,12 @@ if (assistant) Object.assign(scenario, {
 const { role: staffRole, permission, label: permissionLabel } = scenario;
 const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
 assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
+assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
+const dashboardBuild = resolve(dashboard, 'dist');
+if (localAssets) {
+  assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
+    'Build the guarded staging dashboard before using local assets.');
+}
 const requireBackend = createRequire(repo + '/package.json');
 const { chromium } = createRequire(dashboard + '/package.json')('playwright');
 const env = requireBackend('dotenv').parse(readFileSync(repo + '/.env.staging'));
@@ -134,6 +143,18 @@ async function enroll(email) {
   await page.route(origin + '/**', route => route.continue({
     headers: {...route.request().headers(), 'x-vercel-trusted-oidc-idp-token':process.env.VERCEL_OIDC_TOKEN}
   }));
+  if (localAssets) await page.route(origin + '/**', async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== 'GET') return route.fallback();
+    if (request.isNavigationRequest() && ['/', '/platform/team', '/sign-in', '/login'].includes(path)) {
+      return route.fulfill({ path: resolve(dashboardBuild, 'index.html'), contentType: 'text/html' });
+    }
+    if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(path)) {
+      return route.fulfill({ path: resolve(dashboardBuild, '.' + path) });
+    }
+    return route.fallback();
+  });
   await page.goto(origin);
   await first(account, false);
   account.id = await page.evaluate(() => window.Clerk.user.id);
@@ -170,6 +191,60 @@ async function enroll(email) {
   console.log('Verified fresh staging MFA for synthetic participant');
   return account;
 }
+async function verifyTransferAudit() {
+  async function request() {
+    const response = await api(owner, '/owner-transfers', 'POST', { recipientId: staff.id });
+    assert.equal(response.status, 201);
+    const { transferId } = await response.json();
+    assert.match(transferId, /^[0-9a-f-]{36}$/);
+    return transferId;
+  }
+
+  const cancelled = await request();
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal((await api(staff, '/owner-transfers/' + cancelled, 'DELETE')).status, 204);
+  }
+  const accepted = await request();
+  for (let replay = 0; replay < 2; replay++) {
+    assert.equal((await api(staff, '/owner-transfers/' + accepted + '/accept', 'POST')).status, 204);
+  }
+  assert.equal((await api(owner, '/audit')).status, 403);
+  const response = await api(staff, '/audit');
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const { events } = await response.json();
+  const transfers = events.filter(event => [cancelled, accepted].includes(event.transferId));
+  assert.equal(new Set(transfers.map(event => event.eventId)).size, 4);
+  assert.deepEqual(transfers.map(({ action, actorId, transferId, fromUserId, toUserId }) =>
+    [action, actorId, transferId, fromUserId, toUserId]), [
+    ['accepted', staff.id, accepted],
+    ['requested', owner.id, accepted],
+    ['cancelled', staff.id, cancelled],
+    ['requested', owner.id, cancelled]
+  ].map(([action, actor, transferId]) => ['platform.ownership_transfer.' + action, actor, transferId, owner.id, staff.id]));
+  const cursor = new URLSearchParams({ beforeAt: transfers[0].occurredAt, beforeId: transfers[0].eventId });
+  const prior = await api(staff, '/audit?' + cursor);
+  assert.equal(prior.status, 200);
+  const history = (await prior.json()).events.filter(event => [cancelled, accepted].includes(event.transferId));
+  assert.deepEqual(history.map(event => event.eventId), transfers.slice(1).map(event => event.eventId));
+  if (browserFlow) {
+    await staff.page.reload();
+    const acceptedRow = staff.page.getByRole('listitem').filter({
+      has: staff.page.getByText('Platform ownership transfer accepted', { exact: true }), hasText: accepted
+    });
+    await acceptedRow.getByText(owner.id, { exact: true }).waitFor();
+    await acceptedRow.getByText(staff.id, { exact: true }).waitFor();
+    const cancelledRow = staff.page.getByRole('listitem').filter({
+      has: staff.page.getByText('Platform ownership transfer cancelled', { exact: true }), hasText: cancelled
+    });
+    await cancelledRow.waitFor();
+    await owner.page.reload();
+    await owner.page.getByText('Support staff', { exact: true }).waitFor();
+    assert.equal(await owner.page.getByRole('heading', { name: 'Platform audit history' }).count(), 0);
+  }
+  console.log('PASS ownership request, cancellation, acceptance, replay, audit ordering and former-owner denial.');
+}
+
 const express = requireBackend('express');
 const app = express();
 process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
@@ -427,6 +502,7 @@ try {
     assert.equal((await api(staff, assistantPath)).status, 403);
     console.log('PASS peer owner grant, self-grant denial and revocation on hosted or local API.');
   }
+  if (transferAudit) await verifyTransferAudit();
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
@@ -441,6 +517,10 @@ try {
           (select id from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}');
         delete from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}';
         delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
+        ${transferAudit ? `delete from public.platform_team_owner_transfers
+          where from_user_id='${owner.id}' and to_user_id='${staff.id}';
+          delete from public.platform_team_member_audit
+          where actor_user_id='${staff.id}' and member_user_id in ('${owner.id}','${staff.id}');` : ''}
         delete from public.platform_team_members where user_id='${staff.id}' and verification_reference='${marker}';
         delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
         ${supportActivity ? `delete from public.chat_logs where brand_id='${brand}';` : ''}
