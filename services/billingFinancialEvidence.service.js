@@ -5,6 +5,7 @@ const upgradeHistory = require('./paidUpgradeMandateHistory.service');
 
 // Evidence only: never infer financial resolution from a subscription status.
 // Payment fields follow https://razorpay.com/docs/api/payments/fetch-with-id/.
+const NON_PAID_INVOICE_STATUSES=new Set(['draft','issued','partially_paid','cancelled','expired','deleted']);
 function evidenceError(message) {
  const error=new Error(message);error.statusCode=409;return error;
 }
@@ -47,12 +48,18 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
  if(history.items.length>budget.remaining)throw evidenceError('Combined invoice history exceeds the review limit.');
  budget.remaining-=history.items.length;
  const recorded=new Map(ledger.map(row=>[row.invoice_id,row]));
- const seenInvoices=new Set(),seenPayments=new Set(),invoices=[],nonPaidLedgerInvoiceIds=[],unresolvedInvoiceIds=[];
+ const seenInvoices=new Set(),seenPayments=new Set(),invoices=[],nonPaidInvoices=[],nonPaidLedgerInvoiceIds=[],unresolvedInvoiceIds=[];
  for(const invoice of history.items){
   if(!/^inv_[a-zA-Z0-9]+$/.test(invoice?.id||'')||invoice.subscription_id!==subscription.provider_subscription_id||seenInvoices.has(invoice.id))
    throw evidenceError('Invoice identity did not match this mandate.');
   seenInvoices.add(invoice.id);
   if(invoice.status!=='paid'){
+   const hasReportedAmount=invoice.currency===subscription.currency &&
+    Number.isSafeInteger(invoice.amount_paid) && invoice.amount_paid>=0;
+   nonPaidInvoices.push({invoiceId:invoice.id,
+    status:NON_PAID_INVOICE_STATUSES.has(invoice.status)?invoice.status:'unknown',
+    reportedPaidPaise:hasReportedAmount?invoice.amount_paid:null,
+    currency:hasReportedAmount?invoice.currency:null});
    if(recorded.has(invoice.id))nonPaidLedgerInvoiceIds.push(invoice.id);
    if((upgradeMandate && renewalInvoiceUnresolved(invoice,subscription.amount_paise)) ||
       (transfer && (!['expired','cancelled','deleted'].includes(invoice.status)||invoice.amount_paid!==0)))unresolvedInvoiceIds.push(invoice.id);
@@ -91,7 +98,7 @@ async function inspectCurrentMandate({subscription,gateway,ledger,budget={remain
    ledgerStatus:outsideRecurringLedger?'outside_recurring_ledger':!row?'not_recorded':ledgerDifferences.length?'mismatch':'matches',ledgerDifferences});
  }
  return {scope:'current_mandate_only',complete:true,invoiceCount:history.items.length,
-  paidInvoices:invoices,missingProviderInvoiceIds:ledger.filter(row=>!seenInvoices.has(row.invoice_id)).map(row=>row.invoice_id),
+  paidInvoices:invoices,nonPaidInvoices,missingProviderInvoiceIds:ledger.filter(row=>!seenInvoices.has(row.invoice_id)).map(row=>row.invoice_id),
   nonPaidLedgerInvoiceIds,...((upgradeMandate||transfer)?{unresolvedInvoiceIds}:{}),resolutionVerified:false};
 }
 async function inspectSubscriptionMandates({subscription,gateway,db,result,transfer=false}) {

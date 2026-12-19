@@ -37,6 +37,19 @@ const {inspectCurrentMandate}=require('../services/billingFinancialEvidence.serv
  items=[invoice,{...invoice,id:'inv_two'}];await assert.rejects(inspect(),/duplicate payment/);
  items=[{...invoice,subscription_id:'sub_foreign'}];await assert.rejects(inspect(),/identity/);
  items=[{...invoice,status:'issued'}];assert.deepEqual((await inspect()).nonPaidLedgerInvoiceIds,['inv_one']);
+ items=[
+  {...invoice,status:'cancelled',amount_paid:0,short_url:'private'},
+  {...invoice,id:'inv_two',status:'partially_paid',amount_paid:50},
+  {...invoice,id:'inv_three',status:'private-status',amount_paid:0,currency:'USD'}
+ ];
+ evidence=await inspect([]);
+ assert.deepEqual(evidence.nonPaidInvoices,[
+  {invoiceId:'inv_one',status:'cancelled',reportedPaidPaise:0,currency:'INR'},
+  {invoiceId:'inv_two',status:'partially_paid',reportedPaidPaise:50,currency:'INR'},
+  {invoiceId:'inv_three',status:'unknown',reportedPaidPaise:null,currency:null}
+ ]);
+ assert.equal(evidence.resolutionVerified,false);
+ assert.equal(JSON.stringify(evidence).includes('private'),false);
  items=[];assert.deepEqual((await inspect()).missingProviderInvoiceIds,['inv_one']);
  await assert.rejects(inspect(Array(101).fill(row)),/review limit/);
  items=Array(101).fill(invoice);await assert.rejects(inspect(),/review limit/);
