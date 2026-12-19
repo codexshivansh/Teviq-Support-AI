@@ -4,6 +4,7 @@ const { rateLimit } = require("express-rate-limit");
 const { platformInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
+const { SUPPORT_LANGUAGES, REPLY_TONES } = require("../services/assistantSettings");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -12,7 +13,7 @@ const subscriptionSupportStates = new Set([
   "ended_verified_paid_period", "no_subscription"
 ]);
 const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
-const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity", "subscription_finance"]);
+const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity", "subscription_finance", "assistant_settings"]);
 const unsignedAmountPattern = /^(0|[1-9][0-9]{0,18})$/;
 const signedAmountPattern = /^(0|-?[1-9][0-9]{0,18})$/;
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
@@ -222,6 +223,51 @@ function createPlatformTeamRouter({
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
   });
+
+  async function workspaceAssistantSettings(req, res) {
+    const { brandId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {
+      return res.status(400).json({ error: "invalid_workspace_id" });
+    }
+    if (!["platform_owner", "cofounder_admin", "technical_admin"].includes(req.platformTeamRole)) {
+      return res.status(403).json({ error: "platform_access_denied" });
+    }
+
+    const params = { p_actor: req.auth.userId, p_brand_id: brandId };
+    if (req.method === "PATCH") {
+      const input = req.body;
+      if (!input || Array.isArray(input) || typeof input !== "object" ||
+          Object.keys(input).some(key => !["version", "replyTone", "salesLanguage"].includes(key)) ||
+          !Number.isInteger(input.version) || input.version < 0 || input.version > 2147483647 ||
+          (input.replyTone === undefined && input.salesLanguage === undefined) ||
+          (input.replyTone !== undefined && !REPLY_TONES.has(input.replyTone)) ||
+          (input.salesLanguage !== undefined && !SUPPORT_LANGUAGES.has(input.salesLanguage))) {
+        return res.status(400).json({ error: "invalid_assistant_settings" });
+      }
+      params.p_expected_version = input.version;
+      params.p_reply_tone = input.replyTone ?? null;
+      params.p_sales_language = input.salesLanguage ?? null;
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("platform_workspace_assistant_settings", params);
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_access_denied" });
+      if (data?.status === "conflict") return res.status(409).json({ error: "assistant_settings_conflict" });
+      if (data?.status === "invalid") return res.status(400).json({ error: "invalid_assistant_settings" });
+      if (data?.status !== "ok" || data.brandId !== brandId || !REPLY_TONES.has(data.replyTone) ||
+          (data.salesLanguage !== null && !SUPPORT_LANGUAGES.has(data.salesLanguage)) ||
+          !Number.isInteger(data.version) || data.version < 0 || data.version > 2147483647) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ brandId, replyTone: data.replyTone, salesLanguage: data.salesLanguage, version: data.version });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  }
+
+  router.get("/workspaces/:brandId/assistant-settings", workspaceAssistantSettings);
+  router.patch("/workspaces/:brandId/assistant-settings", requireRecentPlatformMfa, workspaceAssistantSettings);
 
   router.get("/workspaces/:brandId/subscription-finance", async (req, res) => {
     const { brandId } = req.params;

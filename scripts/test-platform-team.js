@@ -129,6 +129,15 @@ async function main() {
       if (name === "retry_platform_workspace_reply") {
         return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
       }
+      if (name === "platform_workspace_assistant_settings") {
+        if (args.p_brand_id !== "assigned") return { data: null };
+        if (args.p_expected_version !== undefined && args.p_expected_version !== 3) {
+          return { data: { status: "conflict" } };
+        }
+        return { data: { status: "ok", brandId: "assigned", replyTone: args.p_reply_tone || "default",
+          salesLanguage: args.p_sales_language || "English", version: args.p_expected_version === undefined ? 3 : 4,
+          providerSecret: "fixture-secret" } };
+      }
       if (name === "read_platform_subscription_financial_summary") {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", currency: "INR", chargesPaise: "123400", refundsPaise: "200",
@@ -328,6 +337,41 @@ async function main() {
     }
     assert.equal((await fetch(`${base}/workspaces/unassigned/subscription-finance`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/inconsistent/subscription-finance`)).status, 503);
+    const assistantUrl = `${base}/workspaces/assigned/assistant-settings`;
+    const updateAssistant = (input, url = assistantUrl) => fetch(url, {
+      method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(input)
+    });
+    for (const role of ["operations_manager", "support_staff"]) {
+      httpRole = role;
+      assert.equal((await fetch(assistantUrl)).status, 403);
+      assert.equal((await updateAssistant({ version: 3, replyTone: "formal" })).status, 403);
+    }
+    for (const role of ["platform_owner", "technical_admin", "cofounder_admin"]) {
+      httpRole = role;
+      const settings = await fetch(assistantUrl);
+      assert.equal(settings.status, 200);
+      assert.equal(settings.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await settings.json(), {
+        brandId: "assigned", replyTone: "default", salesLanguage: "English", version: 3
+      });
+    }
+    age = 15;
+    assert.equal((await updateAssistant({ version: 3, replyTone: "formal" })).status, 403);
+    age = 0;
+    assert.equal((await updateAssistant({ version: 3, replyTone: "custom prompt" })).status, 400);
+    assert.equal((await updateAssistant({ version: 3, replyTone: "formal", actor: "spoofed" })).status, 400);
+    assert.equal((await updateAssistant({ version: 3, salesLanguage: "unlisted" })).status, 400);
+    assert.equal((await updateAssistant({ version: 2, replyTone: "formal" })).status, 409);
+    const changed = await updateAssistant({ version: 3, salesLanguage: "Hindi" }, assistantUrl + "?actor=spoofed");
+    assert.equal(changed.status, 200);
+    assert.deepEqual(await changed.json(), {
+      brandId: "assigned", replyTone: "default", salesLanguage: "Hindi", version: 4
+    });
+    assert.deepEqual(actorLookups.at(-1), { name: "platform_workspace_assistant_settings", args: {
+      p_actor: "actor", p_brand_id: "assigned", p_expected_version: 3, p_reply_tone: null, p_sales_language: "Hindi"
+    } });
+    assert.equal((await updateAssistant({ version: 3, replyTone: "formal" },
+      `${base}/workspaces/unassigned/assistant-settings`)).status, 403);
     httpRole = "support_staff";
     const grant = () => fetch(`${base}/workspace-scopes`, {
       method: "POST", headers: { "content-type": "application/json" },

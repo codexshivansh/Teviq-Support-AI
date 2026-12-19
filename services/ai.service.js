@@ -1,3 +1,4 @@
+const { REPLY_TONES } = require("./assistantSettings");
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 const { getEscalationContact } = require("./escalation.service");
 const { reserveAiCall, finishAiCall } = require("./aiUsage.service");
@@ -122,7 +123,7 @@ function buildPrompt({ brand, faqs, message, customerId, intent, language, memor
     brand?.brandId === 'teviq'
       ? 'This is Teviq’s own software enquiry and support widget.'
       : 'This is an embedded support widget for the client brand, not teviq.in marketing support.',
-    `Brand tone: ${brand.tone}.`,
+    REPLY_TONES.get(brand.aiReplyTone) || "",
     `Detected intent: ${intent}.`,
     `Detected language style: ${language}.`,
     `Language instruction: ${getLanguageInstruction(language)}`,

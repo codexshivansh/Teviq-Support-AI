@@ -5,6 +5,7 @@ const shopifyIntegrationService = require("../integrations/shopify/shopifyIntegr
 const shopifyConnectionStore = require("../integrations/shopify/shopifyConnection.store");
 const { normalizeShopDomain } = require("../integrations/shopify/shopifyOAuth.service");
 const { randomUUID } = require("node:crypto");
+const { SUPPORT_LANGUAGES } = require("../services/assistantSettings");
 
 const SHOPIFY_ADMIN_API_VERSION = process.env.SHOPIFY_ADMIN_API_VERSION || "2026-07";
 
@@ -16,8 +17,6 @@ const BRAND_CATEGORIES = new Set([
   "Sports",
   "Other"
 ]);
-
-const SUPPORT_LANGUAGES = new Set(["Hindi", "English", "Hinglish"]);
 
 function normalizeText(value) {
   return String(value || "").trim();

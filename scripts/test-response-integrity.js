@@ -1,5 +1,5 @@
 const assert = require("assert");
-const { isIncompleteReply } = require("../services/ai.service");
+const { buildPrompt, isIncompleteReply } = require("../services/ai.service");
 const { validateResponse } = require("../brain/responseValidator");
 
 function baseContext() {
@@ -19,6 +19,18 @@ function baseContext() {
 }
 
 function run() {
+  const formalPrompt = buildPrompt({
+    brand: { brandName: "Assistant QA", aiReplyTone: "formal" }, faqs: [],
+    message: "Where is my order?", intent: "order_status", language: "hindi"
+  });
+  assert.match(formalPrompt, /Use polite, professional language and avoid casual phrasing/);
+  assert.match(formalPrompt, /Reply in Hindi/);
+  const baselinePrompt = buildPrompt({
+    brand: { brandName: "Assistant QA", aiReplyTone: "fixture-untrusted-tone" }, faqs: [],
+    message: "Where is my order?", intent: "order_status", language: "english"
+  });
+  assert.doesNotMatch(baselinePrompt, /fixture-untrusted-tone/);
+
   for (const reply of [
     'Your Teviq subscription has been cancelled.',
     'Cancellation confirmed.',

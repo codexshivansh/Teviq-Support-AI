@@ -61,7 +61,7 @@ begin
 
   set local role service_role;
   if public.list_platform_workspace_read_restrictions(owner_id,technical_scope) is distinct from
-      '{"restricted":[],"eligible":["inbox_review"]}'::jsonb
+      '{"restricted":[],"eligible":["inbox_review","assistant_settings"]}'::jsonb
     or not (public.read_platform_workspace_setup_status(technical_id,brand) ? 'inboxReview')
     or public.set_platform_workspace_read_restriction(owner_id,technical_scope,'subscription_support',true)
   then raise exception 'Technical Admin role defaults or eligibility are incorrect'; end if;
@@ -82,7 +82,7 @@ begin
   payload := public.read_platform_workspace_setup_status(technical_id,brand);
   if payload is null or payload ? 'inboxReview'
     or public.list_platform_workspace_read_restrictions(owner_id,technical_replacement) is distinct from
-      '{"restricted":["inbox_review"],"eligible":["inbox_review"]}'::jsonb
+      '{"restricted":["inbox_review"],"eligible":["inbox_review","assistant_settings"]}'::jsonb
     or public.set_platform_workspace_read_restriction(owner_id,technical_scope,'inbox_review',false)
   then raise exception 'Replacement grant bypassed an existing restriction or revived a revoked grant'; end if;
 

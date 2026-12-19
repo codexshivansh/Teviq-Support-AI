@@ -111,6 +111,7 @@ function normalizeBrand(row) {
     brandName: row.brand_name,
     brandCategory: row.brand_category || "",
     supportLanguage: row.support_language || "en",
+    aiReplyTone: row.ai_reply_tone || "default",
     isActive: Boolean(row.is_active),
     widgetConfig: {
       appearance: { ...DEFAULT_APPEARANCE, ...(row.widget_appearance || {}), showBranding: true },

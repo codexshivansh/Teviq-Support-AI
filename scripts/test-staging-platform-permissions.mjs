@@ -16,7 +16,7 @@ const finance = process.argv.includes('--finance');
 assert.ok(!(finance && supportActivity), 'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
-  detail: 'Needs attention', eligible: ['inbox_review']
+  detail: 'Needs attention', eligible: ['inbox_review', 'assistant_settings']
 };
 if (supportActivity) Object.assign(scenario, {
   role: 'operations_manager', permission: 'support_activity', label: 'Support activity',
@@ -24,7 +24,7 @@ if (supportActivity) Object.assign(scenario, {
 });
 if (finance) Object.assign(scenario, {
   role: 'cofounder_admin', permission: 'subscription_finance', label: 'Subscription ledger',
-  detail: '₹988.50', eligible: ['onboarding', 'subscription_support', 'support_activity', 'subscription_finance']
+  detail: '₹988.50', eligible: ['onboarding', 'subscription_support', 'support_activity', 'subscription_finance', 'assistant_settings']
 });
 const { role: staffRole, permission, label: permissionLabel } = scenario;
 const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
