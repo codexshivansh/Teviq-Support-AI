@@ -336,3 +336,5 @@ Goal 2 hosted affected-member downgrade acceptance passed with a synthetic verif
 Goal 2 added an atomic membership lifecycle email outbox and a disabled, simulator-only worker. Role, status, permission and downgrade suspension events are queued with their audit records. Host delivery configuration remains open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 workspace ownership transfer request, cancellation and acceptance now have participant-scoped lifecycle email queue entries. Isolated SQL and mocked worker tests passed. Worker remains off pending simulator acceptance. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 workspace lifecycle email coverage now includes invitation acceptance, revocation and expiry plus ownership transfer expiry. The isolated staging rollback verified scoped recipients and late-revocation precedence. Real provider delivery remains open under G2-03. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)

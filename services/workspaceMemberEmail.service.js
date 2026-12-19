@@ -16,7 +16,12 @@ const summaries = {
   ownership_transfer_requested: "You requested a workspace ownership transfer.",
   ownership_transfer_received: "You were nominated to become a workspace owner.",
   ownership_transfer_cancelled: "A workspace ownership transfer involving you was cancelled.",
-  ownership_transfer_accepted: "A workspace ownership transfer involving you was accepted."
+  ownership_transfer_accepted: "A workspace ownership transfer involving you was accepted.",
+  ownership_transfer_expired: "A workspace ownership transfer involving you expired.",
+  invitation_accepted: "You accepted a Teviq workspace invitation.",
+  invitee_joined: "A staff member accepted your Teviq workspace invitation.",
+  invitation_revoked: "One of your Teviq workspace invitations was revoked.",
+  invitation_expired: "One of your Teviq workspace invitations expired."
 };
 
 function workspaceMemberEmailConfig(env) {
