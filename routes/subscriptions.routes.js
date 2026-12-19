@@ -32,10 +32,19 @@ router.get('/:brandId/owner-access',(_req,res)=>{
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
- res.set('Cache-Control','no-store');
+ const teamMode=isWorkspaceTeamMode();
+ res.set('Cache-Control',teamMode?'private, no-store':'no-store');
  if(process.env.NODE_ENV!=='staging'||process.env.SUPABASE_URL!=='https://eqhuiejxacgjmgrbubgw.supabase.co')return res.sendStatus(404);
  try{
   const {db}=service.dependencies();
+  if(teamMode){
+   const preview=await service.result(db.rpc('read_workspace_retention_for_owner',{
+    p_brand:req.params.brandId,p_actor:req.auth.userId
+   }));
+   if(preview===null)return res.status(403).json({error:'workspace_access_denied'});
+   if(!Object.hasOwn(preview||{},'retention'))throw new Error('Invalid retention preview.');
+   return res.json({retention:preview.retention});
+  }
   const retention=await service.result(db.rpc('workspace_retention_preview',{
    p_brand:req.params.brandId,p_owner:req.auth.userId
   }));

@@ -49,7 +49,7 @@ npx vercel --cwd "$TEVIQ_QA_DASHBOARD_CHECKOUT" env run -e preview --git-branch 
   node "$PWD/scripts/test-canonical-staging-team.mjs" --check-only
 ```
 
-Use `--list` to show scenario names. Pass selected names such as `platform:scope-expiry customer:invitation-permissions`, or omit arguments for all 23 browser scenarios. Runs are sequential because they share isolated Clerk Development QA accounts. The browser verifies the pinned entry module before sign-in, and the runner rechecks both deployments after each scenario before recording a pass. The existing harnesses retain their isolated database checks and fixture cleanup. The report includes the two Git revisions, Vercel deployment ID and dashboard entry module. Provider delivery, verified owner provenance and provider-effective billing transitions remain separately tracked in the acceptance matrix.
+Use `--list` to show scenario names. Pass selected names such as `platform:scope-expiry customer:invitation-permissions`, or omit arguments to run the full browser suite. Runs are sequential because they share isolated Clerk Development QA accounts. The browser verifies the pinned entry module before sign-in, and the runner rechecks both deployments after each scenario before recording a pass. The existing harnesses retain their isolated database checks and fixture cleanup. The report includes the two Git revisions, Vercel deployment ID and dashboard entry module. Provider delivery, verified owner provenance and provider-effective billing transitions remain separately tracked in the acceptance matrix.
 
 ## Database foundation
 

@@ -19,12 +19,13 @@ const conversationRevocation = process.argv.includes('--conversation-revocation'
 const analyticsRevocation = process.argv.includes('--analytics-revocation');
 const deliveryReview = process.argv.includes('--delivery-review');
 const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation');
+const billingRetentionOwner = process.argv.includes('--billing-retention-owner');
 const playgroundRevocation = process.argv.includes('--playground-revocation');
 const memberRemoval = process.argv.includes('--member-removal');
-assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
+assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, billingRetentionOwner, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation', '--member-removal'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--billing-retention-owner', '--playground-revocation', '--member-removal'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -325,6 +326,61 @@ async function verifyBillingOwnerRevocation() {
     heldDirectory.resolve();
   }
   console.log('PASS hosted owner billing concealment and denial after an isolated owner change, with exact wallet continuity and original payer attribution.');
+}
+
+async function verifyBillingRetentionOwner() {
+  const billing = (account, suffix = '', workspace = brand) =>
+    api(account, '/' + workspace + suffix, 'GET', undefined, '/api/subscriptions');
+  const initial = await billing(owner, '/retention');
+  assert.equal(initial.status, 200);
+  assert.equal(initial.headers.get('cache-control'), 'private, no-store');
+  const preview = await initial.json();
+  assert.equal(preview.retention.status, 'retained');
+  assert.equal(Date.parse(preview.retention.retainUntil) - Date.parse(preview.retention.accessEndedAt),
+    90 * 24 * 60 * 60 * 1000);
+  assert.equal((await billing(admin, '/retention')).status, 403);
+  assert.equal((await billing(owner, '/retention', brand + '-foreign')).status, 403);
+
+  const open = async ({ page }) => {
+    await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+    await page.goto(origin + '/billing');
+    const retention = page.getByRole('region', { name: 'Workspace data retention', exact: true });
+    await retention.getByText(/90-day retention window through/).waitFor();
+    return retention;
+  };
+  const before = await open(owner);
+  const displayed = await before.getByRole('status').textContent();
+  sql(`do $$ begin
+    update public.client_workspace_owners set owner_user_id='${admin.id}'
+    where brand_id='${brand}' and owner_user_id='${owner.id}' and provisioned_by_user_id='${brand}-provisioner';
+    if not found then raise exception 'Exact staging ownership claim did not change'; end if;
+  end $$;`);
+  const oldRead = await billing(owner, '/retention');
+  assert.equal(oldRead.status, 403);
+  assert.equal(oldRead.headers.get('cache-control'), 'private, no-store');
+  await owner.page.evaluate(() => {
+    let value = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => value });
+    document.dispatchEvent(new Event('visibilitychange'));
+    value = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await before.waitFor({ state: 'detached' });
+  assert.equal(await owner.page.evaluate(() => window.Clerk.session.id), owner.sid);
+
+  const newRead = await billing(admin, '/retention');
+  assert.equal(newRead.status, 200);
+  assert.deepEqual(await newRead.json(), preview);
+  const after = await open(admin);
+  assert.equal(await after.getByRole('status').textContent(), displayed);
+  assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+  sql(`do $$ begin
+    if not exists (select from public.billing_subscriptions where id='${subscription}'
+      and brand_id='${brand}' and owner_user_id='${owner.id}' and paid_until is null)
+    or exists (select from public.billing_subscription_payments where subscription_id='${subscription}')
+    then raise exception 'Reading retention changed the original payer or payment history'; end if;
+  end $$;`);
+  console.log('PASS hosted retention dates follow the current workspace owner and disappear from the former owner session.');
 }
 
 async function verifyDeliveryReview() {
@@ -1200,8 +1256,14 @@ try {
     ` : ''}
     insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
-    values ('${subscription}','${brand}','${billingOwnerRevocation ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
+    values ('${subscription}','${brand}','${billingOwnerRevocation || billingRetentionOwner ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
+    ${billingRetentionOwner ? `
+      update public.billing_subscriptions set provider_status='completed', access_started_at=now()-interval '5 days',
+        trial_started_at=now()-interval '5 days', trial_ends_at=now()-interval '42 hours' where id='${subscription}';
+      insert into public.ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at)
+      select brand_id,false,'trial',access_started_at,access_started_at+interval '72 hours'
+      from public.billing_subscriptions where id='${subscription}';` : ''}
     ${invitationHistory || invitationPermissions || knowledgeAccess || analyticsRevocation || billingOwnerRevocation || memberRemoval ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
         ${analyticsRevocation ? `plan_version='growth-test-v1',amount_paise=319900,features='["widget","whatsapp","instagram"]',`
@@ -1236,6 +1298,7 @@ try {
   else if (analyticsRevocation) await verifyAnalyticsRevocation();
   else if (deliveryReview) await verifyDeliveryReview();
   else if (billingOwnerRevocation) await verifyBillingOwnerRevocation();
+  else if (billingRetentionOwner) await verifyBillingRetentionOwner();
   else if (playgroundRevocation) await verifyPlaygroundRevocation();
   else if (memberRemoval) await verifyMemberRemoval();
   else await verifyAssistantSettings();
