@@ -7,6 +7,7 @@ const { sendTestEmail, ALERT_FROM } = require("./walletAlertEmail.service");
 
 const stagingDashboard = "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app";
 const simulator = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@resend\.dev$/;
+const MEMBER_EMAIL_SUBJECT = "Teviq Staging · Workspace access update";
 const summaries = {
   seat_limit_changed: "Your workspace membership was suspended after the plan changed.",
   membership_status_changed: "Your workspace membership status changed.",
@@ -71,7 +72,7 @@ function createWorkspaceMemberEmailWorker({ db, clerk, config, send = sendTestEm
           key: config.key,
           idempotencyKey: `teviq-staging-team-activity/${event.id}`,
           body: {
-            from: ALERT_FROM, to: [config.recipient], subject: "Teviq Staging · Workspace access update",
+            from: ALERT_FROM, to: [config.recipient], subject: MEMBER_EMAIL_SUBJECT,
             text: `${summary}\n\nSign in to review Team activity at ${stagingDashboard}/team/activity.`
           }
         }) : { status: "needs_review" };
@@ -103,4 +104,4 @@ function startWorkspaceMemberEmailWorker(env = process.env) {
   return () => clearInterval(timer);
 }
 
-module.exports = { workspaceMemberEmailConfig, createWorkspaceMemberEmailWorker, startWorkspaceMemberEmailWorker };
+module.exports = { MEMBER_EMAIL_SUBJECT, workspaceMemberEmailConfig, createWorkspaceMemberEmailWorker, startWorkspaceMemberEmailWorker };

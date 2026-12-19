@@ -6,6 +6,7 @@ const { join } = require('node:path');
 const { PGlite } = require('@electric-sql/pglite');
 const express = require('express');
 const { Webhook } = require('standardwebhooks');
+const { MEMBER_EMAIL_SUBJECT } = require('../services/workspaceMemberEmail.service');
 const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
 const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT } =
   require('../services/walletAlertEmail.service');
@@ -70,6 +71,7 @@ function harness({ user = verifiedUser, preparation = 'prepared', notification =
 async function verifyDeliveryWebhook() {
   const webhookEnv = {
     ...env, BILLING_ALERT_EMAIL_STAGING_ENABLED: 'false',
+    WORKSPACE_MEMBER_EMAIL_STAGING_TO: 'delivered+member@resend.dev',
     BILLING_ALERT_RESEND_WEBHOOK_SECRET: 'whsec_' + randomBytes(32).toString('base64')
   };
   const signer = new Webhook(webhookEnv.BILLING_ALERT_RESEND_WEBHOOK_SECRET);
@@ -118,9 +120,20 @@ async function verifyDeliveryWebhook() {
     assert.equal(await post({ payload: { ...event, data: { ...event.data, email_id: 'bad' } } }), 400);
     assert.equal(await post({ payload: { ...event, type: 'email.sent' } }), 200);
     assert.equal(await post({ payload: { ...event, data: { ...event.data, to: ['customer@example.com'] } } }), 200);
+    assert.equal(calls.length, used);
+    const memberEvent = { ...event, type: 'email.bounced', data: {
+      ...event.data, subject: MEMBER_EMAIL_SUBJECT, to: [webhookEnv.WORKSPACE_MEMBER_EMAIL_STAGING_TO]
+    } };
+    databaseResult = { data: 'recorded' };
+    assert.equal(await post({ payload: memberEvent }), 200);
+    assert.deepEqual(calls.at(-1), ['record_workspace_member_email_delivery_event', {
+      p_webhook_id: eventId, p_email_id: emailId, p_type: 'bounced', p_occurred_at: createdAt
+    }]);
+    assert.equal(await post({ payload: { ...memberEvent, data: { ...memberEvent.data, to: [config.to] } } }), 200);
+    assert.equal(await post({ payload: memberEvent, mutate: body => body + '\n' }), 400);
     webhookEnv.NODE_ENV = 'production';
     assert.equal(await post(), 503);
-    assert.equal(calls.length, used);
+    assert.equal(calls.length, used + 1);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

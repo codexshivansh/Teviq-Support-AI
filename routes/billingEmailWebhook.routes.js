@@ -4,6 +4,8 @@ const { Webhook } = require('standardwebhooks');
 const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, TEST_RECIPIENT } =
   require('../services/walletAlertEmail.service');
 
+const { MEMBER_EMAIL_SUBJECT } = require('../services/workspaceMemberEmail.service');
+
 const EVENT_TYPES = new Map([
   ['email.delivery_delayed', 'delayed'], ['email.delivered', 'delivered'], ['email.bounced', 'bounced'],
   ['email.complained', 'complained'], ['email.failed', 'failed'], ['email.suppressed', 'suppressed']
@@ -37,14 +39,18 @@ function createBillingEmailWebhook({ env = process.env, getDb = () => createClie
 
     const type = EVENT_TYPES.get(event?.type);
     const payload = event?.data;
-    if (!type || ![ALERT_FROM, ALERT_FROM_ADDRESS].includes(payload?.from) || payload.subject !== ALERT_SUBJECT ||
+    if (!type || ![ALERT_FROM, ALERT_FROM_ADDRESS].includes(payload?.from) ||
         !Array.isArray(payload.to) || payload.to.length !== 1 || typeof payload.to[0] !== 'string' ||
         !TEST_RECIPIENT.test(payload.to[0])) return res.sendStatus(200);
+    const recorder = payload.subject === ALERT_SUBJECT ? 'record_wallet_alert_delivery_event'
+      : payload.subject === MEMBER_EMAIL_SUBJECT && payload.to[0] === env.WORKSPACE_MEMBER_EMAIL_STAGING_TO
+        ? 'record_workspace_member_email_delivery_event' : null;
+    if (!recorder) return res.sendStatus(200);
     if (!EMAIL_ID.test(payload.email_id || '') || typeof event.created_at !== 'string' || !EVENT_TIME.test(event.created_at) ||
         !Number.isFinite(Date.parse(event.created_at))) return res.sendStatus(400);
 
     try {
-      const { data, error } = await getDb().rpc('record_wallet_alert_delivery_event', {
+      const { data, error } = await getDb().rpc(recorder, {
         p_webhook_id: eventId, p_email_id: payload.email_id, p_type: type, p_occurred_at: event.created_at
       });
       if (error) return res.sendStatus(503);
