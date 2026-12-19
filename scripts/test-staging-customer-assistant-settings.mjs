@@ -22,10 +22,11 @@ const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation
 const billingRetentionOwner = process.argv.includes('--billing-retention-owner');
 const playgroundRevocation = process.argv.includes('--playground-revocation');
 const memberRemoval = process.argv.includes('--member-removal');
-assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, billingRetentionOwner, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
+const downgradeSeats = process.argv.includes('--downgrade-seats');
+assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, billingRetentionOwner, playgroundRevocation, memberRemoval, downgradeSeats].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--billing-retention-owner', '--playground-revocation', '--member-removal'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--billing-retention-owner', '--playground-revocation', '--member-removal', '--downgrade-seats'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -74,6 +75,10 @@ function sql(statement) {
 const tag = randomUUID();
 const brand = 'qa-customer-assistant-hosted-' + tag;
 const subscription = randomUUID();
+const replacement = randomUUID();
+const downgradeCycle = randomUUID();
+const downgradeWorkspace = 'QA Downgrade ' + tag.slice(0, 8);
+const downgradeBoundary = new Date(Math.floor(Date.now() / 3600000) * 3600000 - 86400000).toISOString();
 const browser = await chromium.launch({ executablePath: process.env.TEVIQ_QA_BROWSER_PATH });
 const accounts = [];
 let owner;
@@ -909,6 +914,131 @@ async function verifyInvitationPermissions() {
   console.log('PASS signed-in invitation permissions, code rotation, synthetic plan-change guard, scoped access, audit and Starter revoke/reissue.');
 }
 
+function seedDowngradeSeats() {
+  sql(`
+    insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+    values ('${brand}','${downgradeWorkspace}','fashion','English',true);
+    insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+    values ('${owner.id}','${brand}','${brand}-provisioner');
+    insert into public.workspace_team_members(brand_id,user_id,role,status,created_at)
+    values ('${brand}','${admin.id}','manager','active',now());
+    insert into public.workspace_team_members(brand_id,user_id,role,status,created_at)
+    select '${brand}','${brand}-staff-'||n,'agent','active',now()-n*interval '1 day'
+      from generate_series(1,3) n;
+    insert into public.billing_subscriptions (id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,
+      amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at,access_started_at)
+    values ('${subscription}','${brand}','${brand}-billing','growth-test-v1','fixture-growth','${brand}-growth',319900,
+      'INR','["widget","whatsapp","instagram"]',30,30000,'test',now()-interval '32 days',now()-interval '29 days',now()-interval '32 days');
+    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+    values ('${brand}-growth-payment','${brand}-growth-invoice','${subscription}',
+      now()-interval '29 days',now()+interval '1 day',319900,'${brand}-growth');
+    update public.billing_subscriptions set paid_until=now()+interval '1 day' where id='${subscription}';
+    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance,source_payment_id)
+    select gen_random_uuid(),'${brand}',subscription_id,period_start,period_end,'paid',6000000,payment_id
+      from public.billing_subscription_payments where payment_id='${brand}-growth-payment' and subscription_id='${subscription}';
+    insert into public.billing_mandate_replacements (id,subscription_id,old_provider_subscription_id,provider_plan_id,
+      plan_version,scheduled_start_at,consent_version,downgrade_plan,downgrade_owner_user_id,downgrade_predecessor_payment_id,
+      provider_subscription_id,previous_plan_version,previous_provider_plan_id,previous_provider_start_at,previous_amount_paise)
+    values ('${replacement}','${subscription}','${brand}-growth','fixture-starter','starter-test-v1',now()+interval '1 day',
+      'test','{"id":"starter-test-v1"}','${owner.id}','${brand}-growth-payment','${brand}-starter',
+      'growth-test-v1','fixture-growth',now()-interval '30 days',319900);`);
+}
+
+async function verifyDowngradeSeats() {
+  const rosterPath = '/' + brand + '/members';
+  const choicesPath = '/' + brand + '/downgrades/' + replacement + '/retention';
+  const keep = brand + '-staff-1';
+  const oldest = brand + '-staff-3';
+  const getRoster = async () => {
+    const response = await api(owner, rosterPath);
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const getSuspensions = async () => {
+    const response = await api(admin, '/activity');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    return (await response.json()).activity.filter(event =>
+      event.workspaceName === downgradeWorkspace && event.kind === 'seat_limit_changed');
+  };
+  const readInbox = account => api(account, '/' + brand, 'GET', undefined, '/api/conversations');
+
+  assert.equal((await readInbox(admin)).status, 200);
+  assert.equal((await api(admin, choicesPath, 'PUT', { memberIds: [admin.id] })).status, 403);
+  const invite = await api(owner, '/' + brand + '/invitations', 'POST', {
+    email: 'downgrade-' + tag + '@example.com', role: 'agent', delivery: 'manual'
+  });
+  assert.equal(invite.status, 201, invite.ok ? undefined : (await invite.json()).error);
+  const { invitationId } = await invite.json();
+  assert.match(invitationId, /^[a-f0-9-]{36}$/);
+  const sessionId = await admin.page.evaluate(() => window.Clerk.session.id);
+  const { page } = owner;
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await page.goto(origin + '/settings');
+  const panel = page.locator('form').filter({ has: page.getByRole('heading', { name: 'Scheduled downgrade', exact: true }) });
+  await panel.getByRole('checkbox', { name: keep + ' · Support agent', exact: true }).check();
+  await panel.getByRole('button', { name: 'Save retention choices', exact: true }).click();
+  await page.getByText('Retention choices saved.', { exact: true }).waitFor();
+  const pending = await getRoster();
+  assert.deepEqual(pending.scheduledDowngrade.retainedUserIds, [keep]);
+  assert.equal(pending.members.filter(member => member.status === 'active').length, 4);
+
+  // Advance the synthetic billing clock and attach payment evidence in a separate transaction.
+  sql(`
+    update public.billing_subscription_payments set period_end='${downgradeBoundary}'
+      where subscription_id='${subscription}' and payment_id='${brand}-growth-payment';
+    update public.ai_usage_cycles set period_end='${downgradeBoundary}'
+      where subscription_id='${subscription}' and source_payment_id='${brand}-growth-payment';
+    update public.billing_mandate_replacements set scheduled_start_at='${downgradeBoundary}' where id='${replacement}';
+    update public.billing_subscriptions set plan_version='starter-test-v1',amount_paise=99900,features='["widget"]',
+      paid_until='${downgradeBoundary}',provider_subscription_id='${brand}-starter' where id='${subscription}';
+    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+    values ('${downgradeCycle}','${brand}','${subscription}','${downgradeBoundary}',
+      '${downgradeBoundary}'::timestamptz+interval '30 days','paid',1000000);`);
+  assert.equal((await getRoster()).members.filter(member => member.status === 'active').length, 4);
+  assert.deepEqual(await getSuspensions(), []);
+  sql(`
+    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+    values ('${brand}-starter-payment','${brand}-starter-invoice','${subscription}','${downgradeBoundary}',
+      '${downgradeBoundary}'::timestamptz+interval '30 days',99900,'${brand}-starter');
+    update public.billing_subscriptions set paid_until='${downgradeBoundary}'::timestamptz+interval '30 days'
+      where id='${subscription}';
+    update public.ai_usage_cycles set source_payment_id='${brand}-starter-payment' where id='${downgradeCycle}';
+    update public.ai_usage_cycles set source_payment_id='${brand}-starter-payment' where id='${downgradeCycle}';
+    do $$ begin
+      if not exists(select 1 from public.workspace_team_invitations where id='${invitationId}' and brand_id='${brand}'
+          and revoked_at is not null and accepted_at is null) then
+        raise exception 'The pending invitation was not released at the verified seat boundary';
+      end if;
+    end $$;`);
+  const effective = await getRoster();
+  assert.equal(effective.scheduledDowngrade, null);
+  assert.deepEqual(effective.members.filter(member => member.status === 'active').map(member => member.userId).sort(),
+    [keep, oldest].sort());
+  assert.equal(effective.members.find(member => member.userId === admin.id)?.status, 'suspended');
+  assert.equal((await readInbox(admin)).status, 403);
+  assert.equal((await readInbox(owner)).status, 200);
+  assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), sessionId);
+  const notices = await getSuspensions();
+  assert.equal(notices.length, 1);
+  const [notice] = notices;
+  assert.equal(notice.status, 'suspended');
+  const receipt = '/activity/' + encodeURIComponent(notice.id) + '/read';
+  assert.equal((await api(owner, receipt, 'PUT')).status, 404);
+  await admin.page.goto(origin + '/team/activity');
+  const row = admin.page.getByRole('listitem').filter({ hasText: downgradeWorkspace })
+    .filter({ hasText: 'Your membership was suspended after the workspace plan changed.' });
+  const mark = row.getByRole('button', { name: 'Mark as read', exact: true });
+  const response = admin.page.waitForResponse(result => result.request().method() === 'PUT' && result.url().endsWith(receipt));
+  await mark.press('Enter');
+  assert.equal((await response).status(), 204);
+  await admin.page.reload();
+  await row.waitFor();
+  assert.equal(await mark.count(), 0);
+  assert.equal((await getSuspensions())[0]?.read, true);
+  console.log('PASS signed-in downgrade retention, verified seat boundary, pending invitation release, same-session denial and private receipt.');
+}
+
 async function verifyMemberRemoval() {
   const invitations = '/' + brand + '/invitations';
   const pending = await api(owner, invitations, 'POST', {
@@ -1250,7 +1380,8 @@ try {
   owner = await enroll('teviq.platform.mfa+clerk_test@example.com');
   admin = await enroll('teviq.transfer.recipient+clerk_test@example.com');
   assert.notEqual(owner.id,admin.id);
-  sql(`
+  if (downgradeSeats) seedDowngradeSeats();
+  else sql(`
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
     values ('${brand}','Customer Assistant QA','fashion','English',true);
     insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
@@ -1323,6 +1454,7 @@ try {
   else if (billingRetentionOwner) await verifyBillingRetentionOwner();
   else if (playgroundRevocation) await verifyPlaygroundRevocation();
   else if (memberRemoval) await verifyMemberRemoval();
+  else if (downgradeSeats) await verifyDowngradeSeats();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -1345,6 +1477,12 @@ try {
         }
       }
       sql(`
+        ${downgradeSeats ? `delete from public.workspace_team_activity_reads receipt using public.workspace_team_member_audit audit
+            where audit.brand_id='${brand}' and receipt.event_id='member:'||audit.id;
+          delete from public.workspace_team_downgrade_retention where brand_id='${brand}';
+          delete from public.workspace_team_downgrade_notices where brand_id='${brand}';
+          delete from public.ai_trial_limits where brand_id='${brand}';
+          delete from public.billing_mandate_replacements where id='${replacement}';` : ''}
         ${knowledgeDocuments || knowledgeAccess || structuredKnowledge
           ? `delete from public.knowledge_chunks where brand_id='${brand}';` : ''}
         ${knowledgeDocuments || knowledgeAccess ? `
@@ -1372,7 +1510,7 @@ try {
         delete from public.customer_assistant_settings_audit where brand_id='${brand}';
         delete from public.workspace_team_member_audit where brand_id='${brand}';
         delete from public.workspace_team_permission_overrides where brand_id='${brand}';
-        delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
+        delete from public.workspace_team_members where brand_id='${brand}' ${downgradeSeats ? '' : `and user_id='${admin.id}'`};
         ${memberRemoval ? `delete from public.workspace_team_activity_reads where recipient_user_id='${owner.id}'
           and event_id in (select 'seat-capacity:' || id from public.workspace_team_capacity_notices where brand_id='${brand}');` : ''}
         ${billingOwnerRevocation ? `delete from public.ai_credit_ledger where brand_id='${brand}';
@@ -1380,6 +1518,7 @@ try {
         delete from public.ai_spending_policy_audit where brand_id='${brand}';
         delete from public.ai_spending_policies where brand_id='${brand}';` : ''}
         delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${subscription}';
+        ${downgradeSeats ? `delete from public.billing_subscription_payments where subscription_id='${subscription}';` : ''}
         delete from public.billing_subscriptions where brand_id='${brand}' and id='${subscription}';
         delete from public.client_workspace_owners where brand_id='${brand}' and provisioned_by_user_id='${brand}-provisioner';
         delete from public.brands where id='${brand}';`);

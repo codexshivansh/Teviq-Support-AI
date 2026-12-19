@@ -38,7 +38,8 @@ const scenarios = new Map([
   ['customer:billing-owner', ['customer-assistant-settings', '--billing-owner-revocation']],
   ['customer:billing-retention-owner', ['customer-assistant-settings', '--billing-retention-owner']],
   ['customer:playground', ['customer-assistant-settings', '--playground-revocation']],
-  ['customer:member-removal', ['customer-assistant-settings', '--member-removal']]
+  ['customer:member-removal', ['customer-assistant-settings', '--member-removal']],
+  ['customer:downgrade-seats', ['customer-assistant-settings', '--downgrade-seats']]
 ]);
 
 function revision(directory) {
