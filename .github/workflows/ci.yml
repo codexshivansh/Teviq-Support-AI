@@ -18,6 +18,7 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run test:billing
+      - run: npm run test:team
       - run: npm run test:chat-resource-bounds
       - run: npm run test:response-integrity
       - run: npm run test:whatsapp-webhook-security
