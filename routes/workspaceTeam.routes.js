@@ -3,6 +3,8 @@ const { rateLimit } = require("express-rate-limit");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const express = require("express");
 const { createClient } = require("@supabase/supabase-js");
+const { createAssistantSettingsHandler, assistantSettingsAuditEvents, workspaceIdPattern } =
+  require("../controllers/assistantSettings.controller");
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const activityKinds = new Set([
   "member", "invitation", "invite-created", "invite-ended", "transfer-created", "transfer-ended", "downgrade-scheduled"
@@ -157,6 +159,37 @@ function createWorkspaceTeamRouter({
     standardHeaders: true,
     legacyHeaders: false
   });
+  const assistantSettings = createAssistantSettingsHandler({
+    env, connect, rpc: "customer_workspace_assistant_settings",
+    deniedError: "workspace_access_denied", unavailableError: "workspace_access_unavailable"
+  });
+  router.get("/:brandId/assistant-settings", assistantSettings);
+  const assistantSettingsMutationLimit = rateLimit({
+    windowMs: 60_000,
+    limit: 10,
+    keyGenerator: req => req.auth.userId,
+    standardHeaders: true,
+    legacyHeaders: false
+  });
+  router.patch("/:brandId/assistant-settings", assistantSettingsMutationLimit, assistantSettings);
+  router.get("/:brandId/assistant-settings/audit", async (req, res) => {
+    const { brandId } = req.params;
+    if (!workspaceIdPattern.test(brandId)) return res.status(400).json({ error: "invalid_workspace_id" });
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_customer_assistant_settings_audit", {
+        p_actor: req.auth.userId, p_brand_id: brandId
+      });
+      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "workspace_access_denied" });
+      const events = assistantSettingsAuditEvents(data);
+      if (events === null) return res.status(503).json({ error: "workspace_access_unavailable" });
+      return res.json({ events });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   const transferSession = requireWorkspaceTransferSession({ env, loadSession: loadTransferSession });
   router.get("/ownership-transfers", async (req, res) => {
     if (!workspaceTransferEnabled(env)) {

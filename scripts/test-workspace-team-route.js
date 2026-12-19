@@ -85,6 +85,26 @@ async function main() {
           return { data: args.p_brand_id === "owned"
             ? { startAt: "2026-11-18", endAt: "2026-12-18", contributors: [] } : null };
         }
+        if (name === "customer_workspace_assistant_settings") {
+          assert.equal(args.p_actor, "verified-user");
+          if (args.p_brand_id !== "owned") return { data: null };
+          if (args.p_expected_version !== undefined && args.p_expected_version !== 2) {
+            return { data: { status: "conflict" } };
+          }
+          return { data: { status: "ok", brandId: "owned", replyTone: args.p_reply_tone || "friendly",
+            salesLanguage: args.p_sales_language || "English", version: args.p_expected_version === undefined ? 2 : 3,
+            vendorKey: "fixture-secret" } };
+        }
+        if (name === "list_customer_assistant_settings_audit") {
+          assert.equal(args.p_actor, "verified-user");
+          if (args.p_brand_id !== "owned") return { data: null };
+          return { data: [{
+            eventId: "synthetic-audit", source: "platform", actorId: "private-platform-actor",
+            actorRole: "technical_admin", occurredAt: "2026-12-19T12:00:00Z",
+            changes: { before: { replyTone: "default", salesLanguage: "English", extra: "fixture-secret" },
+              after: { replyTone: "friendly", salesLanguage: "English" } }
+          }] };
+        }
         if (name === "workspace_transfer_acceptance_context") {
           assert.equal(args.p_actor, "transfer-recipient");
           return { data: args.p_brand === "owned" ? transferContext : null };
@@ -372,6 +392,39 @@ async function main() {
     assert.deepEqual(await accepted.json(), { accepted: true });
     assert.deepEqual(await (await accept("owned")).json(), { accepted: true });
     assert.equal(acceptedTransfers, 1);
+
+    const assistantUrl = new URL("/api/workspace-team/owned/assistant-settings?actor=spoofed", url);
+    const assistant = await fetch(assistantUrl, { headers: { "x-test-session": "clerk" } });
+    assert.equal(assistant.status, 200);
+    assert.equal(assistant.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await assistant.json(), { brandId: "owned", replyTone: "friendly", salesLanguage: "English", version: 2 });
+    assert.equal((await fetch(assistantUrl, { headers: { "x-test-session": "demo" } })).status, 403);
+    const patchAssistant = (input, target = assistantUrl) => fetch(target, {
+      method: "PATCH", headers: { "x-test-session": "clerk", "content-type": "application/json" },
+      body: JSON.stringify(input)
+    });
+    assert.equal((await patchAssistant({ version: 2, replyTone: "arbitrary instruction" })).status, 400);
+    assert.equal((await patchAssistant({ version: 2, salesLanguage: "Hindi", actor: "spoofed" })).status, 400);
+    assert.equal((await patchAssistant({ version: 1, salesLanguage: "Hindi" })).status, 409);
+    const assistantSaved = await patchAssistant({ version: 2, salesLanguage: "Hindi" });
+    assert.equal(assistantSaved.status, 200);
+    assert.deepEqual(await assistantSaved.json(), { brandId: "owned", replyTone: "friendly", salesLanguage: "Hindi", version: 3 });
+    const foreignAssistant = new URL("/api/workspace-team/foreign/assistant-settings", url);
+    assert.equal((await patchAssistant({ version: 2, salesLanguage: "Hindi" }, foreignAssistant)).status, 403);
+    const history = await fetch(new URL("/api/workspace-team/owned/assistant-settings/audit", url),
+      { headers: { "x-test-session": "clerk" } });
+    assert.equal(history.status, 200);
+    assert.equal(history.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await history.json(), { events: [{
+      eventId: "synthetic-audit", source: "platform", occurredAt: "2026-12-19T12:00:00Z",
+      changes: { before: { replyTone: "default", salesLanguage: "English" },
+        after: { replyTone: "friendly", salesLanguage: "English" } }
+    }] });
+    assert.equal((await fetch(new URL("/api/workspace-team/foreign/assistant-settings/audit", url),
+      { headers: { "x-test-session": "clerk" } })).status, 403);
+    env.WORKSPACE_TEAM_STAGING_ENABLED = "false";
+    assert.equal((await patchAssistant({ version: 2, replyTone: "formal" })).status, 404);
+
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
