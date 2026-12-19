@@ -32,6 +32,9 @@ const brand = 'qa-member-email-'+randomUUID();
 const userId = 'user_'+randomUUID().replaceAll('-','');
 const audit = randomUUID();
 const provider = randomUUID();
+const expiredInvitation = randomUUID();
+const expiredTransfer = randomUUID();
+const transferCounterparty = 'user_'+randomUUID().replaceAll('-','');
 const webhookId = 'msg_'+randomUUID();
 const recipient = 'delivered+member-qa@resend.dev';
 const webhookSecret = 'whsec_'+randomBytes(32).toString('base64');
@@ -131,22 +134,58 @@ async function main() {
     assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
     assert.deepEqual(events,Array(2).fill('teviq-staging-team-activity/'+audit));
     console.log('PASS real isolated PostgREST: fenced claims, uncertain retry, identical idempotency key, signed early webhook, replay and exact scoped delivery evidence.');
+
+    sql(`
+      insert into public.workspace_team_invitations
+        (id,brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
+      values ('${expiredInvitation}','${brand}','${userId}','expiry-target@example.invalid','agent',
+        '${randomBytes(32).toString('hex')}',now()-interval '49 hours',now()-interval '1 hour');
+      insert into public.workspace_ownership_transfer_requests
+        (id,brand_id,owner_user_id,recipient_user_id,created_at,expires_at)
+      values ('${expiredTransfer}','${brand}','${transferCounterparty}','${userId}',
+        now()-interval '25 hours',now()-interval '1 hour');
+    `);
+    const expiryNotices = [];
+    const expiryWorker = createWorkspaceMemberEmailWorker({...options,send:async message=>{
+      assert.deepEqual(message.body.to,[recipient]);
+      assert.ok(!message.body.text.includes('expiry-target@example.invalid'));
+      expiryNotices.push(message.body.text.split('\n')[0]);
+      return {status:'accepted',providerId:randomUUID()};
+    }});
+    await expiryWorker.drain();
+    await expiryWorker.drain();
+    assert.deepEqual(expiryNotices.sort(),[
+      'A workspace ownership transfer involving you expired.',
+      'One of your Teviq workspace invitations expired.'
+    ]);
+    assert.equal(sql(`
+      select count(*) from public.workspace_member_email_outbox where brand_id='${brand}' and state='accepted'
+        and recipient_user_id='${userId}'
+        and (invitation_id='${expiredInvitation}' or transfer_id='${expiredTransfer}');
+    `),'2');
+    console.log('PASS real isolated PostgREST: expiry discovery, participant-only delivery, terminal copy and worker replay.');
+
   } finally {
-    if(seeded){
-      const remaining=sql(`
-        delete from public.workspace_member_email_delivery_events where webhook_id='${webhookId}' and provider_email_id='${provider}';
-        delete from public.workspace_team_member_audit where id='${audit}' and brand_id='${brand}';
-        delete from public.brands where id='${brand}';
-        select
-          (select count(*) from public.workspace_member_email_outbox where event_id='${audit}')
-          + (select count(*) from public.workspace_member_email_delivery_events where webhook_id='${webhookId}')
-          + (select count(*) from public.brands where id='${brand}');
-      `);
-      assert.equal(remaining,'0');
-      console.log('Removed synthetic staging fixture and webhook evidence.');
+    try {
+      if(seeded){
+        const remaining=sql(`
+          delete from public.workspace_member_email_delivery_events where webhook_id='${webhookId}' and provider_email_id='${provider}';
+          delete from public.workspace_team_member_audit where id='${audit}' and brand_id='${brand}';
+          delete from public.workspace_team_invitations where id='${expiredInvitation}' and brand_id='${brand}';
+          delete from public.workspace_ownership_transfer_requests where id='${expiredTransfer}' and brand_id='${brand}';
+          delete from public.brands where id='${brand}';
+          select
+            (select count(*) from public.workspace_member_email_outbox where event_id='${audit}')
+            + (select count(*) from public.workspace_member_email_delivery_events where webhook_id='${webhookId}')
+            + (select count(*) from public.brands where id='${brand}');
+        `);
+        assert.equal(remaining,'0');
+        console.log('Removed synthetic staging fixture and webhook evidence.');
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve=>server.close(resolve));
     }
-    server.closeAllConnections();
-    await new Promise(resolve=>server.close(resolve));
   }
 }
 main().catch(error=>{console.error(error.message);process.exitCode=1;});
