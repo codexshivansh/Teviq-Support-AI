@@ -43,6 +43,7 @@ All supported paths require an active and verified platform membership and Clerk
 | Inbox review flags in setup | Scoped | Denied | Scoped | Denied | Denied | Role and grant. Flags contain no message content |
 | Queue a saved reply retry | Scoped | Denied | Denied | Denied | Denied | Recent MFA, exact active grant, explicit confirmation, event and replay checks |
 | Platform members, counts, invitations, grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA |
+| Remove a non-owner Platform member | Yes | Denied | Denied | Denied | Denied | Recent MFA and an active Owner. The transaction ends membership and revokes all of that staff member's workspace grants with actor-attributed audit entries. |
 | Thirty-day posted subscription charges and refunds | Scoped | Scoped | Denied | Denied | Denied | Active grant, current role and separately audited ledger read. Owner can restrict or restore Co-founder access per workspace |
 | Current INR prepaid balance and thirty-day wallet credit postings | Scoped | Denied | Denied | Denied | Denied | Current Platform Owner with Clerk MFA and an active exact-workspace grant. Separately audited read of signed credit amounts. |
 | Assistant reply tone and sales reply language | Scoped | Scoped | Scoped | Denied | Denied | Current workspace grant and verified role. Writes require recent Clerk MFA, matching settings version and an atomic before/after audit |

@@ -19,8 +19,9 @@ const transferAudit = process.argv.includes('--transfer-audit');
 const billingReviewRevocation = process.argv.includes('--billing-review-revocation');
 const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
+const staffRemoval = process.argv.includes('--staff-removal');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -44,6 +45,7 @@ assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging 
 assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
+assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
 const dashboardBuild = resolve(dashboard, 'dist');
@@ -333,6 +335,88 @@ async function openOwnerBillingReview() {
       }
     }
   };
+}
+
+async function verifyStaffRemoval({ grant, scopeId, setupPath, staffSessionId }) {
+  const additionalGrant = await api(owner, '/workspace-scopes', 'POST', {
+    ...grant, evidenceReference: marker + '-additional'
+  });
+  assert.equal(additionalGrant.status, 201);
+  const { scopeId: additionalScopeId } = await additionalGrant.json();
+  assert.match(additionalScopeId, /^[0-9a-f-]{36}$/i);
+  assert.notEqual(additionalScopeId, scopeId);
+  const ownerPage = owner.page;
+  await ownerPage.setViewportSize({ width: 320, height: 740 });
+  await ownerPage.reload();
+  const button = (name, scope = ownerPage) => scope.getByRole('button', { name, exact: true });
+  const focused = element => element.evaluate(node => node === document.activeElement);
+  const counts = ownerPage.getByRole('region', { name: 'Platform member counts', exact: true });
+  const removedCount = counts.getByText('Removed', { exact: true }).locator('..').locator('dd');
+  await removedCount.getByText('0', { exact: true }).waitFor();
+  const scopes = ownerPage.getByRole('listitem').filter({ hasText: brand, has: button('Select for revocation') });
+  await scopes.nth(1).waitFor();
+  assert.equal(await scopes.count(), 2);
+  await button('Select for revocation', scopes.first()).click();
+  const grantInput = ownerPage.getByLabel('Grant ID', { exact: true });
+  assert.ok([scopeId, additionalScopeId].includes(await grantInput.inputValue()));
+
+  await ownerPage.getByRole('textbox', { name: 'User ID starts with' }).fill(staff.id);
+  await ownerPage.getByRole('combobox', { name: 'Status', exact: true }).selectOption('active');
+  await button('Apply filters').press('Enter');
+  await button('Clear filters').waitFor();
+  const row = ownerPage.getByRole('listitem').filter({ has: ownerPage.getByText(staff.id, { exact: true }) });
+  const remove = button('Remove', row);
+  const confirmation = ownerPage.getByRole('group', { name: 'Remove staff access?', exact: true });
+  const confirm = button('Confirm removal', confirmation);
+  await remove.press('Enter');
+  assert.equal(await focused(button('Keep staff member', confirmation)), true);
+  assert.equal(await confirmation.evaluate(panel =>
+    panel.getBoundingClientRect().right <= innerWidth && panel.scrollWidth <= panel.clientWidth + 1
+  ), true);
+  await ownerPage.keyboard.press('Escape');
+  await confirmation.waitFor({ state: 'detached' });
+  assert.equal(await focused(remove), true);
+  assert.equal((await api(staff, setupPath)).status, 200);
+
+  await remove.press('Enter');
+  await ownerPage.keyboard.press('Tab');
+  assert.equal(await focused(confirm), true);
+  await ownerPage.keyboard.press('Enter');
+  await ownerPage.getByRole('status').filter({ hasText: 'Staff access removed and workspace grants revoked.' }).waitFor();
+  await removedCount.getByText('1', { exact: true }).waitFor();
+  await ownerPage.getByText('No staff match these filters.', { exact: true }).waitFor();
+  await ownerPage.getByText('No current workspace grants.', { exact: true }).waitFor();
+  assert.equal(await grantInput.inputValue(), '');
+  assert.equal(await focused(ownerPage.getByRole('heading', { name: 'Staff access', exact: true })), true);
+  assert.equal(await scopes.count(), 0);
+  const after = await api(owner, '/audit');
+  assert.equal(after.status, 200);
+  const { events } = await after.json();
+  const removals = events.filter(event => event.action === 'platform.member.updated' &&
+    event.memberId === staff.id && event.newStatus === 'removed');
+  assert.deepEqual(removals.map(event => [event.actorId, event.previousStatus]), [[owner.id, 'active']]);
+  for (const id of [scopeId, additionalScopeId]) {
+    const matches = events.filter(event => event.action === 'workspace.scope.revoked' && event.scopeId === id);
+    assert.deepEqual(matches.map(event => event.actorId), [owner.id]);
+    assert.equal((await api(owner, '/workspace-scopes/' + id + '/permissions')).status, 403);
+  }
+  await button('Refresh audit history').click();
+  await ownerPage.getByText('Technical admin (active) → Technical admin (removed)', { exact: true }).waitFor();
+  assert.equal((await api(owner, '/me')).status, 200);
+  const denied = await api(staff, '/me');
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+  await staff.page.evaluate(() => {
+    let visibility = 'hidden';
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => visibility });
+    document.dispatchEvent(new Event('visibilitychange'));
+    visibility = 'visible';
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await staff.page.getByRole('alert').filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
+  assert.equal(await staff.page.getByText('Installation unconfirmed', { exact: true }).count(), 0);
+  assert.equal(await staff.page.evaluate(() => window.Clerk.session.id), staffSessionId);
+  console.log('PASS keyboard staff removal, two overlapping grants revoked, attributed audit and same-session Platform denial.');
 }
 
 async function verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId }) {
@@ -696,7 +780,9 @@ try {
   assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
     ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
   assert.equal((await api(staff, '/workspace-scopes/' + scopeId, 'DELETE')).status, 403);
-  if (browserFlow) {
+  if (staffRemoval) {
+    await verifyStaffRemoval({ grant, scopeId, setupPath, staffSessionId });
+  } else if (browserFlow) {
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand, has: button(ownerPage, 'Select for revocation') });
     await button(grantRow, 'Select for revocation').click();
     assert.equal(await ownerPage.getByLabel('Grant ID', { exact: true }).inputValue(), scopeId);
@@ -717,8 +803,8 @@ try {
     assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
   }
   const checkedDirectory = await validateDirectory(staff);
-  assert.equal(checkedDirectory.status, 200);
-  assert.deepEqual(await checkedDirectory.json(), { brandIds: [] });
+  assert.equal(checkedDirectory.status, staffRemoval ? 403 : 200);
+  if (!staffRemoval) assert.deepEqual(await checkedDirectory.json(), { brandIds: [] });
   const afterRevocation = await api(owner, '/audit');
   assert.equal(afterRevocation.status, 200);
   const revokedEvents = (await afterRevocation.json()).events.filter(event =>
