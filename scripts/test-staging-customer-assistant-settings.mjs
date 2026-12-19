@@ -309,6 +309,10 @@ async function verifyBillingOwnerRevocation() {
     })).status, 403);
 
     assert.equal((await billing(admin, '/owner-access')).status, 204);
+    const newPaymentHistory = await billing(admin, '/payments');
+    assert.equal(newPaymentHistory.status, 200);
+    assert.equal(newPaymentHistory.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await newPaymentHistory.json(), { payments: [] });
     const newWallet = await wallet(admin);
     assert.equal(newWallet.status, 200);
     assert.deepEqual((await newWallet.json()).wallet.balance, initialBalance);

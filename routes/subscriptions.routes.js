@@ -154,10 +154,20 @@ router.put('/:brandId/spending-caps',async(req,res)=>{
  }catch{return res.status(503).json({message:'Could not save spending caps.'});}
 });
 router.get('/:brandId/payments',async(req,res)=>{
+ const teamMode=isWorkspaceTeamMode();
+ res.set('Cache-Control',teamMode?'private, no-store':'no-store');
  try{
   const {db,gateway}=service.dependencies();
-  const s=await service.result(readOwnerSubscription(db,{brandId:req.params.brandId,userId:req.auth.userId},'id,currency,provider_subscription_id'));
-  if(!s)return res.json({payments:[]});
+  const owner={brandId:req.params.brandId,userId:req.auth.userId};
+  const readSubscription=()=>service.result(readOwnerSubscription(db,owner,'id,currency'));
+  const s=await readSubscription();
+  if(!s){
+   if(teamMode){
+    const role=await service.result(db.rpc('workspace_team_role',{p_brand_id:owner.brandId,p_user_id:owner.userId}));
+    if(role!=='owner')return res.status(403).json({error:'workspace_access_denied'});
+   }
+   return res.json({payments:[]});
+  }
   const rows=await service.result(db.from('billing_subscription_payments').select('payment_id,invoice_id,provider_subscription_id,amount_paise,period_start,period_end,created_at').eq('subscription_id',s.id).order('created_at',{ascending:false}).limit(50));
   const mandateIds=[...new Set((rows||[]).map(row=>row.provider_subscription_id).filter(Boolean))];
   const invoiceById=new Map();
@@ -168,6 +178,13 @@ router.get('/:brandId/payments',async(req,res)=>{
      if(response.complete===true && Array.isArray(response.items))for(const invoice of response.items)invoiceById.set(`${mandateId}:${invoice.id}`,invoice);
     }catch{/* Keep verified payment history available when a provider lookup fails. */}
    }));
+  }
+  if(teamMode){
+   const current=await readSubscription();
+   if(!current)return res.status(403).json({error:'workspace_access_denied'});
+   if(current.id!==s.id||current.currency!==s.currency){
+    return res.status(409).json({message:'Billing details changed. Refresh to load verified payments.'});
+   }
   }
   return res.json({payments:(rows||[]).map(row=>({invoiceId:row.invoice_id,amount:row.amount_paise,currency:s.currency,periodStart:row.period_start,periodEnd:row.period_end,verifiedAt:row.created_at,invoiceUrl:service.verifiedInvoiceUrl(row,invoiceById.get(`${row.provider_subscription_id}:${row.invoice_id}`),row.provider_subscription_id,s.currency)}))});
  }catch{return res.status(503).json({message:'Could not load verified payments. Retry shortly.'});}
