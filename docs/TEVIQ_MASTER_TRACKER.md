@@ -342,3 +342,5 @@ Goal 2 workspace lifecycle email coverage now includes invitation acceptance, re
 Goal 2 membership email worker and signed callback passed integration against isolated staging PostgREST with controlled provider transport. Cross-goal billing regression passed after restoring historical-schema coverage for the downgrade fixture. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 legacy checkout guards passed local and hosted staging acceptance for current owner scope, cross-workspace denial and disabled legacy creation. Razorpay #22437699 still showed acknowledgment only in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted mobile keyboard acceptance now covers Team activity pagination, private read receipts and workspace invitation acceptance with an accessible error and focus transition. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
