@@ -129,6 +129,15 @@ async function main() {
       if (name === "retry_platform_workspace_reply") {
         return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
       }
+      if (name === "read_platform_subscription_financial_summary") {
+        return { data: args.p_brand_id === "assigned" ? {
+          brandId: "assigned", currency: "INR", chargesPaise: "123400", refundsPaise: "200",
+          netPostedPaise: "123200", invoiceId: "fixture-secret"
+        } : args.p_brand_id === "inconsistent" ? {
+          brandId: "inconsistent", currency: "INR", chargesPaise: "123400", refundsPaise: "200",
+          netPostedPaise: "1"
+        } : null };
+      }
       if (name === "read_platform_workspace_setup_status") {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
@@ -298,6 +307,27 @@ async function main() {
     assert.equal(operations.subscriptionSupport, "review_required");
     assert.deepEqual(operations.supportActivity, { conversations: 4, humanReplies: 2, escalatedTurns: 1 });
     assert.equal(JSON.stringify(operations).includes("fixture-secret"), false);
+    for (const role of ["technical_admin", "operations_manager", "support_staff"]) {
+      httpRole = role;
+      const count = actorLookups.filter(call => call.name === "read_platform_subscription_financial_summary").length;
+      assert.equal((await fetch(`${base}/workspaces/assigned/subscription-finance`)).status, 403);
+      assert.equal(actorLookups.filter(call => call.name === "read_platform_subscription_financial_summary").length, count);
+    }
+    for (const role of ["platform_owner", "cofounder_admin"]) {
+      httpRole = role;
+      const finance = await fetch(`${base}/workspaces/assigned/subscription-finance?actor=spoofed`);
+      assert.equal(finance.status, 200);
+      assert.equal(finance.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await finance.json(), {
+        brandId: "assigned", currency: "INR", chargesPaise: "123400",
+        refundsPaise: "200", netPostedPaise: "123200"
+      });
+      assert.deepEqual(actorLookups.at(-1), {
+        name: "read_platform_subscription_financial_summary", args: { p_actor: "actor", p_brand_id: "assigned" }
+      });
+    }
+    assert.equal((await fetch(`${base}/workspaces/unassigned/subscription-finance`)).status, 403);
+    assert.equal((await fetch(`${base}/workspaces/inconsistent/subscription-finance`)).status, 503);
     httpRole = "support_staff";
     const grant = () => fetch(`${base}/workspace-scopes`, {
       method: "POST", headers: { "content-type": "application/json" },

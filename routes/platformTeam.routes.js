@@ -12,7 +12,9 @@ const subscriptionSupportStates = new Set([
   "ended_verified_paid_period", "no_subscription"
 ]);
 const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
-const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity"]);
+const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity", "subscription_finance"]);
+const unsignedAmountPattern = /^(0|[1-9][0-9]{0,18})$/;
+const signedAmountPattern = /^(0|-?[1-9][0-9]{0,18})$/;
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
 function createPlatformTeamRouter({
@@ -216,6 +218,35 @@ function createPlatformTeamRouter({
         websiteInstallationConfirmed: data.websiteInstallationConfirmed,
         whatsappConnected: data.whatsappConnected, instagramConnected: data.instagramConnected
       });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.get("/workspaces/:brandId/subscription-finance", async (req, res) => {
+    const { brandId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {
+      return res.status(400).json({ error: "invalid_workspace_id" });
+    }
+    if (!["platform_owner", "cofounder_admin"].includes(req.platformTeamRole)) {
+      return res.status(403).json({ error: "platform_access_denied" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_platform_subscription_financial_summary", {
+        p_actor: req.auth.userId, p_brand_id: brandId
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_access_denied" });
+      const { chargesPaise, refundsPaise, netPostedPaise } = data ?? {};
+      if (data?.brandId !== brandId || data.currency !== "INR" ||
+          typeof chargesPaise !== "string" || !unsignedAmountPattern.test(chargesPaise) ||
+          typeof refundsPaise !== "string" || !unsignedAmountPattern.test(refundsPaise) ||
+          typeof netPostedPaise !== "string" || !signedAmountPattern.test(netPostedPaise) ||
+          BigInt(chargesPaise) - BigInt(refundsPaise) !== BigInt(netPostedPaise)) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ brandId, currency: data.currency, chargesPaise, refundsPaise, netPostedPaise });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
