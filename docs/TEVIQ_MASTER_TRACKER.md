@@ -320,3 +320,5 @@ Hosted legacy billing authorization passed on Render staging `46a90b5` for curre
 Goal 2 delivery review now enforces current workspace conversation management authority. Local role, tenant, revocation and resend-denial checks passed. The staging API deployed before the dashboard candidate was pushed. Hosted browser and scoped platform resend acceptance remain open. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 hosted Brave delivery review passed for Manager resolution with audit attribution, cross-workspace denial and same-session Viewer revocation including draft clearing. Razorpay ticket #22437699 still showed acknowledgment only in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 hosted delivery review verified transaction-time revocation. The live staging request waited behind the workspace role-change lock and denied the Manager after the Viewer change committed, with no second audit record or state change. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
