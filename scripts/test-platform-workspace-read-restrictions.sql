@@ -32,7 +32,8 @@ begin
   payload := public.read_platform_workspace_setup_status(member_id,brand);
   if payload is null or payload ? 'onboarding' or not (payload ? 'subscriptionSupport')
     or not (public.read_platform_workspace_setup_status(member_id,other_brand) ? 'onboarding')
-    or public.list_platform_workspace_read_restrictions(owner_id,scope_id) is distinct from '["onboarding"]'::jsonb
+    or public.list_platform_workspace_read_restrictions(owner_id,scope_id) is distinct from
+      '{"restricted":["onboarding"],"eligible":["onboarding","subscription_support"]}'::jsonb
   then raise exception 'Restriction affected the wrong workspace or field'; end if;
 
   if not public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',false)

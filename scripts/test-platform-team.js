@@ -112,7 +112,7 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
-      if (name === "list_platform_workspace_read_restrictions") return { data: ["onboarding"] };
+      if (name === "list_platform_workspace_read_restrictions") return { data: { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] } };
       if (name === "set_platform_workspace_read_restriction") return { data: args.p_permission === "onboarding" };
       if (name === "retry_platform_workspace_reply") {
         return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
@@ -196,7 +196,7 @@ async function main() {
     assert.equal((await fetch(permissions)).status, 403);
     assert.equal((await update("onboarding", true)).status, 403);
     httpRole = "platform_owner";
-    assert.deepEqual(await (await fetch(permissions)).json(), { restricted: ["onboarding"] });
+    assert.deepEqual(await (await fetch(permissions)).json(), { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] });
     age = 10;
     assert.equal((await update("onboarding", true)).status, 403);
     age = 0;

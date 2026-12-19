@@ -362,10 +362,11 @@ function createPlatformTeamRouter({
       });
       if (error) return res.status(503).json({ error: "platform_access_unavailable" });
       if (data === null) return res.status(403).json({ error: "platform_scope_unavailable" });
-      if (!Array.isArray(data) || data.some(permission => !workspaceReadPermissions.has(permission))) {
+      if (![data?.restricted, data?.eligible].every(values =>
+        Array.isArray(values) && values.every(permission => workspaceReadPermissions.has(permission)))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
-      return res.json({ restricted: data });
+      return res.json({ restricted: data.restricted, eligible: data.eligible });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
