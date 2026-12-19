@@ -37,7 +37,7 @@ function formatVector(embedding) {
   return `[${(embedding || []).map((value) => Number(value) || 0).join(",")}]`;
 }
 
-async function request(path, options = {}) {
+async function request(path, { redactErrors = false, ...options } = {}) {
   const url = getRestUrl(path);
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), 10000); // 10s timeout
@@ -54,22 +54,24 @@ async function request(path, options = {}) {
       const text = await response.text();
       data = text ? JSON.parse(text) : null;
     } catch (parseError) {
-      const error = new Error(`Failed to parse Supabase response: ${parseError.message}`);
+      const error = new Error(redactErrors
+        ? "Invalid response from Supabase"
+        : `Failed to parse Supabase response: ${parseError.message}`);
       error.statusCode = 502;
       error.supabaseStatus = response.status;
       error.supabasePath = path;
-      error.originalError = parseError;
-      console.error(`[Supabase Parse Error] on ${path}:`, parseError.message);
+      if (!redactErrors) error.originalError = parseError;
+      console.error(`[Supabase Parse Error] on ${path}:`, error.message);
       throw error;
     }
 
     if (!response.ok) {
-      const error = new Error(data?.message || `Supabase vector request failed with ${response.status}`);
+      const error = new Error((!redactErrors && data?.message) || `Supabase vector request failed with ${response.status}`);
       error.statusCode = response.status;
       error.supabaseStatus = response.status;
-      error.supabaseData = data;
+      if (!redactErrors) error.supabaseData = data;
       error.supabasePath = path;
-      console.error(`[Supabase Error] ${response.status} on ${path}:`, data);
+      console.error(`[Supabase Error] ${response.status} on ${path}:`, redactErrors ? data?.code : data);
       throw error;
     }
 
@@ -253,6 +255,7 @@ async function upsertSourceChunks({ brandId, sourceId, sourceType, chunks }) {
 
 async function mutateWorkspaceStructuredKnowledge({ actorId, brandId, type, itemId, action, expectedUpdatedAt, item, chunks }) {
   return request("rpc/mutate_workspace_structured_knowledge", {
+    redactErrors: true,
     method: "POST",
     body: JSON.stringify({
       p_actor: actorId, p_brand_id: brandId, p_type: type, p_item_id: itemId,
