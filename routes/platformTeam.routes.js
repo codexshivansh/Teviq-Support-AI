@@ -11,6 +11,7 @@ const subscriptionSupportStates = new Set([
   "review_required", "awaiting_verified_paid_period", "current_verified_paid_period",
   "ended_verified_paid_period", "no_subscription"
 ]);
+const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
 const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support"]);
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
@@ -187,13 +188,16 @@ function createPlatformTeamRouter({
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
       const review = data.inboxReview;
-      const showReview = ["platform_owner", "technical_admin"].includes(req.platformTeamRole) &&
+      const canReadTechnicalDiagnostics = ["platform_owner", "technical_admin"].includes(req.platformTeamRole);
+      const showReview = canReadTechnicalDiagnostics &&
         typeof review?.whatsapp === "boolean" && typeof review.instagram === "boolean";
       const onboarding = data.onboarding;
       const canSupportOnboarding = ["platform_owner", "cofounder_admin", "operations_manager"].includes(req.platformTeamRole);
       const showOnboarding = canSupportOnboarding &&
         typeof onboarding?.playgroundConfirmed === "boolean" && typeof onboarding.liveMessageConfirmed === "boolean";
       return res.json({
+        ...(canReadTechnicalDiagnostics && shopifyConnectionStates.has(data.shopifyStatus)
+          ? { shopifyStatus: data.shopifyStatus } : {}),
         ...(canSupportOnboarding && subscriptionSupportStates.has(data.subscriptionSupport)
           ? { subscriptionSupport: data.subscriptionSupport } : {}),
         ...(showOnboarding ? { onboarding: {

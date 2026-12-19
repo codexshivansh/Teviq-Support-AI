@@ -184,6 +184,8 @@ try {
              ('${staff.id}','technical_admin','active','${marker}','${marker}',now());
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
+    insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
+      values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');
   `);
   seeded = true;
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
@@ -213,7 +215,11 @@ try {
     const response = await api(staff, setupPath);
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.status,200);
-    return response.json();
+    const setup = await response.json();
+    assert.equal(setup.shopifyStatus, 'error');
+    assert.ok(!JSON.stringify(setup).includes('.myshopify.com'));
+    assert.ok(!JSON.stringify(setup).includes('fixture-private'));
+    return setup;
   };
   const ownerPage = owner.page;
   const staffPage = staff.page;

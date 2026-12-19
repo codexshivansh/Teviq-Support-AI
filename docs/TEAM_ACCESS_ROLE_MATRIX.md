@@ -35,6 +35,7 @@ All supported paths require an active and verified platform membership and Clerk
 | Own profile and assigned workspace directory | Yes | Yes | Yes | Yes | Yes | Current membership and scoped directory |
 | Basic workspace setup diagnostics | Scoped | Scoped | Scoped | Scoped | Scoped | Grant, active workspace and audit |
 | Onboarding and redacted subscription status in setup | Scoped | Scoped | Denied | Scoped | Denied | Role and grant |
+| Shopify connection status in setup | Scoped | Denied | Scoped | Denied | Denied | Active grant, current role and audited setup read. Status excludes store and credential details |
 | Inbox review flags in setup | Scoped | Denied | Scoped | Denied | Denied | Role and grant. Flags contain no message content |
 | Queue a saved reply retry | Scoped | Denied | Denied | Denied | Denied | Recent MFA, exact active grant, explicit confirmation, event and replay checks |
 | Platform members, counts, invitations, grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA |

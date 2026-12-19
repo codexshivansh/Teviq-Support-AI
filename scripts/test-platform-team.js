@@ -133,6 +133,8 @@ async function main() {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
           websiteInstallationConfirmed: true, whatsappConnected: false, instagramConnected: true,
+          shopifyStatus: "error",
+          shopDomain: "fixture-secret",
           inboxReview: { whatsapp: false, instagram: true, hidden: "fixture-secret" },
           subscriptionSupport: "review_required",
           onboarding: { playgroundConfirmed: true, liveMessageConfirmed: false, hidden: "fixture-secret" },
@@ -281,6 +283,7 @@ async function main() {
     assert.equal((await fetch(`${base}/workspaces/unassigned/setup`)).status, 403);
     httpRole = "technical_admin";
     const diagnostics = await (await fetch(`${base}/workspaces/assigned/setup`)).json();
+    assert.equal(diagnostics.shopifyStatus, "error");
     assert.deepEqual(diagnostics.inboxReview, { whatsapp: false, instagram: true });
     assert.equal(JSON.stringify(diagnostics).includes("fixture-secret"), false);
     assert.equal(diagnostics.onboarding, undefined);
@@ -288,6 +291,7 @@ async function main() {
     httpRole = "operations_manager";
     const operations = await (await fetch(`${base}/workspaces/assigned/setup`)).json();
     assert.deepEqual(operations.onboarding, { playgroundConfirmed: true, liveMessageConfirmed: false });
+    assert.equal(operations.shopifyStatus, undefined);
     assert.equal(operations.inboxReview, undefined);
     assert.equal(operations.subscriptionSupport, "review_required");
     assert.equal(JSON.stringify(operations).includes("fixture-secret"), false);
