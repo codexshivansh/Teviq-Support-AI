@@ -12,9 +12,21 @@ assert.ok(dashboard && process.env.VERCEL_OIDC_TOKEN, 'Use a dashboard checkout 
 const hosted = process.argv.includes('--hosted');
 const browserFlow = process.argv.includes('--browser');
 const supportActivity = process.argv.includes('--activity');
-const staffRole = supportActivity ? 'operations_manager' : 'technical_admin';
-const permission = supportActivity ? 'support_activity' : 'inbox_review';
-const permissionLabel = supportActivity ? 'Support activity' : 'Inbox diagnostics';
+const finance = process.argv.includes('--finance');
+assert.ok(!(finance && supportActivity), 'Choose one additional permission scenario.');
+const scenario = {
+  role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
+  detail: 'Needs attention', eligible: ['inbox_review']
+};
+if (supportActivity) Object.assign(scenario, {
+  role: 'operations_manager', permission: 'support_activity', label: 'Support activity',
+  detail: 'Support activity in the last 7 days', eligible: ['onboarding', 'subscription_support', 'support_activity']
+});
+if (finance) Object.assign(scenario, {
+  role: 'cofounder_admin', permission: 'subscription_finance', label: 'Subscription ledger',
+  detail: '₹988.50', eligible: ['onboarding', 'subscription_support', 'support_activity', 'subscription_finance']
+});
+const { role: staffRole, permission, label: permissionLabel } = scenario;
 const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
 assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
 const requireBackend = createRequire(repo + '/package.json');
@@ -28,6 +40,7 @@ const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
 const tag = randomUUID().slice(0, 8);
 const marker = 'synthetic-platform-permissions-' + tag;
 const brand = 'qa-platform-scope-' + tag;
+const subscriptionId = randomUUID();
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
 const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
 assert.ok(requireBackend('./config/env').isBillingTestDatabaseConfigured(env));
@@ -180,6 +193,18 @@ try {
         .catch(error => { throw Error('The deployed staging Preview did not render Platform Team.', { cause: error }); });
     }
   }
+  const ledgerFixture = `
+    insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+      provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,
+      consent_version,trial_started_at,trial_ends_at,access_started_at)
+    values ('${subscriptionId}','${brand}','${brand}-payer','starter-test-v1','fixture-plan','${brand}-mandate',
+      99900,'INR','["widget"]',30,30000,'fixture',now()-interval '8 days',now()-interval '5 days',now()-interval '8 days');
+    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,
+      period_end,amount_paise,provider_subscription_id)
+    values ('${brand}-payment','${brand}-invoice','${subscriptionId}',now()-interval '5 days',
+      now()+interval '25 days',99900,'${brand}-mandate');
+    insert into public.billing_subscription_refund_events(provider_refund_id,payment_id,amount_paise,currency)
+    values ('rfnd_${tag}','${brand}-payment',1050,'INR');`;
   sql(`
     do $$ begin
       if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
@@ -189,13 +214,13 @@ try {
              ('${staff.id}','${staffRole}','active','${marker}','${marker}',now());
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
-    ${supportActivity
-      ? `insert into public.chat_logs(brand_id,customer_id,channel,message,source,escalated)
-         values ('${brand}','synthetic-customer','widget','fixture-private-message','human_agent',false),
-                ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',true),
-                ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',false);`
-      : `insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
-         values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');`}
+    ${finance ? ledgerFixture : ''}
+    ${supportActivity ? `insert into public.chat_logs(brand_id,customer_id,channel,message,source,escalated)
+      values ('${brand}','synthetic-customer','widget','fixture-private-message','human_agent',false),
+             ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',true),
+             ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',false);` : ''}
+    ${!finance && !supportActivity ? `insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
+      values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');` : ''}
   `);
   seeded = true;
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
@@ -208,6 +233,8 @@ try {
   assert.equal(mfaResponse.headers.get('cache-control'), 'private, no-store');
   console.log('Verified the exact staff MFA status and owner-only access');
   const setupPath = '/workspaces/' + brand + '/setup';
+  const ledgerPath = '/workspaces/' + brand + '/subscription-finance';
+  if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
   assert.equal((await api(staff, setupPath)).status, 403);
   const grant = {
     memberId: staff.id, brandId: brand,
@@ -221,7 +248,7 @@ try {
   const path = '/workspace-scopes/'+scopeId+'/permissions';
   assert.equal((await api(staff,path)).status,403);
   assert.deepEqual(await (await api(owner,path)).json(),{
-    eligible: supportActivity ? ['onboarding', 'subscription_support', permission] : [permission],
+    eligible: scenario.eligible,
     restricted: []
   });
   const readSetup = async () => {
@@ -229,14 +256,14 @@ try {
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.status,200);
     const setup = await response.json();
-    assert.equal(setup.shopifyStatus, supportActivity ? undefined : 'error');
+    assert.equal(setup.shopifyStatus, (supportActivity || finance) ? undefined : 'error');
     assert.ok(!JSON.stringify(setup).includes('.myshopify.com'));
     assert.ok(!JSON.stringify(setup).includes('fixture-private'));
     return setup;
   };
   const ownerPage = owner.page;
   const staffPage = staff.page;
-  const detail = staffPage.getByText(supportActivity ? 'Support activity in the last 7 days' : 'Needs attention', { exact: true });
+  const detail = staffPage.getByText(scenario.detail, { exact: true });
   const button = (page, name) => page.getByRole('button', { name, exact: true });
   if (browserFlow) {
     for (const page of [ownerPage, staffPage]) {
@@ -245,6 +272,7 @@ try {
     }
     await button(staffPage, 'View setup status').click();
     await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
+    if (finance) await button(staffPage, 'View subscription ledger').click();
     await detail.waitFor();
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
     await button(grantRow, 'Manage permissions').click();
@@ -255,6 +283,14 @@ try {
       const reverse = restricted ? 'Restore' : 'Restrict';
       await button(ownerPage, action + ' ' + permissionLabel).click();
       await button(ownerPage, reverse + ' ' + permissionLabel).waitFor();
+      if (finance) {
+        await button(staffPage, 'Refresh ledger totals').click();
+        if (restricted) {
+          await staffPage.getByRole('alert')
+            .filter({ hasText: 'Subscription ledger access is unavailable for this workspace.' }).waitFor();
+        }
+        await detail.waitFor({ state: restricted ? 'detached' : 'visible' });
+      }
       if (supportActivity) {
         await button(staffPage, 'Refresh setup status').click();
         await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
@@ -266,7 +302,14 @@ try {
   };
   async function verifySetup(restricted) {
     const setup = await readSetup();
-    if (supportActivity) {
+    if (finance) {
+      const response = await api(staff, ledgerPath);
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      assert.equal(response.status, restricted ? 403 : 200);
+      if (!restricted) assert.deepEqual(await response.json(), {
+        brandId: brand, currency: 'INR', chargesPaise: '99900', refundsPaise: '1050', netPostedPaise: '98850'
+      });
+    } else if (supportActivity) {
       assert.deepEqual(setup.supportActivity, restricted ? undefined : expectedActivity);
     } else {
       assert.equal('inboxReview' in setup, !restricted);
@@ -279,7 +322,10 @@ try {
   await verifySetup(false);
   const audit = await api(owner,'/audit');
   assert.equal(audit.status,200);
-  const scopedEvents = (await audit.json()).events.filter(event=>event.scopeId===scopeId && event.permission===permission);
+  const events = (await audit.json()).events;
+  if (finance) assert.ok(events.some(event => event.scopeId === scopeId && event.actorId === staff.id
+    && event.action === 'workspace.financial_summary.read'));
+  const scopedEvents = events.filter(event=>event.scopeId===scopeId && event.permission===permission);
   assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
     ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
   assert.equal((await api(staff, '/workspace-scopes/' + scopeId, 'DELETE')).status, 403);
@@ -309,6 +355,7 @@ try {
   assert.equal(revokedEvents[0].actorId, owner.id);
   assert.equal((await api(owner,path)).status,403);
   assert.equal((await api(staff, setupPath)).status, 403);
+  if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
@@ -326,6 +373,9 @@ try {
         delete from public.platform_team_members where user_id='${staff.id}' and verification_reference='${marker}';
         delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
         ${supportActivity ? `delete from public.chat_logs where brand_id='${brand}';` : ''}
+        ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
+          delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
+          delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         delete from public.brands where id='${brand}';`);
       console.log('Staging platform fixtures removed');
     }
