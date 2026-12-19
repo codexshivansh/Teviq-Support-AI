@@ -29,7 +29,8 @@ values ('team-test-a', 'team-member', 'agent', 'active'),
 
 insert into public.chat_logs (brand_id, customer_id, channel)
 values ('team-test-a', 'customer', 'whatsapp'), ('team-test-a', 'unassigned', 'widget'),
-       ('team-test-b', 'customer', 'instagram');
+       ('team-test-b', 'customer', 'instagram'), ('team-test-b', 'customer', 'whatsapp'),
+       ('team-test-b', 'customer', 'widget'), ('team-test-b', 'instagram-only', 'instagram');
 update public.chat_logs set source = 'human_agent', actor_user_id = 'team-owner', reply = 'Manual reply'
 where brand_id = 'team-test-a' and channel = 'whatsapp' and customer_id = 'customer';
 
@@ -88,6 +89,15 @@ begin
       raise exception 'Manager handoff lost attribution';
     end if;
   end loop;
+  if public.set_workspace_team_conversation_handoff(
+      'team-test-b', 'widget', 'missing-customer', 'team-owner', true
+    ) is not null or public.set_workspace_team_conversation_handoff(
+      'team-test-b', 'whatsapp', 'instagram-only', 'team-owner', false
+    ) is not null or public.set_workspace_team_conversation_handoff(
+      'team-test-a', 'instagram', 'instagram-only', 'team-owner', true
+    ) is not null then
+    raise exception 'Handoff must match an existing workspace, channel and conversation';
+  end if;
   if (select count(*) from public.conversation_handoff_actions where brand_id = 'team-test-b') <> 3 then
     raise exception 'Expected one audited handoff per channel';
   end if;
