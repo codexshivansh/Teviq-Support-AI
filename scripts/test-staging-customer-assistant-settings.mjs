@@ -23,10 +23,11 @@ const billingRetentionOwner = process.argv.includes('--billing-retention-owner')
 const playgroundRevocation = process.argv.includes('--playground-revocation');
 const memberRemoval = process.argv.includes('--member-removal');
 const downgradeSeats = process.argv.includes('--downgrade-seats');
-assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, billingRetentionOwner, playgroundRevocation, memberRemoval, downgradeSeats].filter(Boolean).length <= 1,
+const transferNominee = process.argv.includes('--transfer-nominee');
+assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, billingRetentionOwner, playgroundRevocation, memberRemoval, downgradeSeats, transferNominee].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--billing-retention-owner', '--playground-revocation', '--member-removal', '--downgrade-seats'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--billing-retention-owner', '--playground-revocation', '--member-removal', '--downgrade-seats', '--transfer-nominee'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -61,7 +62,7 @@ assert.equal(instance.id, 'ins_3FpCZAHvYPBc3Gjm4EY0qltvale');
 assert.equal(instance.environment_type, 'development');
 
 function sql(statement) {
-  const result = spawnSync('psql', ['-X', '-w', '-v', 'ON_ERROR_STOP=1'], {
+  const result = spawnSync('psql', ['-X', '-w', '-Atq', '-v', 'ON_ERROR_STOP=1'], {
     input: "begin; set local statement_timeout='12s';\n" + statement + '\ncommit;',
     env: { ...process.env, PGHOST: db.hostname, PGPORT: db.port || '5432',
       PGUSER: decodeURIComponent(db.username), PGPASSWORD: decodeURIComponent(db.password), PGDATABASE: db.pathname.slice(1),
@@ -70,6 +71,7 @@ function sql(statement) {
   });
   if (result.status !== 0) throw Error('Isolated customer assistant fixture failed: ' +
     'check the isolated database connection and fixture schema.');
+  return result.stdout.trim();
 }
 
 const tag = randomUUID();
@@ -1039,6 +1041,103 @@ async function verifyDowngradeSeats() {
   console.log('PASS signed-in downgrade retention, verified seat boundary, pending invitation release, same-session denial and private receipt.');
 }
 
+async function verifyTransferNominee() {
+  const scopedBrand = 'qa-transfer-hosted';
+  const otherNominee = 'qa-transfer-browser-' + tag;
+  const transferPath = '/' + scopedBrand + '/ownership-transfers';
+  const fixture = JSON.parse(sql(`select json_build_object('owner', claim.owner_user_id, 'active', brand.is_active)
+    from public.brands brand join public.client_workspace_owners claim on claim.brand_id=brand.id where brand.id='${scopedBrand}';`));
+  assert.equal(fixture.active, true);
+  assert.match(fixture.owner, /^user_[A-Za-z0-9]+$/);
+  const clerkOwner = await fetch('https://api.clerk.com/v1/users/' + fixture.owner, {
+    headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY }, signal: AbortSignal.timeout(10000)
+  });
+  assert.equal(clerkOwner.status, 200);
+  const clerkProfile = await clerkOwner.json();
+  const verified = clerkProfile.email_addresses.find(email => email.id === clerkProfile.primary_email_address_id);
+  assert.equal(verified?.verification?.status, 'verified');
+  assert.match(verified.email_address, /^[a-z0-9.]+\+clerk_test@example\.com$/);
+  owner = await enroll(verified.email_address);
+  assert.equal(owner.id, fixture.owner);
+  admin = await enroll(owner.email === 'teviq.platform.mfa+clerk_test@example.com'
+    ? 'teviq.transfer.recipient+clerk_test@example.com' : 'teviq.platform.mfa+clerk_test@example.com');
+  assert.notEqual(admin.id, owner.id);
+
+  async function requests(account) {
+    const response = await api(account, '/ownership-transfers');
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const directory = await response.json();
+    assert.equal(directory.scopedBrandId, scopedBrand);
+    return directory.transfers;
+  }
+
+  assert.deepEqual(await requests(owner), []);
+  sql(`select 1 from public.brands where id='${scopedBrand}' for update;
+    do $$ begin
+      if exists(select 1 from public.workspace_team_members where brand_id='${scopedBrand}' and user_id in ('${admin.id}','${otherNominee}'))
+         or exists(select 1 from public.workspace_ownership_transfer_requests where brand_id='${scopedBrand}'
+           and (recipient_user_id='${admin.id}' or (accepted_at is null and cancelled_at is null and expires_at>now())))
+      then raise exception 'The dedicated transfer workspace is already in use'; end if;
+    end $$;
+    insert into public.workspace_team_members(brand_id,user_id,role,status)
+    values ('${scopedBrand}','${admin.id}','agent','active'),('${scopedBrand}','${otherNominee}','agent','active');`);
+  try {
+    await owner.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), scopedBrand);
+    await owner.page.goto(origin + '/settings');
+    const ownerRegion = owner.page.getByRole('region', { name: 'Workspace ownership transfer' });
+    const chooser = ownerRegion.getByRole('combobox', { name: 'New owner' });
+    await chooser.selectOption({ value: admin.id });
+    const creation = owner.page.waitForResponse(response => response.url() === backend + '/api/workspace-team' + transferPath
+      && response.request().method() === 'POST');
+    await ownerRegion.getByRole('button', { name: 'Request transfer', exact: true }).press('Enter');
+    const created = await creation;
+    assert.equal(created.status(), 201);
+    const { requestId } = await created.json();
+    assert.match(requestId, /^[a-f0-9-]{36}$/);
+    const item = transferPath + '/' + requestId;
+    const cancel = ownerRegion.getByRole('button', { name: 'Cancel request', exact: true });
+    await cancel.waitFor();
+
+    await admin.page.goto(origin + '/team/activity');
+    const nomineeRegion = admin.page.getByRole('region', { name: 'Workspace ownership transfer' });
+    const accept = nomineeRegion.getByRole('button', { name: 'Accept ownership', exact: true });
+    const decline = nomineeRegion.getByRole('button', { name: 'Decline', exact: true });
+    await accept.waitFor();
+    await decline.waitFor();
+    assert.equal(await admin.page.evaluate(() => document.visibilityState), 'visible');
+    const suspended = await api(owner, '/' + scopedBrand + '/members/' + admin.id + '/status', 'PATCH', { status: 'suspended' });
+    assert.equal(suspended.status, 204);
+    assert.deepEqual(await requests(admin), []);
+    assert.equal((await api(admin, item, 'DELETE')).status, 403);
+    assert.equal((await api(admin, item + '/accept', 'POST')).status, 403);
+    await accept.waitFor({ state: 'detached', timeout: 42000 });
+    assert.equal(await decline.count(), 0);
+    assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+
+    assert.equal((await requests(owner))[0]?.id, requestId);
+    await cancel.press('Enter');
+    await ownerRegion.getByRole('status').filter({ hasText: 'Request cancelled.' }).waitFor();
+    await chooser.selectOption({ value: otherNominee });
+    assert.equal(await chooser.inputValue(), otherNominee);
+    assert.equal(await chooser.locator('option[value="' + admin.id + '"]').count(), 0);
+    assert.deepEqual(await requests(owner), []);
+    const provenance = JSON.parse(sql(`select json_build_object(
+      'cancelledByOwner',exists(select 1 from public.workspace_ownership_transfer_requests
+        where id='${requestId}' and brand_id='${scopedBrand}' and cancelled_by='${owner.id}' and accepted_at is null),
+      'ownerPreserved',exists(select 1 from public.client_workspace_owners where brand_id='${scopedBrand}' and owner_user_id='${owner.id}'));`));
+    assert.deepEqual(provenance, { cancelledByOwner: true, ownerPreserved: true });
+    console.log('PASS visible nominee tab revoked without reload, owner cancellation and next nominee selection.');
+  } finally {
+    sql(`delete from public.workspace_ownership_transfer_requests
+        where brand_id='${scopedBrand}' and owner_user_id='${owner.id}' and recipient_user_id='${admin.id}' and accepted_at is null;
+      delete from public.workspace_team_member_audit
+        where brand_id='${scopedBrand}' and actor_user_id='${owner.id}' and member_user_id='${admin.id}';
+      delete from public.workspace_team_members where brand_id='${scopedBrand}' and user_id in ('${admin.id}','${otherNominee}');`);
+    console.log('Scoped transfer fixtures removed.');
+  }
+}
+
 async function verifyMemberRemoval() {
   const invitations = '/' + brand + '/invitations';
   const pending = await api(owner, invitations, 'POST', {
@@ -1376,7 +1475,7 @@ async function verifyAssistantSettings() {
   console.log('PASS Customer Team settings, keyboard, conflict, role changes, audit and same-session revocation with ' + assetSource + '.');
 }
 
-try {
+async function verifyCustomerWorkspace() {
   owner = await enroll('teviq.platform.mfa+clerk_test@example.com');
   admin = await enroll('teviq.transfer.recipient+clerk_test@example.com');
   assert.notEqual(owner.id,admin.id);
@@ -1456,6 +1555,11 @@ try {
   else if (memberRemoval) await verifyMemberRemoval();
   else if (downgradeSeats) await verifyDowngradeSeats();
   else await verifyAssistantSettings();
+}
+
+try {
+  if (transferNominee) await verifyTransferNominee();
+  else await verifyCustomerWorkspace();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
   process.exitCode=1;
