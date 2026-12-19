@@ -23,8 +23,9 @@ const billingReviewRevocation = process.argv.includes('--billing-review-revocati
 const legacyRenewalReview = process.argv.includes('--legacy-renewal-review');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const staffRemoval = process.argv.includes('--staff-removal');
+const retryDispatch = process.argv.includes('--retry-dispatch');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -51,6 +52,7 @@ assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signe
 assert.ok(!fundedUsage || browserFlow, 'Verify funded usage review in the signed-in browser.');
 assert.ok(!scopeExpiry || browserFlow, 'Verify natural grant expiry in the signed-in browser.');
 assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
+assert.ok(!retryDispatch || browserFlow, 'Verify queued retry revocation in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
 const dashboardBuild = resolve(dashboard, 'dist');
@@ -110,6 +112,63 @@ const executablePath = process.env.TEVIQ_QA_BROWSER_PATH;
 const browser = await chromium.launch(executablePath ? { executablePath } : {});
 const accounts = [];
 let owner, staff, seeded = false;
+
+async function verifyQueuedRetryRevocation() {
+  const scope = randomUUID();
+  const worker = randomUUID();
+  const reason = 'Confirmed non-delivery in the isolated acceptance fixture.';
+  const eventRows = sql(`
+    insert into public.channel_message_inbox(channel,account_id,message_id,brand_id,customer_id,message,event_at,status,reply)
+    values ('instagram','${brand}','${brand}-blocker','${brand}','synthetic-recipient','Synthetic older event',now(),'needs_review',null),
+           ('instagram','${brand}','${brand}-retry','${brand}','synthetic-recipient','Synthetic retry',now(),'needs_review','Saved QA answer');
+    select id from public.channel_message_inbox where brand_id='${brand}' and message_id='${brand}-retry';`);
+  const eventId = eventRows.match(/^\s*([1-9][0-9]*)\s*$/m)?.[1];
+  assert.ok(eventId, 'The synthetic retry ID was missing.');
+  const path = '/workspaces/' + brand + '/delivery-review/' + eventId + '/retry';
+  const retry = account => api(account, path, 'POST', { reason, confirmedNotDelivered: true });
+  assert.equal((await retry(staff)).status, 403);
+  assert.equal((await retry(owner)).status, 403);
+  sql(`
+    insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+    values ('${scope}','${owner.id}','${brand}','${owner.id}','${marker}',now(),now()+interval '15 minutes');`);
+  assert.equal((await api(owner, path, 'POST', { reason, confirmedNotDelivered: false })).status, 400);
+  const queued = await retry(owner);
+  assert.equal(queued.status, 202);
+  assert.deepEqual(await queued.json(), { status: 'queued' });
+  sql(`
+    update public.channel_message_inbox set worker_id='${worker}',lease_until=now()+interval '2 minutes'
+    where id=${eventId} and brand_id='${brand}' and status='ready'
+      and platform_retry_scope_id='${scope}' and platform_retry_actor_id='${owner.id}';
+    do $$ begin
+      if not exists(select from public.channel_message_inbox where id=${eventId} and worker_id='${worker}') then
+        raise exception 'The Platform API did not bind the exact retry grant';
+      end if;
+    end $$;`);
+  const sessionId = await owner.page.evaluate(() => window.Clerk.session.id);
+  assert.equal((await api(owner, '/workspace-scopes/' + scope, 'DELETE')).status, 204);
+  const authorization = await fetch(new URL('/rest/v1/rpc/authorize_platform_retry_send', env.SUPABASE_URL), {
+    method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10000),
+    headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, authorization: 'Bearer ' + env.SUPABASE_SERVICE_ROLE_KEY,
+      'content-type': 'application/json' },
+    body: JSON.stringify({ p_id: eventId, p_worker_id: worker, p_funded: true, p_platform_enabled: true })
+  });
+  assert.equal(authorization.status, 200);
+  assert.equal(await authorization.json(), null);
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  const actions = (await audit.json()).events.filter(event => event.scopeId === scope && event.actorId === owner.id)
+    .map(event => event.action);
+  assert.ok(actions.includes('workspace.delivery.retry') && actions.includes('workspace.scope.revoked'));
+  assert.equal(await owner.page.evaluate(() => window.Clerk.session.id), sessionId);
+  assert.equal((await retry(owner)).status, 403);
+  sql(`do $$ begin
+    if not exists(select from public.channel_message_inbox where id=${eventId} and brand_id='${brand}'
+        and status='needs_review' and error_code='platform_retry_access_denied' and provider_message_id is null)
+    then raise exception 'The revoked retry did not stay in human review'; end if;
+  end $$;`);
+  console.log('PASS genuine Clerk MFA, hosted Platform retry, exact grant binding, revocation before dispatch and actor audit.');
+}
+
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const period = () => Math.floor(Date.now() / 30000);
 function code(secret) {
@@ -730,6 +789,7 @@ try {
   assert.deepEqual(await mfaResponse.json(), { enrolled: true });
   assert.equal(mfaResponse.headers.get('cache-control'), 'private, no-store');
   console.log('Verified the exact staff MFA status and owner-only access');
+  if (retryDispatch) await verifyQueuedRetryRevocation();
   const setupPath = '/workspaces/' + brand + '/setup';
   const ledgerPath = '/workspaces/' + brand + '/subscription-finance';
   if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
@@ -902,11 +962,6 @@ try {
     assert.equal(await staffPage.getByText('Installation unconfirmed', { exact: true }).count(), 0);
     assert.equal(await detail.count(), 0);
     assert.equal(await staffPage.evaluate(() => window.Clerk.session.id), staffSessionId);
-    await button(ownerPage, 'Refresh audit history').click();
-    for (const event of ['Workspace read access restricted', 'Workspace read access restored', 'Workspace access revoked']) {
-      await ownerPage.getByText(event, { exact: true }).waitFor();
-    }
-    console.log('PASS signed-in staging browser restriction, restore, revocation and audit display.');
   } else {
     assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
   }
@@ -919,6 +974,24 @@ try {
     event.scopeId === scopeId && event.action === 'workspace.scope.revoked');
   assert.equal(revokedEvents.length, 1);
   assert.equal(revokedEvents[0].actorId, owner.id);
+  if (browserFlow && !staffRemoval) {
+    await button(ownerPage, 'Refresh audit history').click();
+    const labels = {
+      'workspace.permission.restricted': 'Workspace read access restricted',
+      'workspace.permission.restored': 'Workspace read access restored',
+      'workspace.scope.revoked': 'Workspace access revoked'
+    };
+    const workspaceAudit = ownerPage.getByRole('listitem').filter({
+      has: ownerPage.getByText('Workspace ' + brand, { exact: true })
+    });
+    for (const event of [...scopedEvents, ...revokedEvents]) {
+      const entry = workspaceAudit.filter({
+        has: ownerPage.locator('time[datetime=' + JSON.stringify(event.occurredAt) + ']')
+      });
+      await entry.getByText(labels[event.action], { exact: true }).waitFor();
+    }
+    console.log('PASS signed-in staging browser restriction, restore, revocation and audit display.');
+  }
   assert.equal((await api(owner,path)).status,403);
   assert.equal((await api(staff, setupPath)).status, 403);
   if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
@@ -983,6 +1056,7 @@ try {
           delete from public.client_workspace_owners where brand_id='${customerBrand}' and provisioned_by_user_id='${marker}';
           delete from public.brands where id='${customerBrand}';
         ` : ''}
+        ${retryDispatch ? `delete from public.channel_message_inbox where brand_id='${brand}' and account_id='${brand}';` : ''}
         delete from public.brands where id='${brand}';`);
       console.log('Staging platform fixtures removed');
     }
