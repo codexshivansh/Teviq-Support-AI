@@ -429,3 +429,34 @@ Response:
 }
 ```
 
+
+## Staged Workspace Team API
+
+Use the [staging dashboard](https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app) and [staging backend](https://teviq-support-ai-staging.onrender.com). The routes require a Clerk Development session and the isolated Workspace Team gate. See the [role matrix](TEAM_ACCESS_ROLE_MATRIX.md) for resource and action permissions. A request may receive `403 workspace_access_denied` after a role, workspace, assignment or billing eligibility change even when its session is still valid.
+
+| Operation | Request | Scope |
+| --- | --- | --- |
+| Discover workspace memberships | `GET /api/workspace-team` | Signed-in subject. Active claims and memberships only |
+| View roster and seats | `GET /api/workspace-team/:brandId/members` | Current Owner |
+| Change a member's role or status | `PATCH /api/workspace-team/:brandId/members/:memberId/role` or `/status` | Current Owner. Body carries `role` or `status` |
+| Change delegated read access | `PUT /api/workspace-team/:brandId/members/:memberId/permissions/:permission` | Current Owner and effective Standard or Growth. Body carries `allowed` as true, false or null |
+| Issue, rotate or revoke an invitation | `POST /api/workspace-team/:brandId/invitations`, `POST /api/workspace-team/:brandId/invitations/:invitationId/resend`, or `DELETE /api/workspace-team/:brandId/invitations/:invitationId` | Current Owner. Pending reservations and active members share the seat limit |
+| Accept an invitation | `POST /api/workspace-team/invitations/accept` | Body carries `token`. Verified invited email and available, still-reserved seat required |
+| Read personal Team activity | `GET /api/workspace-team/activity?after=:eventId` | Exact recipient. Use `next` as the opaque cursor for the next page |
+| Acknowledge a Team update | `PUT /api/workspace-team/activity/:eventId/read` | Exact recipient. Repeated acknowledgment returns `204` |
+| Start or resolve a workspace ownership transfer | `POST /api/workspace-team/:brandId/ownership-transfers`, `POST /api/workspace-team/:brandId/ownership-transfers/:requestId/accept`, or `DELETE /api/workspace-team/:brandId/ownership-transfers/:requestId` | Exact participant with fresh session and transaction-time billing checks |
+| Test a customer question | `POST /api/chat/playground` | Owner or operational Admin. Body carries canonical `brandId`, `message` and optional `sessionToken`. Existing widget billing admission applies |
+| Read usage counters | `GET /api/ai-trial/:brandId` | Same permission as Analytics. Team response excludes provider cost and internal fields |
+
+## Staged Platform Team API
+
+The Platform Team gate is separate from Workspace Team. It requires a Clerk Development session from the authorized staging dashboard, verified platform membership and MFA. A staging platform identity needs an explicit, active workspace grant to read that workspace diagnostics or retry a saved reply.
+
+| Operation | Request | Scope |
+| --- | --- | --- |
+| Read platform profile or assigned workspaces | `GET /api/platform-team/me` or `GET /api/platform-team/workspaces` | Current platform member |
+| Read safe workspace setup and troubleshooting status | `GET /api/platform-team/workspaces/:brandId/setup` | Current platform member with exact grant. Role limits which fields are returned |
+| Queue a saved reply retry | `POST /api/platform-team/workspaces/:brandId/delivery-review/:eventId/retry` | Platform Owner with recent MFA and an exact workspace grant. Body requires `reason` and `confirmedNotDelivered: true` |
+| Read platform audit or manage grants | `GET /api/platform-team/audit`, `GET /api/platform-team/workspace-scopes`, `POST /api/platform-team/workspace-scopes` or `DELETE /api/platform-team/workspace-scopes/:scopeId` | Platform Owner. Writes require recent MFA |
+
+A delivery retry returns `202` with `status: "queued"`. Provider delivery is verified separately. Keep `404` for a disabled staging gate distinct from `403` for an authenticated request that lacks access.

@@ -169,3 +169,18 @@ Remaining hardening:
 - Add upload malware scanning before accepting documents from untrusted operators.
 - Add content sniffing so file bytes must match the declared extension/MIME type.
 - Add per-brand rate limits and billing-grade usage enforcement.
+
+## Staged Team access threat model
+
+Customer workspace membership, platform membership and provider identities are separate trust domains. A verified Clerk subject identifies the caller. Server-side workspace ownership, membership and explicit platform grants decide authority for the requested action. Support staff and workspace members have separate data scopes even when they share a Clerk account.
+
+| Risk | Control in staging | Verification or remaining gate |
+| --- | --- | --- |
+| Cross-workspace access or use of an old role | Resolve the current role against the exact requested workspace. Scope database reads and writes to the same workspace. Protected responses use private, no-store caching. | Hosted role change, workspace switching, direct API denial, and cache clearing are recorded in the Team tracker. |
+| Role loss while a sensitive write is in flight | Critical membership, assignment and review mutations recheck authority under the workspace lock. Platform retry rechecks the active grant and role against the target event. | Hosted delivery resolution contention verified denial after the role update committed. Hosted platform resend remains open. |
+| Privilege escalation via staff invitations or ownership transfer | Restrict inviter authority, check the intended verified identity, consume invitation credentials once, protect the current owner, and bind transfer acceptance to the exact nominee and fresh session. | Hosted synthetic invitation and protected transfer acceptance passed. Real platform owner provenance is a founder dependency. |
+| Provider payment evidence or historical payer reused as authority | Preserve stable payment and mandate references for reconciliation. Resolve current customer action authority from the owner claim. Grant access only from eligible verified billing state. | Synthetic billing lifecycle and hosted owner guards passed. Scheduled provider-effective renewal and downgrade remain open. |
+| Duplicate email or message delivery | Deduplicate audit-linked email intents, fence workers by lease and reuse stable provider idempotency keys. Retain signed delivery evidence separately from acceptance. Scoped resend requires explicit non-delivery confirmation and rejects recorded acceptance or previous retry. | Staging database and controlled transport acceptance passed. Actual Resend and Meta delivery remain open. |
+| Stale private content in the dashboard | Separate workspace/account context, revalidate protected views and clear prior data on authorization denial. | Hosted Analytics, AI usage, Knowledge and conversation tests cover observed revocation paths. Remaining platform and collaboration browser coverage stays tracked. |
+
+Use the [role matrix](TEAM_ACCESS_ROLE_MATRIX.md), [staged API contracts](API_DOCUMENTATION.md#staged-workspace-team-api) and [Team acceptance tracker](TEAM_ACCESS_IMPLEMENTATION.md) for release evidence. Production activation requires explicit founder approval.
