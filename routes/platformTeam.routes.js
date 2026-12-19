@@ -203,6 +203,32 @@ function createPlatformTeamRouter({
     }
   });
 
+  router.post("/workspaces/:brandId/delivery-review/:eventId/retry", requireRecentPlatformOwner, async (req, res) => {
+    const { brandId, eventId } = req.params;
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId) || !/^[1-9][0-9]{0,18}$/.test(eventId)
+        || BigInt(eventId) > 9223372036854775807n || reason.length < 10 || reason.length > 1000) {
+      return res.status(400).json({ error: "invalid_review" });
+    }
+    if (req.body?.confirmedNotDelivered !== true) {
+      return res.status(400).json({ error: "delivery_confirmation_required" });
+    }
+
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("retry_platform_workspace_reply", {
+        p_actor: req.auth.userId, p_brand_id: brandId, p_event_id: eventId, p_reason: reason
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === "denied") return res.status(403).json({ error: "platform_access_denied" });
+      if (data === "state_changed") return res.status(409).json({ error: "review_state_changed" });
+      if (data === "queued") return res.status(202).json({ status: "queued" });
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/member-counts", async (req, res) => {
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);

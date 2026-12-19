@@ -98,6 +98,7 @@ async function main() {
   let httpRole = "support_staff";
   let age = 0;
   let addressStatus = "verified";
+  let retryStatus = "queued";
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
     next();
@@ -111,6 +112,9 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
+      if (name === "retry_platform_workspace_reply") {
+        return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
+      }
       if (name === "read_platform_workspace_setup_status") {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
@@ -159,6 +163,28 @@ async function main() {
   await once(server, "listening");
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
+    const retry = (brand = "assigned", event = "11", confirmed = true) =>
+      fetch(`${base}/workspaces/${brand}/delivery-review/${event}/retry`, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ actor: "spoofed", reason: " Confirmed missing in provider history. ", confirmedNotDelivered: confirmed })
+      });
+    assert.equal((await retry()).status, 403);
+    httpRole = "platform_owner";
+    age = 10;
+    assert.equal((await retry()).status, 403);
+    age = 0;
+    assert.equal((await retry("assigned", "9223372036854775808")).status, 400);
+    assert.equal((await retry("assigned", "11", false)).status, 400);
+    assert.equal((await retry("unassigned")).status, 403);
+    const accepted = await retry();
+    assert.equal(accepted.status, 202);
+    assert.deepEqual(await accepted.json(), { status: "queued" });
+    assert.deepEqual(actorLookups.at(-1), { name: "retry_platform_workspace_reply", args: {
+      p_actor: "actor", p_brand_id: "assigned", p_event_id: "11", p_reason: "Confirmed missing in provider history."
+    } });
+    retryStatus = "state_changed";
+    assert.equal((await retry()).status, 409);
+    httpRole = "support_staff";
     const response = await fetch(`${base}/workspaces?after=prior&userId=spoofed`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get("cache-control"), "private, no-store");
