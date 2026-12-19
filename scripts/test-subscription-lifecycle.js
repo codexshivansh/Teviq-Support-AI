@@ -164,7 +164,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219001000_workspace_invitation_rate_limit.sql',
   '20261219002000_add_scoped_platform_onboarding_status.sql',
   '20261219004000_add_scoped_platform_subscription_support.sql',
-  '20261219005000_page_workspace_team_activity.sql'
+  '20261219005000_page_workspace_team_activity.sql',
+  '20261219194800_workspace_team_activity_access.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
