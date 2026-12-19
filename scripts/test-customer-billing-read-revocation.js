@@ -27,9 +27,7 @@ const rows = {
   billing_mandate_replacements: renewal,
   billing_subscription_payments: period,
   ai_credit_accounts: { available_subpaise: '125000000', reserved_subpaise: '0' },
-  ai_spending_policies: { daily_cap_subpaise: null, cycle_cap_subpaise: null, business_timezone: 'Asia/Kolkata' },
-  ai_usage_events: [{ id: 'usage', usage_day: '2026-12-06', channel: 'widget', status: 'completed', total_tokens: 12 }],
-  ai_wallet_reservations: []
+  ai_spending_policies: { daily_cap_subpaise: null, cycle_cap_subpaise: null, business_timezone: 'Asia/Kolkata' }
 };
 let workspaceOwner = 'payer';
 let pendingRead;
@@ -51,11 +49,8 @@ const db = {
       eq(key, value) { filters.set(key, value); return this; },
       order() { return this; },
       limit() { return this; },
-      gte() { return this; },
       lte() { return this; },
       gt() { return this; },
-      in() { return this; },
-      range() { return this; },
       is() { return this; },
       maybeSingle() { return this; },
       then(resolve, reject) {
@@ -80,6 +75,12 @@ const db = {
     if (name === 'recent_wallet_usage_alerts') {
       assert.equal(args.p_owner, 'payer', 'Wallet history retains the historical payer.');
       return Promise.resolve({ data: [], error: null });
+    }
+    if (name === 'read_wallet_usage_analytics') {
+      assert.deepEqual(args, {
+        p_brand: 'fixture', p_actor: workspaceOwner, p_from: '2026-12-06', p_to: '2026-12-07', p_team_scope: true
+      });
+      return read(name, { totalTokens: '12' });
     }
     throw new Error('Unexpected database operation: ' + name);
   }
@@ -125,7 +126,7 @@ billing.dependencies = () => ({
     ['/subscriptions/fixture/plan-change-quote?targetPlanId=standard-test-v1', 'billing_subscription_payments', ['quote', 'currency'], 'INR'],
     ['/subscriptions/fixture/spending-caps', 'ai_spending_policies', ['spendingCaps', 'business_timezone'], 'Asia/Kolkata'],
     ['/wallet/fixture/summary', 'ai_credit_accounts', ['wallet', 'balance', 'availableSubpaise'], '125000000'],
-    ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'ai_wallet_reservations', ['analytics', 'totalTokens'], '12'],
+    ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'totalTokens'], '12'],
     ['/subscriptions/fixture/renewal/recovery', 'provider_invoice', ['checkoutUrl'], recoveryUrl]
   ];
   try {

@@ -136,6 +136,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   }
  }
  await db.exec(fs.readFileSync('supabase/migrations/20261218201000_workspace_owner_claim_identity.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261219225200_read_wallet_usage_analytics.sql', 'utf8'));
+ await db.exec(fs.readFileSync('scripts/test-workspace-wallet-analytics.sql', 'utf8'));
+ console.log('PASS wallet analytics exact funding, tenant and owner scope, range, service-only access and inconsistent data rejection');
  await db.exec(fs.readFileSync('supabase/migrations/20261218202000_workspace_owner_spending_caps.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218203000_bind_wallet_alerts_to_current_owner.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218204000_workspace_owner_transfer_acceptance.sql', 'utf8'));
