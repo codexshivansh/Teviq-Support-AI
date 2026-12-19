@@ -340,3 +340,5 @@ Goal 2 workspace ownership transfer request, cancellation and acceptance now hav
 Goal 2 workspace lifecycle email coverage now includes invitation acceptance, revocation and expiry plus ownership transfer expiry. The isolated staging rollback verified scoped recipients and late-revocation precedence. Real provider delivery remains open under G2-03. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
 
 Goal 2 membership email worker and signed callback passed integration against isolated staging PostgREST with controlled provider transport. Cross-goal billing regression passed after restoring historical-schema coverage for the downgrade fixture. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
+
+Goal 2 legacy checkout guards passed local and hosted staging acceptance for current owner scope, cross-workspace denial and disabled legacy creation. Razorpay #22437699 still showed acknowledgment only in Gmail. [Goal 2 tracker](TEAM_ACCESS_IMPLEMENTATION.md)
