@@ -138,10 +138,43 @@ async function verifyFundedDispatch() {
   }
 }
 
+async function verifyPlatformRetryDispatch() {
+  const event = { id: 'retry', brand_id: 'brand', channel: 'instagram', customer_id: 'customer', account_id: 'account',
+    event_at: new Date().toISOString(), reply: 'Saved answer', platform_retry_scope_id: 'original-grant' };
+  for (const fundedDispatch of [true, false]) {
+    for (const platformRetryEnabled of [true, false]) {
+      let authorizationCalls=0;
+      let sends=0;
+      const adapter={
+        resolve: async () => ({ brandId: 'brand' }),
+        send: async () => { sends++; return {}; }
+      };
+      const worker=createChannelMessageWorker({
+        fundedDispatch, platformRetryEnabled, whatsapp: adapter, instagram: adapter,
+        checkAccess: async () => 'allowed',
+        processMessage: async () => { throw new Error('The saved platform retry must not regenerate'); },
+        inbox: {
+          authorizePlatformRetrySend: async (received, policy) => {
+            assert.equal(received,event);
+            assert.deepEqual(policy,{fundedDispatch,platformRetryEnabled});
+            authorizationCalls++;
+            return platformRetryEnabled ? new Date(Date.now()+1000).toISOString() : null;
+          },
+          transitionChannelMessage: async (_event, action) => assert.equal(action,'sent')
+        }
+      });
+      await worker.processEvent(event);
+      assert.equal(authorizationCalls,1);
+      assert.equal(sends,platformRetryEnabled?1:0);
+    }
+  }
+}
+
 (async()=>{
  await verifyAutomatedAccess();
  await verifyStagingGate();
  await verifyFundedDispatch();
+ await verifyPlatformRetryDispatch();
  const realNow=Date.now; const start=realNow(); let now=start; let sends=0; const transitions=[];
  Date.now=()=>now;
  try {

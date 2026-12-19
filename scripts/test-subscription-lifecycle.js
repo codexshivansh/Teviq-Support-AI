@@ -176,6 +176,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219002000_add_scoped_platform_onboarding_status.sql',
   '20261219004000_add_scoped_platform_subscription_support.sql',
   '20261219005000_page_workspace_team_activity.sql',
+  '0029_add_channel_inbox_review.sql',
+  '0041_allow_human_takeover_retry.sql',
+  '20261219007000_scope_platform_delivery_retry.sql',
+  '20261219232200_bind_platform_retry_to_dispatch_scope.sql',
   '20261219194800_workspace_team_activity_access.sql',
   '20261219203014_billing_renewal_charge_review_evidence.sql',
   '20261219210651_workspace_transfer_nominee_access.sql',
@@ -196,7 +200,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-workspace-invitation-expiry-activity.sql',  'test-platform-team-member-filter.sql',
   'test-platform-team-member-counts.sql',
   'test-workspace-invitation-rate-limit.sql',
-  'test-workspace-team-activity-pagination.sql'
+  'test-workspace-team-activity-pagination.sql',
+  'test-platform-delivery-retry-dispatch.sql'
  ]) {
   const sql = fs.readFileSync(`scripts/${fixture}`, 'utf8').replace(/^\\set ON_ERROR_STOP on\r?\n/, '');
   try {

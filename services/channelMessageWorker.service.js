@@ -3,7 +3,8 @@ const store = require('./channelMessageInbox.service');
 const { createBillingChannelCheck, stagedFundedUsageEnabled } = require('./billingAutomationAccess.service');
 
 function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram,
-  getHandoff = async () => ({ paused: false }), checkAccess, fundedDispatch = false, report = console.error }) {
+  getHandoff = async () => ({ paused: false }), checkAccess, fundedDispatch = false, platformRetryEnabled = false,
+  report = console.error }) {
   let running = false;
   async function canContinue(event, scope, starting) {
     if (!checkAccess) return true;
@@ -60,13 +61,17 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'reply_window_requires_review' });
         return;
       }
-      if (fundedDispatch) {
+      const platformRetry = event.platform_retry_scope_id != null;
+      if (fundedDispatch || platformRetry) {
         connection = await adapter.resolve(event.account_id);
         if (!connection || connection.brandId !== event.brand_id) {
           await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'connection_changed' });
           return;
         }
-        const sendBefore = await inbox.authorizeFundedChannelSend(event);
+        if (!fundedDispatch && !await canContinue(event, scope, false)) return;
+        const sendBefore = platformRetry
+          ? await inbox.authorizePlatformRetrySend(event, { fundedDispatch, platformRetryEnabled })
+          : await inbox.authorizeFundedChannelSend(event);
         if (sendBefore === null) return;
         const deadline = Date.parse(sendBefore);
         if (!Number.isFinite(deadline) || Date.now() >= deadline) {
@@ -118,7 +123,10 @@ function startChannelMessageWorker() {
     checkAccess = createBillingChannelCheck(db, process.env);
   }
   const fundedDispatch = Boolean(checkAccess) && stagedFundedUsageEnabled(process.env);
-  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess, fundedDispatch,
+  const platformRetryEnabled = process.env.NODE_ENV === 'staging' &&
+    process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co' &&
+    process.env.PLATFORM_TEAM_STAGING_ENABLED === 'true';
+  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess, fundedDispatch, platformRetryEnabled,
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({
