@@ -16,6 +16,7 @@ const finance = process.argv.includes('--finance');
 const wallet = process.argv.includes('--wallet-ledger');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
+const billingReviewRevocation = process.argv.includes('--billing-review-revocation');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const localAssets = process.argv.includes('--local-assets');
 assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
@@ -42,6 +43,7 @@ assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging 
 assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
 assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
+assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 const dashboardBuild = resolve(dashboard, 'dist');
 if (localAssets) {
   assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
@@ -155,7 +157,7 @@ async function configurePreview(page) {
     const request = route.request();
     const path = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/', '/platform/team', '/settings', '/sign-in', '/login'].includes(path)) {
+    if (request.isNavigationRequest() && ['/', '/platform/team', '/settings', '/sign-in', '/login', '/admin/billing-review'].includes(path)) {
       return route.fulfill({ path: resolve(dashboardBuild, 'index.html'), contentType: 'text/html' });
     }
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(path)) {
@@ -220,9 +222,11 @@ async function verifyTransferAudit() {
     assert.equal((await api(staff, '/owner-transfers/' + cancelled, 'DELETE')).status, 204);
   }
   const accepted = await request();
+  const billingTab = billingReviewRevocation ? await openOwnerBillingReview() : null;
   for (let replay = 0; replay < 2; replay++) {
     assert.equal((await api(staff, '/owner-transfers/' + accepted + '/accept', 'POST')).status, 204);
   }
+  if (billingTab) await billingTab.verifyRevocation();
   assert.equal((await api(owner, '/audit')).status, 403);
   const response = await api(staff, '/audit');
   assert.equal(response.status, 200);
@@ -258,6 +262,57 @@ async function verifyTransferAudit() {
     assert.equal(await owner.page.getByRole('heading', { name: 'Platform audit history' }).count(), 0);
   }
   console.log('PASS ownership request, cancellation, acceptance, replay, audit ordering and former-owner denial.');
+}
+
+async function openOwnerBillingReview() {
+  const page = await owner.page.context().newPage();
+  await configurePreview(page);
+  await page.addInitScript(() => {
+    let visibility = 'visible';
+    Object.defineProperty(document, 'visibilityState', { get: () => visibility });
+    window.setReviewVisibility = state => {
+      visibility = state;
+      document.dispatchEvent(new Event('visibilitychange'));
+    };
+  });
+  let reads = 0;
+  page.on('request', request => {
+    if (request.method() === 'GET' && request.url().startsWith(backend + '/api/admin/billing/')) reads++;
+  });
+  const scan = page.waitForResponse(response => response.url() === backend + '/api/admin/billing/issues');
+  await page.goto(origin + '/admin/billing-review');
+  const heading = page.getByRole('heading', { name: 'Billing review queue', exact: true });
+  await heading.waitFor();
+  const scanResponse = await scan;
+  assert.equal(scanResponse.status(), 200);
+  assert.match(scanResponse.headers()['cache-control'], /no-store/);
+  await page.getByText(/subscription issues across \d+ scanned subscriptions/).waitFor();
+  const sessionId = await page.evaluate(() => window.Clerk.session.id);
+  await page.getByLabel('Recharge ID or Razorpay payment ID').fill('pay_StagingFixtureOnly');
+  const originalReads = reads;
+  return {
+    async verifyRevocation() {
+      try {
+        await page.evaluate(() => {
+          window.setReviewVisibility('hidden');
+          window.setReviewVisibility('visible');
+        });
+        await page.getByRole('alert').getByText('Platform owner access is required.', { exact: true }).waitFor();
+        assert.equal(await heading.count(), 0);
+        assert.equal(await page.getByLabel('Recharge ID or Razorpay payment ID').count(), 0);
+        assert.equal(await page.evaluate(() => window.Clerk.session.id), sessionId);
+        assert.equal(reads, originalReads);
+        for (const path of ['/issues', '/wallet-recharge-issues', '/upgrade-reviews']) {
+          const denied = await api(owner, path, 'GET', undefined, backend, '/api/admin/billing');
+          assert.equal(denied.status, 403);
+          assert.match(denied.headers.get('cache-control'), /no-store/);
+        }
+        console.log('PASS hosted billing review tab-return after owner transfer, with same-session denial for all three queues.');
+      } finally {
+        await page.close();
+      }
+    }
+  };
 }
 
 async function verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId }) {
