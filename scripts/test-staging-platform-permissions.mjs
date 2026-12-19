@@ -13,11 +13,12 @@ const hosted = process.argv.includes('--hosted');
 const browserFlow = process.argv.includes('--browser');
 const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
+const wallet = process.argv.includes('--wallet-ledger');
 const assistant = process.argv.includes('--assistant');
 const transferAudit = process.argv.includes('--transfer-audit');
 const authoritySeparation = process.argv.includes('--authority-separation');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, supportActivity, assistant, transferAudit, authoritySeparation].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -40,6 +41,7 @@ const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 
 assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
 assert.ok(!localAssets || browserFlow, 'Local assets require the guarded browser flow.');
 assert.ok(!authoritySeparation || browserFlow, 'Verify authority separation in the signed-in browser.');
+assert.ok(!wallet || browserFlow, 'Verify the prepaid wallet ledger in the signed-in browser.');
 const dashboardBuild = resolve(dashboard, 'dist');
 if (localAssets) {
   assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
@@ -324,6 +326,56 @@ async function verifyIndependentAuthorities({ owner, staff, grant, setupPath, st
   }
 }
 
+async function verifyWalletLedger({ grant, staffSessionId, button }) {
+  const path = '/workspaces/' + brand + '/wallet-ledger';
+  sql(`update public.platform_team_members set role='platform_owner'
+    where user_id='${staff.id}' and verification_reference='${marker}' and role='technical_admin';`);
+  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'platform_owner' });
+  assert.equal((await api(staff, path)).status, 403);
+  assert.equal((await api(owner, path)).status, 403);
+  const peerGrant = await api(owner, '/workspace-scopes', 'POST', { ...grant, evidenceReference: marker + '-wallet' });
+  assert.equal(peerGrant.status, 201);
+  const { scopeId } = await peerGrant.json();
+
+  const walletRead = await api(staff, path);
+  assert.equal(walletRead.status, 200);
+  assert.equal(walletRead.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await walletRead.json(), {
+    brandId: brand, currency: 'INR', availableSubpaise: '124360000', reservedSubpaise: '100003',
+    depositsSubpaise: '125500000', usageSubpaise: '-250003', refundsSubpaise: '-800000',
+    correctionsSubpaise: '10006'
+  });
+  assert.equal((await api(staff, '/workspaces/' + brand + '-other/wallet-ledger')).status, 403);
+
+  const { page } = staff;
+  await page.setViewportSize({ width: 320, height: 740 });
+  await page.goto(origin + '/platform/team');
+  await button(page, 'View setup status').click();
+  await button(page, 'View prepaid wallet ledger').click();
+  const panel = page.getByRole('region', { name: 'Prepaid wallet ledger', exact: true });
+  for (const displayed of ['₹124.360000', '₹0.100003', '₹125.500000', '−₹0.250003', '−₹0.800000', '₹0.010006']) {
+    await panel.getByText(displayed, { exact: true }).waitFor();
+  }
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  assert.ok((await audit.json()).events.some(event => event.action === 'workspace.wallet_ledger.read'
+    && event.scopeId === scopeId && event.actorId === staff.id && event.brandId === brand));
+
+  assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
+  assert.equal((await api(staff, path)).status, 403);
+  await panel.waitFor({ state: 'detached', timeout: 42000 });
+  await page.getByText('No workspace grants are active.', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), staffSessionId);
+  sql(`do $$ begin
+    if not exists(select from public.ai_credit_accounts where brand_id='${brand}'
+        and available_subpaise=124360000 and reserved_subpaise=100003)
+      or (select count(*) from public.ai_credit_ledger where brand_id='${brand}')<>4
+    then raise exception 'Wallet ledger read changed staged financial records'; end if;
+  end $$;`);
+  console.log('PASS scoped wallet ledger, exact credit totals, owner audit and same-session grant revocation.');
+}
+
 const express = requireBackend('express');
 const app = express();
 process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
@@ -374,6 +426,13 @@ try {
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
     ${finance ? ledgerFixture : ''}
+    ${wallet ? `insert into public.ai_credit_accounts(brand_id,available_subpaise,reserved_subpaise)
+       values ('${brand}',124360000,100003);
+      insert into public.ai_credit_ledger(id,brand_id,entry_type,amount_subpaise,reference)
+       values (gen_random_uuid(),'${brand}','deposit',125500000,'wallet-fixture-deposit'),
+        (gen_random_uuid(),'${brand}','usage',-250003,'wallet-fixture-usage'),
+        (gen_random_uuid(),'${brand}','refund',-800000,'wallet-fixture-refund'),
+        (gen_random_uuid(),'${brand}','correction',10006,'wallet-fixture-correction');` : ''}
     ${authoritySeparation ? `
       insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${customerBrand}','Synthetic Customer Team','fashion','English',true);
@@ -422,6 +481,7 @@ try {
   assert.equal(grantResponse.status, 201);
   const { scopeId } = await grantResponse.json();
   assert.match(scopeId, /^[0-9a-f-]{36}$/i);
+  if (wallet) assert.equal((await api(staff, '/workspaces/' + brand + '/wallet-ledger')).status, 403);
   const validateDirectory = account => api(account, '/workspaces/revalidate', 'POST', {
     brandIds: [brand, brand + '-unassigned']
   });
@@ -613,6 +673,7 @@ try {
   }
   if (transferAudit) await verifyTransferAudit();
   if (authoritySeparation) await verifyIndependentAuthorities({ owner, staff, grant, setupPath, staffSessionId });
+  if (wallet) await verifyWalletLedger({ grant, staffSessionId, button });
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
@@ -634,6 +695,8 @@ try {
         delete from public.platform_team_members where user_id='${staff.id}' and verification_reference='${marker}';
         delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
         ${supportActivity ? `delete from public.chat_logs where brand_id='${brand}';` : ''}
+        ${wallet ? `delete from public.ai_credit_ledger where brand_id='${brand}';
+          delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
         ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}

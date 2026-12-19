@@ -151,6 +151,13 @@ async function main() {
           netPostedPaise: "1"
         } : null };
       }
+      if (name === "read_platform_wallet_ledger") {
+        if (!["assigned", "inconsistent"].includes(args.p_brand_id)) return { data: null };
+        return { data: { brandId: args.p_brand_id, currency: "INR", availableSubpaise: "9007199254740993",
+          reservedSubpaise: args.p_brand_id === "inconsistent" ? "-1" : "233001",
+          depositsSubpaise: "10009007199254740995", usageSubpaise: "-260009", refundsSubpaise: "-81001",
+          correctionsSubpaise: "55006", reference: "fixture-secret" } };
+      }
       if (name === "read_platform_workspace_setup_status") {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", name: "Assigned", scopeExpiresAt: "2030-01-01T00:00:00Z",
@@ -359,6 +366,27 @@ async function main() {
     }
     assert.equal((await fetch(`${base}/workspaces/unassigned/subscription-finance`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/inconsistent/subscription-finance`)).status, 503);
+    const walletLedgerUrl = `${base}/workspaces/assigned/wallet-ledger`;
+    for (const role of ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]) {
+      httpRole = role;
+      const count = actorLookups.length;
+      assert.equal((await fetch(walletLedgerUrl)).status, 403);
+      assert.equal(actorLookups.slice(count).some(call => call.name === "read_platform_wallet_ledger"), false);
+    }
+    httpRole = "platform_owner";
+    const walletLedger = await fetch(walletLedgerUrl + "?actor=spoofed");
+    assert.equal(walletLedger.status, 200);
+    assert.equal(walletLedger.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await walletLedger.json(), {
+      brandId: "assigned", currency: "INR", availableSubpaise: "9007199254740993",
+      reservedSubpaise: "233001", depositsSubpaise: "10009007199254740995", usageSubpaise: "-260009",
+      refundsSubpaise: "-81001", correctionsSubpaise: "55006"
+    });
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "read_platform_wallet_ledger", args: { p_actor: "actor", p_brand_id: "assigned" }
+    });
+    assert.equal((await fetch(`${base}/workspaces/unassigned/wallet-ledger`)).status, 403);
+    assert.equal((await fetch(`${base}/workspaces/inconsistent/wallet-ledger`)).status, 503);
     const assistantUrl = `${base}/workspaces/assigned/assistant-settings`;
     const updateAssistant = (input, url = assistantUrl) => fetch(url, {
       method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify(input)

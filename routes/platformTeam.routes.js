@@ -288,6 +288,36 @@ function createPlatformTeamRouter({
     }
   });
 
+  router.get("/workspaces/:brandId/wallet-ledger", async (req, res) => {
+    const { brandId } = req.params;
+    if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {
+      return res.status(400).json({ error: "invalid_workspace_id" });
+    }
+    if (req.platformTeamRole !== "platform_owner") {
+      return res.status(403).json({ error: "platform_access_denied" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_platform_wallet_ledger", {
+        p_actor: req.auth.userId, p_brand_id: brandId
+      });
+      if (!error && data === null) return res.status(403).json({ error: "platform_access_denied" });
+      const { currency, availableSubpaise, reservedSubpaise, depositsSubpaise, usageSubpaise,
+        refundsSubpaise, correctionsSubpaise } = data ?? {};
+      if (error || data?.brandId !== brandId || currency !== "INR" ||
+          ![availableSubpaise, reservedSubpaise].every(value =>
+            typeof value === "string" && unsignedAmountPattern.test(value)) ||
+          ![depositsSubpaise, usageSubpaise, refundsSubpaise, correctionsSubpaise].every(value =>
+            typeof value === "string" && /^(0|-?[1-9][0-9]{0,37})$/.test(value))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ brandId, currency, availableSubpaise, reservedSubpaise, depositsSubpaise,
+        usageSubpaise, refundsSubpaise, correctionsSubpaise });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.post("/workspaces/:brandId/delivery-review/:eventId/retry", requireRecentPlatformOwner, async (req, res) => {
     const { brandId, eventId } = req.params;
     const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
