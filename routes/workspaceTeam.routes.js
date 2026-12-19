@@ -224,27 +224,22 @@ function createWorkspaceTeamRouter({
     res.set("Cache-Control", "private, no-store");
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
-      const { data, error } = await db.rpc("workspace_transfer_billing_blockers", {
-        p_brand: req.params.brandId, p_actor: req.auth.userId
-      });
-      if (error) return res.status(503).json({ error: "workspace_access_unavailable" });
-      if (data === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
-      if (data.length > 0) return res.json({ blockers: data });
       const billing = require("../services/subscriptionBilling.service");
       const args = { p_brand: req.params.brandId, p_actor: req.auth.userId };
-      const readSnapshot = () => billing.result(db.rpc("workspace_transfer_billing_snapshot", args));
-      const snapshot = await readSnapshot();
+      const readAdvisory = () => billing.result(db.rpc("workspace_transfer_billing_advisory", args));
+      const current = await readAdvisory();
+      if (!current) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      if (current.blockers.length > 0) return res.json({ blockers: current.blockers });
+      const { snapshot } = current;
       if (!snapshot) return res.json({ blockers: [] });
       const { verifyTransferMandateClosure } = require("../services/billingFinancialEvidence.service");
       const closed = await verifyTransferMandateClosure({
         subscription: snapshot.subscription, db, gateway: billing.dependencies().gateway, result: billing.result
       });
-      const [latest, blockers] = await Promise.all([
-        readSnapshot(), billing.result(db.rpc("workspace_transfer_billing_blockers", args))
-      ]);
-      if (blockers === null) return res.status(403).json({ error: "workspace_transfer_unavailable" });
-      if (blockers.length > 0) return res.json({ blockers });
-      if (latest?.fingerprint !== snapshot.fingerprint) {
+      const latest = await readAdvisory();
+      if (!latest) return res.status(403).json({ error: "workspace_transfer_unavailable" });
+      if (latest.blockers.length > 0) return res.json({ blockers: latest.blockers });
+      if (latest.snapshot?.fingerprint !== snapshot.fingerprint) {
         return res.json({ blockers: ["subscription_billing_state_changed"] });
       }
       return res.json({ blockers: closed ? [] : ["subscription_provider_closure_unverified"] });

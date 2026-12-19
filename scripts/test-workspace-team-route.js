@@ -50,6 +50,8 @@ async function main() {
   let calls = 0;
   let rpcUnavailable = false;
   let transferContext = null;
+  let transferAdvisory = null;
+  let advisoryReads = [];
   let acceptedTransfers = 0;
   const app = express();
   app.use(express.json());
@@ -121,6 +123,11 @@ async function main() {
             changes: { before: { replyTone: "default", salesLanguage: "English", extra: "fixture-secret" },
               after: { replyTone: "friendly", salesLanguage: "English" } }
           }] };
+        }
+        if (name === "workspace_transfer_billing_advisory") {
+          assert.deepEqual(Object.keys(args).sort(), ["p_actor", "p_brand"]);
+          assert.equal(args.p_actor, "transfer-recipient");
+          return { data: args.p_brand === "owned" ? (advisoryReads.length ? advisoryReads.shift() : transferAdvisory) : null };
         }
         if (name === "workspace_transfer_acceptance_context") {
           assert.equal(args.p_actor, "transfer-recipient");
@@ -426,6 +433,49 @@ async function main() {
     assert.deepEqual(await accepted.json(), { accepted: true });
     assert.deepEqual(await (await accept("owned")).json(), { accepted: true });
     assert.equal(acceptedTransfers, 1);
+
+    const billingAdvisory = (brand, transferHeaders = { "x-test-session": "clerk", "x-transfer-session": "true" }) =>
+      fetch(new URL(`/api/workspace-team/${brand}/ownership-transfers/billing-blockers?actor=forged`, url),
+        { headers: transferHeaders });
+    assert.equal((await billingAdvisory("unowned")).status, 404);
+    assert.equal((await billingAdvisory("owned", headers)).status, 403);
+    assert.equal((await billingAdvisory("owned")).status, 403);
+    transferAdvisory = { blockers: ["subscription_payment_review"], snapshot: { private: "fixture-provider-reference" } };
+    const held = await billingAdvisory("owned");
+    assert.equal(held.status, 200);
+    assert.equal(held.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await held.json(), { blockers: ["subscription_payment_review"] });
+    transferAdvisory = { blockers: [], snapshot: null };
+    const clear = await billingAdvisory("owned");
+    assert.equal(clear.status, 200);
+    assert.deepEqual(await clear.json(), { blockers: [] });
+    const billing = require("../services/subscriptionBilling.service");
+    const evidence = require("../services/billingFinancialEvidence.service");
+    const dependencies = billing.dependencies;
+    const verifyClosure = evidence.verifyTransferMandateClosure;
+    try {
+      let closureVerified = true;
+      const snapshot = { fingerprint: "before", subscription: { id: "synthetic-subscription" } };
+      billing.dependencies = () => ({ gateway: {} });
+      evidence.verifyTransferMandateClosure = async ({ subscription }) => {
+        assert.deepEqual(subscription, snapshot.subscription);
+        return closureVerified;
+      };
+      advisoryReads = [{ blockers: [], snapshot }, null];
+      assert.equal((await billingAdvisory("owned")).status, 403);
+      advisoryReads = [{ blockers: [], snapshot }, { blockers: [], snapshot: { ...snapshot, fingerprint: "after" } }];
+      const changed = await billingAdvisory("owned");
+      assert.equal(changed.status, 200);
+      assert.deepEqual(await changed.json(), { blockers: ["subscription_billing_state_changed"] });
+      closureVerified = false;
+      advisoryReads = [{ blockers: [], snapshot }, { blockers: [], snapshot }];
+      const unresolved = await billingAdvisory("owned");
+      assert.equal(unresolved.status, 200);
+      assert.deepEqual(await unresolved.json(), { blockers: ["subscription_provider_closure_unverified"] });
+    } finally {
+      billing.dependencies = dependencies;
+      evidence.verifyTransferMandateClosure = verifyClosure;
+    }
 
     const assistantUrl = new URL("/api/workspace-team/owned/assistant-settings?actor=spoofed", url);
     const assistant = await fetch(assistantUrl, { headers: { "x-test-session": "clerk" } });

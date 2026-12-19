@@ -167,7 +167,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219005000_page_workspace_team_activity.sql',
   '20261219194800_workspace_team_activity_access.sql',
   '20261219203014_billing_renewal_charge_review_evidence.sql',
-  '20261219210651_workspace_transfer_nominee_access.sql'
+  '20261219210651_workspace_transfer_nominee_access.sql',
+  '20261219213042_snapshot_workspace_transfer_billing_advisory.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -226,10 +227,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await acceptTransfer('transfer-test','transfer-successor'),'billing_handoff_required');
  const billingBlockers=async actor=>(await db.query(
   "select workspace_transfer_billing_blockers('transfer-test',$1) as blockers",[actor])).rows[0].blockers;
+ const billingAdvisory=async actor=>(await db.query(
+  "select workspace_transfer_billing_advisory('transfer-test',$1) as advisory",[actor])).rows[0].advisory;
  assert.equal(await billingBlockers('transfer-successor'),null);
  assert.deepEqual(await billingBlockers('transfer-original'),['checkout_unresolved']);
+ assert.equal(await billingAdvisory('transfer-successor'),null);
+ assert.deepEqual(await billingAdvisory('transfer-original'),{blockers:['checkout_unresolved'],snapshot:null});
 
  await db.exec('rollback to savepoint transfer_billing_handoff; release savepoint transfer_billing_handoff');
+ assert.deepEqual(await billingAdvisory('transfer-original'),{blockers:[],snapshot:null});
  await db.exec(`savepoint paid_transfer_acceptance;
    insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
      provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,
@@ -244,6 +250,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    "select accept_workspace_ownership_transfer('transfer-test','transfer-successor',$1,$2,$3) as outcome",
    [transferId,fingerprint,checkedAt])).rows[0].outcome;
  const digestBeforeChange=await paidDigest();
+ const ownerAdvisory=await billingAdvisory('transfer-original');
+ assert.deepEqual(ownerAdvisory.blockers,[]);
+ assert.equal(ownerAdvisory.snapshot.fingerprint,digestBeforeChange);
  const transferContext=async (brand,actor)=>(await db.query(
    'select workspace_transfer_acceptance_context($1,$2,$3) as context',[brand,actor,transferId])).rows[0].context;
  assert.equal(await transferContext('transfer-test','transfer-original'),null);
@@ -261,6 +270,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await acceptPaid(freshDigest,checkedAt),'billing_handoff_required');
  await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='transfer-test'");
  assert.equal(await acceptPaid(freshDigest,checkedAt),'accepted');
+ assert.equal(await billingAdvisory('transfer-original'),null);
+ assert.equal((await db.query(`select has_function_privilege('authenticated',
+  'public.workspace_transfer_billing_advisory(text,text)','execute') as allowed`)).rows[0].allowed,false);
  assert.deepEqual(await transferContext('transfer-test','transfer-successor'),{accepted:true});
  assert.deepEqual(await listTransfers('transfer-successor'),[]);
  assert.equal((await db.query(`select has_function_privilege('authenticated',
