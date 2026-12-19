@@ -10,6 +10,8 @@ const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 assert.ok(dashboard && process.env.VERCEL_OIDC_TOKEN, 'Use a dashboard checkout and its Preview OIDC token.');
 const hosted = process.argv.includes('--hosted');
+const browserFlow = process.argv.includes('--browser');
+assert.ok(!browserFlow || hosted, 'The browser flow requires the hosted staging API.');
 const requireBackend = createRequire(repo + '/package.json');
 const { chromium } = createRequire(dashboard + '/package.json')('playwright');
 const env = requireBackend('dotenv').parse(readFileSync(repo + '/.env.staging'));
@@ -20,7 +22,6 @@ const db = new URL(env.DATABASE_URL);
 const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
 const tag = randomUUID().slice(0, 8);
 const marker = 'synthetic-platform-permissions-' + tag;
-const scopeId = randomUUID();
 const brand = 'qa-platform-scope-' + tag;
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
 const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
@@ -117,6 +118,11 @@ async function enroll(email) {
   const user = await clerk('/users/' + account.id);
   assert.ok(user.email_addresses.some(item => item.email_address === email));
   assert.equal(user.totp_enabled, false);
+  if (hosted) {
+    const withoutMfa = await api(account, '/me');
+    assert.equal(withoutMfa.status, 403);
+    assert.equal((await withoutMfa.json()).error, 'platform_mfa_required');
+  }
   const secret = await page.evaluate(async () => (await window.Clerk.user.createTOTP()).secret);
   const enrollment = period();
   await page.evaluate(value => window.Clerk.user.verifyTOTP({ code: value }), code(secret));
@@ -162,6 +168,13 @@ try {
   } else {
     assert.equal(deployedGate.status, 404, 'Expected existing hosted Platform Team gate off in local-router mode.');
   }
+  if (browserFlow) {
+    for (const { page } of [owner, staff]) {
+      await page.goto(origin + '/platform/team');
+      await page.getByRole('heading', { name: 'Platform team', exact: true }).waitFor({ timeout: 15000 })
+        .catch(error => { throw Error('The deployed staging Preview did not render Platform Team.', { cause: error }); });
+    }
+  }
   sql(`
     do $$ begin
       if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
@@ -171,31 +184,94 @@ try {
              ('${staff.id}','technical_admin','active','${marker}','${marker}',now());
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
-    insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
-      values ('${scopeId}','${staff.id}','${brand}','${owner.id}','${marker}',now(),now()+interval '1 hour');
   `);
   seeded = true;
+  assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
+  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'technical_admin' });
+  const mfaPath = '/members/' + staff.id + '/mfa';
+  assert.equal((await api(staff, mfaPath)).status, 403);
+  const mfaResponse = await api(owner, mfaPath);
+  assert.equal(mfaResponse.status, 200);
+  assert.deepEqual(await mfaResponse.json(), { enrolled: true });
+  assert.equal(mfaResponse.headers.get('cache-control'), 'private, no-store');
+  console.log('Verified the exact staff MFA status and owner-only access');
+  const setupPath = '/workspaces/' + brand + '/setup';
+  assert.equal((await api(staff, setupPath)).status, 403);
+  const grant = {
+    memberId: staff.id, brandId: brand,
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), evidenceReference: marker
+  };
+  assert.equal((await api(staff, '/workspace-scopes', 'POST', grant)).status, 403);
+  const grantResponse = await api(owner, '/workspace-scopes', 'POST', grant);
+  assert.equal(grantResponse.status, 201);
+  const { scopeId } = await grantResponse.json();
+  assert.match(scopeId, /^[0-9a-f-]{36}$/i);
   const path = '/workspace-scopes/'+scopeId+'/permissions';
   assert.equal((await api(staff,path)).status,403);
   assert.deepEqual(await (await api(owner,path)).json(),{eligible:['inbox_review'],restricted:[]});
   const readSetup = async () => {
-    const response = await api(staff,'/workspaces/'+brand+'/setup');
+    const response = await api(staff, setupPath);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.status,200);
     return response.json();
   };
+  const ownerPage = owner.page;
+  const staffPage = staff.page;
+  const button = (page, name) => page.getByRole('button', { name, exact: true });
+  if (browserFlow) {
+    for (const page of [ownerPage, staffPage]) {
+      await page.goto(origin + '/platform/team');
+      await page.getByRole('heading', { name: 'Platform team', exact: true }).waitFor({ timeout: 15000 });
+    }
+    await button(staffPage, 'View setup status').click();
+    await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
+    const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
+    await button(grantRow, 'Manage permissions').click();
+  }
+  const setRestriction = async restricted => {
+    if (browserFlow) {
+      await button(ownerPage, restricted ? 'Restrict Inbox diagnostics' : 'Restore Inbox diagnostics').click();
+      await button(ownerPage, restricted ? 'Restore Inbox diagnostics' : 'Restrict Inbox diagnostics').waitFor();
+    } else {
+      assert.equal((await api(owner, path + '/inbox_review', 'PUT', { restricted })).status, 204);
+    }
+  };
   assert.ok('inboxReview' in await readSetup());
-  assert.equal((await api(owner,path+'/inbox_review','PUT',{restricted:true})).status,204);
+  await setRestriction(true);
   assert.ok(!('inboxReview' in await readSetup()));
-  assert.equal((await api(owner,path+'/inbox_review','PUT',{restricted:false})).status,204);
+  await setRestriction(false);
   assert.ok('inboxReview' in await readSetup());
   const audit = await api(owner,'/audit');
   assert.equal(audit.status,200);
   const scopedEvents = (await audit.json()).events.filter(event=>event.scopeId===scopeId && event.permission==='inbox_review');
   assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
     ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
-  sql(`update public.platform_team_workspace_scopes set revoked_at=now() where id='${scopeId}';`);
+  assert.equal((await api(staff, '/workspace-scopes/' + scopeId, 'DELETE')).status, 403);
+  if (browserFlow) {
+    const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand, has: button(ownerPage, 'Select for revocation') });
+    await button(grantRow, 'Select for revocation').click();
+    assert.equal(await ownerPage.getByLabel('Grant ID', { exact: true }).inputValue(), scopeId);
+    await button(ownerPage, 'Revoke grant').click();
+    await grantRow.waitFor({ state: 'detached' });
+    await button(staffPage, 'Refresh setup status').click();
+    await staffPage.getByRole('alert').filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
+    assert.equal(await staffPage.getByText('Installation unconfirmed', { exact: true }).count(), 0);
+    await button(ownerPage, 'Refresh audit history').click();
+    for (const event of ['Workspace read access restricted', 'Workspace read access restored', 'Workspace access revoked']) {
+      await ownerPage.getByText(event, { exact: true }).waitFor();
+    }
+    console.log('PASS signed-in staging browser restriction, restore, revocation and audit display.');
+  } else {
+    assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
+  }
+  const afterRevocation = await api(owner, '/audit');
+  assert.equal(afterRevocation.status, 200);
+  const revokedEvents = (await afterRevocation.json()).events.filter(event =>
+    event.scopeId === scopeId && event.action === 'workspace.scope.revoked');
+  assert.equal(revokedEvents.length, 1);
+  assert.equal(revokedEvents[0].actorId, owner.id);
   assert.equal((await api(owner,path)).status,403);
-  assert.equal((await api(staff,'/workspaces/'+brand+'/setup')).status,403);
+  assert.equal((await api(staff, setupPath)).status, 403);
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
