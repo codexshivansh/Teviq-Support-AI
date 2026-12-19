@@ -99,6 +99,7 @@ async function main() {
   let age = 0;
   let addressStatus = "verified";
   let retryStatus = "queued";
+  let permissionOptions = { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] };
   app.use((req, _res, next) => {
     req.auth = { userId: "actor", sessionId: "session", sessionType: "clerk", claims: { ...claims, fva: [age, age], iat: Math.floor(Date.now() / 1000) } };
     next();
@@ -112,7 +113,7 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
-      if (name === "list_platform_workspace_read_restrictions") return { data: { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] } };
+      if (name === "list_platform_workspace_read_restrictions") return { data: permissionOptions };
       if (name === "set_platform_workspace_read_restriction") return { data: args.p_permission === "onboarding" };
       if (name === "retry_platform_workspace_reply") {
         return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
@@ -196,7 +197,17 @@ async function main() {
     assert.equal((await fetch(permissions)).status, 403);
     assert.equal((await update("onboarding", true)).status, 403);
     httpRole = "platform_owner";
-    assert.deepEqual(await (await fetch(permissions)).json(), { restricted: ["onboarding"], eligible: ["onboarding", "subscription_support"] });
+    const optionsResponse = await fetch(permissions);
+    assert.equal(optionsResponse.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await optionsResponse.json(), permissionOptions);
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "list_platform_workspace_read_restrictions",
+      args: { p_actor: "actor", p_scope_id: permissionScopeId }
+    });
+    permissionOptions = null;
+    assert.equal((await fetch(permissions)).status, 403);
+    permissionOptions = { restricted: [], eligible: ["refunds"] };
+    assert.equal((await fetch(permissions)).status, 503);
     age = 10;
     assert.equal((await update("onboarding", true)).status, 403);
     age = 0;
