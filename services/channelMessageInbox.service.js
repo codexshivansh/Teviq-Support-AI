@@ -59,6 +59,12 @@ async function transitionChannelMessage(event, action, values = {}) {
   if (changed !== true) throw new Error('channel_inbox_ownership_lost');
 }
 
+async function authorizeFundedChannelSend(event) {
+  return rest('rpc/authorize_funded_channel_send', {
+    method: 'POST', body: JSON.stringify({ p_id: event.id, p_worker_id: event.worker_id })
+  });
+}
+
 async function listChannelMessageReviews(brandId, before) {
   const query = new URLSearchParams({ brand_id: `eq.${brandId}`, status: 'eq.needs_review',
     select: 'id::text,channel,customer_id,message,reply,event_at,error_code,updated_at', order: 'id.desc', limit: '51' });
@@ -118,4 +124,4 @@ async function listProviderMessageStatuses(brandId, channel, messageIds) {
   return rows;
 }
 
-module.exports = { enqueueChannelMessages, claimChannelMessage, transitionChannelMessage, listChannelMessageReviews, reviewChannelMessage, resolveWorkspaceChannelMessage, applyProviderMessageStatus, recordProviderMessageAccepted, linkProviderMessageToLatestChatLog, listProviderMessageStatuses };
+module.exports = { enqueueChannelMessages, claimChannelMessage, transitionChannelMessage, authorizeFundedChannelSend, listChannelMessageReviews, reviewChannelMessage, resolveWorkspaceChannelMessage, applyProviderMessageStatus, recordProviderMessageAccepted, linkProviderMessageToLatestChatLog, listProviderMessageStatuses };

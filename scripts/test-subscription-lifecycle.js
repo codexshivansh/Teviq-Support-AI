@@ -156,6 +156,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/0028_add_channel_message_inbox.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261219231300_authorize_funded_channel_send.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-workspace-funded-channel-send.sql','utf8'));
+ console.log('PASS funded messaging dispatch ownership, paid and grace cutoffs, human takeover and saved-reply delivery');
  for (const migration of [
   '20261218221000_platform_team_audit_directory.sql',
   '20261218222000_platform_team_invitations.sql',

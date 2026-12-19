@@ -29,12 +29,24 @@ function createBillingChannelCheck(db, env) {
   };
 }
 
-function createWidgetBillingCheck(env = process.env) {
+function createWidgetBillingAccess(env = process.env) {
   if (env.BILLING_TEST_ENABLED !== 'true' || !stagedFundedUsageEnabled(env)) return null;
   const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(5000) }) }
   });
-  return createBillingChannelCheck(db, env);
+  const check = createBillingChannelCheck(db, env);
+  return {
+    admit: scope => check(scope, true),
+    async deliveryDeadline({ brandId, channel }) {
+      const { data, error } = await db.rpc('funded_reply_delivery_deadline', { p_brand: brandId, p_channel: channel });
+      if (error) throw error;
+      if (data === null) return null;
+      if (data === 'infinity') return Infinity;
+      const deadline = Date.parse(data);
+      if (!Number.isFinite(deadline)) throw new Error('Invalid reply deadline');
+      return deadline;
+    }
+  };
 }
 
-module.exports = { createBillingChannelCheck, createWidgetBillingCheck };
+module.exports = { createBillingChannelCheck, createWidgetBillingAccess, stagedFundedUsageEnabled };

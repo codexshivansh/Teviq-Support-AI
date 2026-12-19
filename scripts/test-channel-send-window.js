@@ -85,9 +85,63 @@ async function verifyStagingGate() {
   ]);
 }
 
+async function verifyFundedDispatch() {
+  for (const channel of ['whatsapp', 'instagram']) {
+    const now = Date.now();
+    for (const outcome of ['expired', 'denied', 'generated_denied', 'connection_changed', 'unavailable', 'allowed']) {
+      const event = { id: 'saved', brand_id: 'brand', channel, customer_id: 'customer', account_id: 'account',
+        event_at: new Date(now).toISOString(), reply: outcome === 'generated_denied' ? null : 'Saved answer' };
+      const transitions = [];
+      let sends = 0;
+      let claims = 0;
+      let lookups = 0;
+      let generated = 0;
+      const adapter = {
+        resolve: async () => {
+          lookups++;
+          return { brandId: lookups === 2 && outcome === 'connection_changed' ? 'different-brand' : 'brand', lookup: lookups };
+        },
+        send: async (message, connection, reply) => {
+          assert.equal(message, event);
+          assert.equal(reply, event.reply);
+          assert.equal(connection.lookup, 2);
+          sends++;
+          return {};
+        }
+      };
+      const worker = createChannelMessageWorker({
+        fundedDispatch: true, whatsapp: adapter, instagram: adapter, report: () => {},
+        processMessage: async () => { generated++; return { reply: 'Newly generated answer' }; },
+        checkAccess: async (_scope, starting) => { assert.equal(starting, true); return 'allowed'; },
+        inbox: {
+          authorizeFundedChannelSend: async message => {
+            assert.equal(message, event);
+            claims++;
+            if (outcome === 'unavailable') throw new Error('Database response unavailable');
+            if (outcome === 'denied' || outcome === 'generated_denied') return null;
+            return new Date(outcome === 'expired' ? now - 1 : Date.now() + 1000).toISOString();
+          },
+          transitionChannelMessage: async (_message, status, details) => transitions.push({ status, details })
+        }
+      });
+      await worker.processEvent(event);
+      assert.equal(claims, outcome === 'connection_changed' ? 0 : 1);
+      assert.equal(sends, outcome === 'allowed' ? 1 : 0);
+      assert.equal(generated, outcome === 'generated_denied' ? 1 : 0);
+      if (outcome === 'allowed') assert.equal(transitions.at(-1)?.status, 'sent');
+      if (outcome === 'denied') assert.deepEqual(transitions, []);
+      if (outcome === 'generated_denied') assert.deepEqual(transitions, [{ status: 'ready', details: { reply: 'Newly generated answer' } }]);
+      if (outcome === 'expired') assert.equal(transitions.at(-1)?.details.errorCode, 'dispatch_deadline_expired');
+      if (outcome === 'connection_changed') assert.equal(transitions.at(-1)?.details.errorCode, 'connection_changed');
+      if (outcome === 'unavailable') assert.equal(transitions.at(-1)?.details.errorCode, 'processing_or_delivery_uncertain');
+    }
+  }
+}
+
 (async()=>{
  await verifyAutomatedAccess();
  await verifyStagingGate();
+ await verifyFundedDispatch();
  const realNow=Date.now; const start=realNow(); let now=start; let sends=0; const transitions=[];
  Date.now=()=>now;
  try {

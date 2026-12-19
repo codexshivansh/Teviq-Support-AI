@@ -4,7 +4,7 @@ const { resolveWidgetSession, resolvePlaygroundSession } = require("../services/
 const { getConversationHandoff } = require('../services/conversationHandoff.service');
 const { appendChatLog } = require('../services/analytics.service');
 const { redactContactInfo } = require('../services/privacy.service');
-const { createWidgetBillingCheck } = require('../services/billingAutomationAccess.service');
+const { createWidgetBillingAccess } = require('../services/billingAutomationAccess.service');
 
 function normalizeMessage(message) {
   return typeof message === "string" ? message.trim() : "";
@@ -94,10 +94,10 @@ async function handleChat(req, res, next, { playground } = {}) {
     }
     const scope = { brandId, channel: 'widget' };
     mark('billingAdmission');
-    let checkBilling;
+    let billingAccess;
     try {
-      checkBilling = createWidgetBillingCheck();
-      if (checkBilling && await checkBilling(scope, true) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
+      billingAccess = createWidgetBillingAccess();
+      if (billingAccess && await billingAccess.admit(scope) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
     } catch {
       return await sendReply(() => billingUnavailable(res, session, 503));
     }
@@ -112,16 +112,18 @@ async function handleChat(req, res, next, { playground } = {}) {
       requestIp: req.ip
     });
 
-    if (checkBilling) {
+    let sendBefore = Infinity;
+    if (billingAccess) {
       mark('billingDelivery');
       if (result.limitReached) return await sendReply(() => billingUnavailable(res, session));
       try {
-        if (await checkBilling(scope, false) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
+        sendBefore = await billingAccess.deliveryDeadline(scope);
+        if (sendBefore === null) return await sendReply(() => billingUnavailable(res, session));
       } catch {
         return await sendReply(() => billingUnavailable(res, session, 503));
       }
     }
-    return await sendReply(() => res.status(result.statusCode || 200).json({
+    return await sendReply(() => Date.now() >= sendBefore ? billingUnavailable(res, session) : res.status(result.statusCode || 200).json({
       sessionToken: session.token,
       reply: result.reply,
       source: result.source,

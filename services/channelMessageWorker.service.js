@@ -1,9 +1,9 @@
 const { randomUUID } = require('node:crypto');
 const store = require('./channelMessageInbox.service');
-const { createBillingChannelCheck } = require('./billingAutomationAccess.service');
+const { createBillingChannelCheck, stagedFundedUsageEnabled } = require('./billingAutomationAccess.service');
 
 function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram,
-  getHandoff = async () => ({ paused: false }), checkAccess, report = console.error }) {
+  getHandoff = async () => ({ paused: false }), checkAccess, fundedDispatch = false, report = console.error }) {
   let running = false;
   async function canContinue(event, scope, starting) {
     if (!checkAccess) return true;
@@ -24,7 +24,7 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'reply_window_requires_review' });
         return;
       }
-      const connection = await adapter.resolve(event.account_id);
+      let connection = await adapter.resolve(event.account_id);
       if (!connection || connection.brandId !== event.brand_id) {
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'connection_changed' });
         return;
@@ -60,10 +60,23 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'reply_window_requires_review' });
         return;
       }
-      // A saved reply may be recovered after the trial or channel entitlement
-      // expires. Verify access again immediately before the irreversible send.
-      if (!await canContinue(event, scope, false)) return;
-      await inbox.transitionChannelMessage(event, 'sending');
+      if (fundedDispatch) {
+        connection = await adapter.resolve(event.account_id);
+        if (!connection || connection.brandId !== event.brand_id) {
+          await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'connection_changed' });
+          return;
+        }
+        const sendBefore = await inbox.authorizeFundedChannelSend(event);
+        if (sendBefore === null) return;
+        const deadline = Date.parse(sendBefore);
+        if (!Number.isFinite(deadline) || Date.now() >= deadline) {
+          await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'dispatch_deadline_expired' });
+          return;
+        }
+      } else {
+        if (!await canContinue(event, scope, false)) return;
+        await inbox.transitionChannelMessage(event, 'sending');
+      }
       const sent = await adapter.send(event, connection, reply);
       const providerMessageId = sent?.messages?.[0]?.id || sent?.message_id || null;
       await inbox.transitionChannelMessage(event, 'sent', { providerMessageId });
@@ -104,7 +117,8 @@ function startChannelMessageWorker() {
     const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
     checkAccess = createBillingChannelCheck(db, process.env);
   }
-  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess,
+  const fundedDispatch = Boolean(checkAccess) && stagedFundedUsageEnabled(process.env);
+  const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess, fundedDispatch,
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({

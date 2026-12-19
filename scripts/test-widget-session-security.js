@@ -90,8 +90,10 @@ async function run() {
       const decisions = [];
       const calls = [];
       global.fetch = async (url, options) => {
-        assert.equal(String(url), billingEnv.SUPABASE_URL + '/rest/v1/rpc/billing_automated_channel_access');
-        calls.push(JSON.parse(options.body));
+        const input = JSON.parse(options.body);
+        const rpc = 'p_minimum_subpaise' in input ? 'billing_automated_channel_access' : 'funded_reply_delivery_deadline';
+        assert.equal(String(url), billingEnv.SUPABASE_URL + '/rest/v1/rpc/' + rpc);
+        calls.push(input);
         assert.ok(decisions.length, 'unexpected widget billing check');
         const decision = decisions.shift();
         if (decision instanceof Error) throw decision;
@@ -121,19 +123,21 @@ async function run() {
       assert.equal(seen.length, 4);
       assert.equal(decisions.length, 0);
       brainResult = { reply: 'funded reply', source: 'groq' };
-      decisions.push('allowed', 'channel_not_in_plan');
+      decisions.push('allowed', null);
       assert.doesNotMatch(JSON.stringify(await request(body)), /funded reply/);
-      decisions.push('allowed', 'allowed');
+      decisions.push('allowed', new Date(Date.now() - 1000).toISOString());
+      assert.doesNotMatch(JSON.stringify(await request(body)), /funded reply/);
+      decisions.push('allowed', new Date(Date.now() + 10000).toISOString());
       assert.equal((await request(body)).reply, 'funded reply');
-      assert.equal(seen.length, 6);
+      assert.equal(seen.length, 7);
       assert.deepEqual(calls.slice(-2), [
         { p_brand: 'brand-a', p_channel: 'widget', p_minimum_subpaise: 199 },
-        { p_brand: 'brand-a', p_channel: 'widget', p_minimum_subpaise: null }
+        { p_brand: 'brand-a', p_channel: 'widget' }
       ]);
       process.env.NODE_ENV = 'production';
       assert.equal((await request(body)).reply, 'funded reply');
       assert.equal(decisions.length, 0);
-      assert.equal(calls.length, 10, 'production must not call the staging billing decision');
+      assert.equal(calls.length, 12, 'production must not call the staging billing decision');
     } finally {
       for (const [key, value] of Object.entries(previousBillingEnv)) {
         if (value === undefined) delete process.env[key];
