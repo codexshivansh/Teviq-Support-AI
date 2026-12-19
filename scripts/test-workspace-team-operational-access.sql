@@ -3,8 +3,19 @@ begin;
 
 insert into public.brands (id, brand_name, brand_category, support_language, is_active)
 values ('team-lifecycle-test', 'Team lifecycle fixture', 'fashion', 'English', true);
-insert into public.client_workspace_owners (owner_user_id, brand_id)
-values ('team-lifecycle-owner', 'team-lifecycle-test');
+do $$
+begin
+  if exists (
+    select from information_schema.columns where table_schema='public'
+      and table_name='client_workspace_owners' and column_name='provisioned_by_user_id'
+  ) then
+    insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+    values ('team-lifecycle-owner', 'team-lifecycle-test', 'team-lifecycle-owner');
+  else
+    insert into public.client_workspace_owners (owner_user_id, brand_id)
+    values ('team-lifecycle-owner', 'team-lifecycle-test');
+  end if;
+end $$;
 insert into public.workspace_team_members (brand_id, user_id, role, status)
 values ('team-lifecycle-test', 'team-lifecycle-admin', 'admin', 'active');
 insert into public.billing_subscriptions (

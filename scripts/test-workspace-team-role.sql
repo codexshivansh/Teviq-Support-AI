@@ -6,8 +6,19 @@ values ('team-test-a', 'Team test A', 'fashion', 'English', true),
        ('team-test-b', 'Team test B', 'fashion', 'English', true),
        ('team-test-inactive', 'Inactive team test', 'fashion', 'English', false);
 
-insert into public.client_workspace_owners (owner_user_id, brand_id)
-values ('team-owner', 'team-test-a');
+do $$
+begin
+  if exists (
+    select from information_schema.columns where table_schema='public'
+      and table_name='client_workspace_owners' and column_name='provisioned_by_user_id'
+  ) then
+    insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+    values ('team-owner', 'team-test-a', 'team-owner');
+  else
+    insert into public.client_workspace_owners (owner_user_id, brand_id)
+    values ('team-owner', 'team-test-a');
+  end if;
+end $$;
 
 insert into public.workspace_team_members (brand_id, user_id, role, status)
 values ('team-test-a', 'team-member', 'agent', 'active'),

@@ -3,8 +3,19 @@ begin;
 
 insert into public.brands (id, brand_name, brand_category, support_language, is_active)
 values ('team-seat-test', 'Team seat test', 'fashion', 'English', true);
-insert into public.client_workspace_owners (owner_user_id, brand_id)
-values ('team-seat-owner', 'team-seat-test');
+do $$
+begin
+  if exists (
+    select from information_schema.columns where table_schema='public'
+      and table_name='client_workspace_owners' and column_name='provisioned_by_user_id'
+  ) then
+    insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+    values ('team-seat-owner', 'team-seat-test', 'team-seat-owner');
+  else
+    insert into public.client_workspace_owners (owner_user_id, brand_id)
+    values ('team-seat-owner', 'team-seat-test');
+  end if;
+end $$;
 insert into public.billing_subscriptions
   (id, brand_id, owner_user_id, plan_version, provider_plan_id, amount_paise,
    currency, features, max_calls_per_day, max_tokens_per_day, consent_version, paid_until, trial_started_at, trial_ends_at, access_started_at)
@@ -72,6 +83,11 @@ begin
       where brand_id = 'team-seat-test' and revoked_at is null;
   end loop;
 end $$;
+
+-- Run the lifecycle assertions in a separate issuance window from the seat-limit fixtures.
+update public.workspace_team_invitations
+set created_at=created_at-interval '2 hours', expires_at=expires_at-interval '2 hours'
+where brand_id='team-seat-test' and revoked_at is not null;
 
 set local role service_role;
 do $$
