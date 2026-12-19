@@ -3,8 +3,8 @@ begin;
 
 insert into public.brands (id, brand_name, brand_category, support_language, is_active)
 values ('seat-downgrade', 'Downgrade fixture', 'fashion', 'English', true);
-insert into public.client_workspace_owners (owner_user_id, brand_id)
-values ('downgrade-owner', 'seat-downgrade');
+insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+values ('downgrade-owner', 'seat-downgrade', 'downgrade-owner-fixture');
 insert into public.billing_subscriptions
   (id, brand_id, owner_user_id, plan_version, provider_plan_id, amount_paise,
    currency, features, max_calls_per_day, max_tokens_per_day, consent_version, paid_until, provider_subscription_id, trial_started_at, trial_ends_at, access_started_at)
@@ -23,7 +23,7 @@ values ('seat-downgrade', 'downgrade-owner', 'pending@example.com', 'agent', rep
 insert into public.billing_subscription_payments
   (payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id)
 values ('seat-predecessor', 'seat-predecessor-invoice', '0520c8fb-208d-4460-a204-53179f9c67a1',
-  now() - interval '40 days', now() + interval '1 day', 319900, 'seat-test-mandate');
+  now() - interval '40 days', now() - interval '1 day', 319900, 'seat-test-mandate');
 
 update public.billing_subscriptions set paid_until = now() + interval '1 day'
 where brand_id = 'seat-downgrade';
@@ -100,5 +100,30 @@ begin
     raise exception 'Verified downgrade did not enforce seat limit with audit';
   end if;
 end $$;
+
+set local role service_role;
+do $$
+declare
+  affected_activity jsonb := public.list_workspace_team_activity('member-2');
+  retained_activity jsonb := public.list_workspace_team_activity('member-4');
+  affected_event text := affected_activity->0->>'id';
+begin
+  if jsonb_array_length(affected_activity) <> 1
+     or affected_activity->0->>'kind' is distinct from 'seat_limit_changed'
+     or affected_activity->0->>'status' is distinct from 'suspended'
+     or affected_activity->0->>'read' is distinct from 'false'
+     or retained_activity is distinct from '[]'::jsonb then
+    raise exception 'Downgrade activity did not identify the correct affected member';
+  end if;
+  if public.mark_workspace_team_activity_read('member-4', affected_event)
+     or not public.mark_workspace_team_activity_read('member-2', affected_event)
+     or not public.mark_workspace_team_activity_read('member-2', affected_event) then
+    raise exception 'Downgrade activity receipt scope or idempotency failed';
+  end if;
+  if public.list_workspace_team_activity('member-2')->0->>'read' is distinct from 'true' then
+    raise exception 'Downgrade activity receipt was not persisted';
+  end if;
+end $$;
+reset role;
 
 rollback;
