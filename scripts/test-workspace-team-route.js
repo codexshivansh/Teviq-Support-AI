@@ -95,6 +95,17 @@ async function main() {
             salesLanguage: args.p_sales_language || "English", version: args.p_expected_version === undefined ? 2 : 3,
             vendorKey: "fixture-secret" } };
         }
+        if (name === "list_workspace_team_invitation_history") {
+          assert.equal(args.p_actor, "verified-user");
+          if (args.p_brand_id !== "owned") return { data: null };
+          if (args.p_before_id !== null) {
+            assert.equal(args.p_before_id, "228f3986-1f35-4895-860d-000000000049");
+            return { data: [{ id: "228f3986-1f35-4895-860d-000000000050", state: "expired" }] };
+          }
+          return { data: Array.from({ length: 51 }, (_, index) => ({
+            id: "228f3986-1f35-4895-860d-" + String(index).padStart(12, "0"), state: "expired"
+          })) };
+        }
         if (name === "list_customer_assistant_settings_audit") {
           assert.equal(args.p_actor, "verified-user");
           if (args.p_brand_id !== "owned") return { data: null };
@@ -422,9 +433,24 @@ async function main() {
     }] });
     assert.equal((await fetch(new URL("/api/workspace-team/foreign/assistant-settings/audit", url),
       { headers: { "x-test-session": "clerk" } })).status, 403);
+
+    const historyUrl = new URL("/api/workspace-team/owned/invitation-history", url);
+    const historyResponse = await fetch(historyUrl, { headers });
+    assert.equal(historyResponse.status, 200);
+    assert.equal(historyResponse.headers.get("cache-control"), "private, no-store");
+    const invitationHistory = await historyResponse.json();
+    assert.equal(invitationHistory.entries.length, 50);
+    assert.equal(invitationHistory.next, invitationHistory.entries.at(-1).id);
+    historyUrl.searchParams.set("before", invitationHistory.next);
+    assert.deepEqual(await (await fetch(historyUrl, { headers })).json(), {
+      entries: [{ id: "228f3986-1f35-4895-860d-000000000050", state: "expired" }], next: null
+    });
+    historyUrl.searchParams.set("before", "invalid");
+    assert.equal((await fetch(historyUrl, { headers })).status, 400);
+    assert.equal((await fetch(new URL("/api/workspace-team/other/invitation-history", url), { headers })).status, 403);
     env.WORKSPACE_TEAM_STAGING_ENABLED = "false";
     assert.equal((await patchAssistant({ version: 2, replyTone: "formal" })).status, 404);
-
+    assert.equal((await fetch(historyUrl, { headers })).status, 404);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

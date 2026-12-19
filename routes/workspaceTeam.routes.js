@@ -442,6 +442,29 @@ function createWorkspaceTeamRouter({
     }
   });
 
+  router.get("/:brandId/invitation-history", async (req, res) => {
+    const { brandId } = req.params;
+    const { before } = req.query;
+    if (!workspaceIdPattern.test(brandId) ||
+        (before !== undefined && (typeof before !== "string" || !invitationIdPattern.test(before)))) {
+      return res.status(400).json({ error: "invalid_invitation_history_cursor" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_workspace_team_invitation_history", {
+        p_actor: req.auth.userId, p_brand_id: brandId, p_before_id: before ?? null
+      });
+      if (error || (data !== null && !Array.isArray(data))) {
+        return res.status(503).json({ error: "workspace_access_unavailable" });
+      }
+      if (data === null) return res.status(403).json({ error: "workspace_access_denied" });
+      const entries = data.slice(0, 50);
+      return res.json({ entries, next: data.length > 50 ? entries.at(-1).id : null });
+    } catch {
+      return res.status(503).json({ error: "workspace_access_unavailable" });
+    }
+  });
+
   function issueInvitation(replace = false) {
     return async (req, res) => {
       const { brandId, invitationId } = req.params;
