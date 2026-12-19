@@ -1,0 +1,60 @@
+-- Execute within an isolated staging rollback transaction.
+do $$
+<<fixture>>
+declare
+  brand text := 'qa-platform-restrictions-' || gen_random_uuid();
+  other_brand text := brand || '-other';
+  owner_id text := brand || '-owner';
+  member_id text := brand || '-ops';
+  scope_id uuid := gen_random_uuid();
+  other_scope uuid := gen_random_uuid();
+  payload jsonb;
+begin
+  insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+  values (brand,'Restricted QA','fashion','English',true),
+    (other_brand,'Unrestricted QA','fashion','English',true);
+  insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
+  values (owner_id,'platform_owner','active','fixture','fixture',now()),
+    (member_id,'operations_manager','active','fixture','fixture',now());
+  insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+  values (scope_id,member_id,brand,owner_id,'fixture',now(),now()+interval '1 hour'),
+    (other_scope,member_id,other_brand,owner_id,'fixture',now(),now()+interval '1 hour');
+
+  set local role service_role;
+  if public.set_platform_workspace_read_restriction(member_id,scope_id,'onboarding',true)
+    or public.set_platform_workspace_read_restriction(owner_id,scope_id,'inbox_review',true)
+    or public.list_platform_workspace_read_restrictions(member_id,scope_id) is not null
+  then raise exception 'Non-owner or out-of-role permission change accepted'; end if;
+
+  if not public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',true)
+    or not public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',true)
+  then raise exception 'Restriction or idempotent replay failed'; end if;
+  payload := public.read_platform_workspace_setup_status(member_id,brand);
+  if payload is null or payload ? 'onboarding' or not (payload ? 'subscriptionSupport')
+    or not (public.read_platform_workspace_setup_status(member_id,other_brand) ? 'onboarding')
+    or public.list_platform_workspace_read_restrictions(owner_id,scope_id) is distinct from '["onboarding"]'::jsonb
+  then raise exception 'Restriction affected the wrong workspace or field'; end if;
+
+  if not public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',false)
+    or not public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',false)
+  then raise exception 'Restoring role defaults failed'; end if;
+  if not (public.read_platform_workspace_setup_status(member_id,brand) ? 'onboarding')
+    or public.read_platform_workspace_setup_status(member_id,brand) ? 'inboxReview'
+  then raise exception 'Restoring default either failed or expanded role privileges'; end if;
+  reset role;
+
+  if (select count(*) from public.platform_team_workspace_access_audit audit
+    where audit.scope_id=fixture.scope_id and audit.action in ('workspace.permission.restricted','workspace.permission.restored')
+      and audit.actor_user_id=owner_id and audit.permission='onboarding') <> 2
+  then raise exception 'Permission audit was missing or duplicated'; end if;
+  if has_table_privilege('authenticated','public.platform_workspace_read_restrictions','select')
+    or has_function_privilege('anon','public.set_platform_workspace_read_restriction(text,uuid,text,boolean)','execute')
+  then raise exception 'Permission store available to clients'; end if;
+
+  update public.platform_team_workspace_scopes set revoked_at=now() where id=fixture.scope_id;
+  set local role service_role;
+  if public.set_platform_workspace_read_restriction(owner_id,scope_id,'onboarding',true)
+    or public.list_platform_workspace_read_restrictions(owner_id,scope_id) is not null
+  then raise exception 'Revoked grant could be modified'; end if;
+  reset role;
+end $$;

@@ -112,6 +112,8 @@ async function main() {
     loadSession: async id => ({ id, userId: "actor", status: "active" }),
     connect: () => ({ rpc(name, args) {
       actorLookups.push({ name, args });
+      if (name === "list_platform_workspace_read_restrictions") return { data: ["onboarding"] };
+      if (name === "set_platform_workspace_read_restriction") return { data: args.p_permission === "onboarding" };
       if (name === "retry_platform_workspace_reply") {
         return { data: args.p_brand_id === "assigned" ? retryStatus : "denied" };
       }
@@ -184,6 +186,28 @@ async function main() {
     } });
     retryStatus = "state_changed";
     assert.equal((await retry()).status, 409);
+    httpRole = "support_staff";
+    const permissionScopeId = "0520c8fb-208d-4460-a204-53179f9c67a3";
+    const permissions = `${base}/workspace-scopes/${permissionScopeId}/permissions`;
+    const update = (permission, restricted) => fetch(`${permissions}/${permission}`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ restricted, userId: "spoofed" })
+    });
+    assert.equal((await fetch(permissions)).status, 403);
+    assert.equal((await update("onboarding", true)).status, 403);
+    httpRole = "platform_owner";
+    assert.deepEqual(await (await fetch(permissions)).json(), { restricted: ["onboarding"] });
+    age = 10;
+    assert.equal((await update("onboarding", true)).status, 403);
+    age = 0;
+    assert.equal((await update("refunds", false)).status, 400);
+    assert.equal((await update("onboarding", "true")).status, 400);
+    assert.equal((await update("inbox_review", true)).status, 403);
+    assert.equal((await update("onboarding", false)).status, 204);
+    assert.deepEqual(actorLookups.at(-1), {
+      name: "set_platform_workspace_read_restriction",
+      args: { p_actor: "actor", p_scope_id: permissionScopeId, p_permission: "onboarding", p_restricted: false }
+    });
     httpRole = "support_staff";
     const response = await fetch(`${base}/workspaces?after=prior&userId=spoofed`);
     assert.equal(response.status, 200);

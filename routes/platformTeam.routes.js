@@ -11,6 +11,7 @@ const subscriptionSupportStates = new Set([
   "review_required", "awaiting_verified_paid_period", "current_verified_paid_period",
   "ended_verified_paid_period", "no_subscription"
 ]);
+const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support"]);
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
 function createPlatformTeamRouter({
@@ -345,6 +346,45 @@ function createPlatformTeamRouter({
       }
       if (data === null) return res.status(403).json({ error: "platform_owner_required" });
       return res.json({ grants: data, next: data.length === 50 ? data.at(-1).scopeId : null });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.get("/workspace-scopes/:scopeId/permissions", async (req, res) => {
+    if (req.platformTeamRole !== "platform_owner") return res.status(403).json({ error: "platform_owner_required" });
+    const { scopeId } = req.params;
+    if (!invitationIdPattern.test(scopeId)) return res.status(400).json({ error: "invalid_workspace_scope_id" });
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_platform_workspace_read_restrictions", {
+        p_actor: req.auth.userId, p_scope_id: scopeId
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_scope_unavailable" });
+      if (!Array.isArray(data) || data.some(permission => !workspaceReadPermissions.has(permission))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ restricted: data });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.put("/workspace-scopes/:scopeId/permissions/:permission", requireRecentPlatformOwner, async (req, res) => {
+    const { scopeId, permission } = req.params;
+    const restricted = req.body?.restricted;
+    if (!invitationIdPattern.test(scopeId) || !workspaceReadPermissions.has(permission) || typeof restricted !== "boolean") {
+      return res.status(400).json({ error: "invalid_platform_workspace_permission" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("set_platform_workspace_read_restriction", {
+        p_actor: req.auth.userId, p_scope_id: scopeId, p_permission: permission, p_restricted: restricted
+      });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data !== true) return res.status(403).json({ error: "platform_scope_unavailable" });
+      return res.status(204).end();
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
