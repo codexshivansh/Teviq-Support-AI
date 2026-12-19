@@ -1,6 +1,6 @@
 const fs = require("fs");
 const { buildUploadMetadata, uploadRoot } = require("../knowledge/upload.service");
-const { ingestKnowledgeDocument } = require("../knowledge/knowledge.service");
+const { ingestKnowledgeDocument, removeWorkspaceKnowledgeDocument } = require("../knowledge/knowledge.service");
 const { extractText } = require("../knowledge/extraction.service");
 const { retrieveKnowledge } = require("../knowledge/retrieval.service");
 const vectorStore = require("../knowledge/vectorStore.service");
@@ -32,7 +32,7 @@ async function uploadKnowledgeDocument(req, res, next) {
       title: req.body?.title
     });
 
-    const result = await ingestKnowledgeDocument(uploadMetadata);
+    const result = await ingestKnowledgeDocument(uploadMetadata, { actorId: knowledgeActor(req) });
 
     return res.status(201).json({
       ok: true,
@@ -109,10 +109,12 @@ async function saveTextDocument(req, res) {
   if (!title || title.length > 160 || content.length < 20 || content.length > 100000) {
     return res.status(400).json({ message: "Add a title and 20 to 100,000 characters of text." });
   }
+  const actorId = knowledgeActor(req);
+  const previousId = req.params.documentId;
   let previous = null;
-  if (req.params.documentId) {
+  if (previousId && !actorId) {
     const documents = await vectorStore.listDocuments(brand.brandId);
-    previous = documents.find((item) => item.documentId === req.params.documentId);
+    previous = documents.find((item) => item.documentId === previousId);
     if (!previous) return res.status(404).json({ message: "Document not found." });
   }
   const buffer = Buffer.from(content, "utf8");
@@ -121,7 +123,7 @@ async function saveTextDocument(req, res) {
     title,
     file: { originalname: `${title.replace(/[^a-z0-9-]+/gi, "-").slice(0, 80) || "knowledge"}.txt`, buffer, size: buffer.length, mimetype: "text/plain" }
   });
-  const result = await ingestKnowledgeDocument(metadata);
+  const result = await ingestKnowledgeDocument(metadata, { actorId, previousId });
   if (previous) {
     try {
       await vectorStore.deleteDocument({ brandId: brand.brandId, documentId: previous.documentId });
@@ -138,13 +140,22 @@ async function saveTextDocument(req, res) {
       });
     }
   }
-  return res.status(previous ? 200 : 201).json({ document: result.document, chunkCount: result.chunkCount });
+  return res.status(previousId ? 200 : 201).json({ document: result.document, chunkCount: result.chunkCount });
 }
 
 async function deleteKnowledgeDocument(req, res, next) {
   try {
     const brand = await getBrandOrRespond(req, res);
     if (!brand) return;
+
+    const actorId = knowledgeActor(req);
+    if (actorId) {
+      const result = await removeWorkspaceKnowledgeDocument({
+        actorId, brandId: brand.brandId, documentId: req.params.documentId
+      });
+      return res.json({ ok: true, brandId: brand.brandId, documentId: req.params.documentId,
+        deletedChunks: result.deletedChunks });
+    }
 
     const documents = await vectorStore.listDocuments(brand.brandId);
     const document = documents.find((item) => item.documentId === req.params.documentId);

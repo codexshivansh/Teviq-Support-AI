@@ -363,6 +363,8 @@ server.on('close', startWorkspaceInvitationEmailWorker());
 server.on('close', startPlatformInvitationEmailWorker());
 const { startWorkspaceMemberEmailWorker } = require('./services/workspaceMemberEmail.service');
 server.on('close', startWorkspaceMemberEmailWorker());
+const { startWorkspaceKnowledgeFileCleanup } = require('./knowledge/workspaceKnowledgeFileCleanup.service');
+server.on('close', startWorkspaceKnowledgeFileCleanup());
 const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
 server.on('close', startPaidUpgradeRecoveryWorker());
 const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');

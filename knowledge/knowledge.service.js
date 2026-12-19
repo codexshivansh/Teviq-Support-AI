@@ -4,7 +4,26 @@ const { embedBatchForStorage } = require("./embedding.service");
 const vectorStore = require("./vectorStore.service");
 const knowledgeFileStorage = require("./knowledgeFileStorage.service");
 
-async function ingestKnowledgeDocument(uploadMetadata) {
+function workspaceDocumentError(status) {
+  const errors = {
+    denied: [403, "Workspace edit access is unavailable."],
+    conflict: [409, "This document changed while you were editing. Reopen it before saving."],
+    not_found: [404, "Document not found for this workspace."],
+    upload_expired: [409, "The document upload expired. Upload it again."]
+  };
+  const [statusCode, message] = errors[status] ?? [503, "Workspace document could not be updated."];
+  return Object.assign(new Error(message), { statusCode });
+}
+
+async function removeWorkspaceKnowledgeDocument({ brandId, documentId, actorId }) {
+  const result = await vectorStore.mutateWorkspaceKnowledgeDocument({
+    actorId, brandId, action: "delete", previousId: documentId
+  });
+  if (result?.status !== "ok") throw workspaceDocumentError(result?.status);
+  return result;
+}
+
+async function ingestKnowledgeDocument(uploadMetadata, { actorId, previousId } = {}) {
   const extracted = await extractText(uploadMetadata);
   const chunks = chunkText(extracted.text, uploadMetadata);
 
@@ -16,6 +35,10 @@ async function ingestKnowledgeDocument(uploadMetadata) {
 
   const embeddingValues = await embedBatchForStorage(chunks.map((chunk) => chunk.text));
   const embeddedChunks = chunks.map((chunk, index) => ({ ...chunk, embedding: embeddingValues[index] }));
+  if (actorId) {
+    const reserved = await vectorStore.reserveWorkspaceKnowledgeFile({ ...uploadMetadata, actorId });
+    if (reserved !== true) throw workspaceDocumentError("denied");
+  }
   const storage = await knowledgeFileStorage.uploadDocument(uploadMetadata);
   const document = {
     brandId: uploadMetadata.brandId,
@@ -34,6 +57,16 @@ async function ingestKnowledgeDocument(uploadMetadata) {
       storage
     }
   };
+
+  if (actorId) {
+    // The durable reservation owns rejected and uncertain uploads. A lost
+    // response must never trigger deletion of a successfully published file.
+    const result = await vectorStore.mutateWorkspaceKnowledgeDocument({
+      actorId, brandId: document.brandId, action: "publish", previousId, document, chunks: embeddedChunks
+    });
+    if (result?.status !== "ok") throw workspaceDocumentError(result?.status);
+    return { document, chunkCount: embeddedChunks.length };
+  }
 
   try {
     return await vectorStore.upsertDocument({
@@ -68,4 +101,4 @@ async function ingestKnowledgeDocument(uploadMetadata) {
   }
 }
 
-module.exports = { ingestKnowledgeDocument };
+module.exports = { ingestKnowledgeDocument, removeWorkspaceKnowledgeDocument };

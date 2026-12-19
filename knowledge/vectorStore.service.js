@@ -265,6 +265,37 @@ async function mutateWorkspaceStructuredKnowledge({ actorId, brandId, type, item
   });
 }
 
+function reserveWorkspaceKnowledgeFile({ actorId, brandId, storedFileName }) {
+  return request("rpc/reserve_workspace_knowledge_file", {
+    method: "POST", redactErrors: true,
+    body: JSON.stringify({ p_actor: actorId, p_brand_id: brandId, p_file: storedFileName })
+  });
+}
+
+function mutateWorkspaceKnowledgeDocument({ actorId, brandId, action, previousId, document, chunks }) {
+  return request("rpc/mutate_workspace_knowledge_document", {
+    method: "POST", redactErrors: true,
+    body: JSON.stringify({
+      p_actor: actorId, p_brand_id: brandId, p_action: action,
+      p_previous_id: previousId ?? null, p_document: document ? toDocumentRow(document) : null,
+      p_chunks: chunks ? chunks.map(toChunkRow) : null
+    })
+  });
+}
+
+function claimWorkspaceKnowledgeFileCleanup(lease) {
+  return request("rpc/claim_workspace_knowledge_file_cleanup", {
+    method: "POST", redactErrors: true, body: JSON.stringify({ p_lease: lease })
+  });
+}
+
+function finishWorkspaceKnowledgeFileCleanup({ brandId, storedFileName, lease, removed }) {
+  return request("rpc/finish_workspace_knowledge_file_cleanup", {
+    method: "POST", redactErrors: true,
+    body: JSON.stringify({ p_brand_id: brandId, p_file: storedFileName, p_lease: lease, p_removed: removed })
+  });
+}
+
 async function listDocuments(brandId) {
   const rows = await request(
     `knowledge_documents?brand_id=eq.${encodeFilter(brandId)}&select=*&order=uploaded_at.desc`
@@ -397,6 +428,10 @@ module.exports = {
   upsertDocument,
   upsertSourceChunks,
   mutateWorkspaceStructuredKnowledge,
+  reserveWorkspaceKnowledgeFile,
+  mutateWorkspaceKnowledgeDocument,
+  claimWorkspaceKnowledgeFileCleanup,
+  finishWorkspaceKnowledgeFileCleanup,
   listDocuments,
   listDocumentChunks,
   deleteDocument,

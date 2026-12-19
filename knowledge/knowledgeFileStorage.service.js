@@ -1,6 +1,7 @@
 const fs = require("fs/promises");
 const path = require("path");
 const { createClient } = require("@supabase/supabase-js");
+const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 
 const DEFAULT_BUCKET = "knowledge-documents";
 const MAX_FILE_SIZE_BYTES = 10 * 1024 * 1024;
@@ -42,6 +43,9 @@ function getStorageClient() {
   }
 
   client = createClient(url, serviceRoleKey, {
+    ...(isWorkspaceTeamMode() ? {
+      global: { fetch: (input, options) => fetch(input, { ...options, signal: AbortSignal.timeout(30000) }) }
+    } : {}),
     auth: {
       autoRefreshToken: false,
       detectSessionInUrl: false,
