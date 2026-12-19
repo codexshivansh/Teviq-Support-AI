@@ -11,12 +11,13 @@ const localAssets = process.argv.includes('--local-assets');
 const invitationHistory = process.argv.includes('--invitation-history');
 const structuredKnowledge = process.argv.includes('--structured-knowledge');
 const knowledgeDocuments = process.argv.includes('--knowledge-documents');
+const knowledgeAccess = process.argv.includes('--knowledge-access');
 const ownerPanel = process.argv.includes('--owner-panel-revocation');
 const conversationRevocation = process.argv.includes('--conversation-revocation');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, ownerPanel, conversationRevocation].filter(Boolean).length <= 1,
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--owner-panel-revocation', '--conversation-revocation'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -128,7 +129,7 @@ async function api(account, path, method = 'GET', body, basePath = '/api/workspa
   });
 }
 const path = '/' + brand + '/assistant-settings';
-const storage = knowledgeDocuments ? createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+const storage = knowledgeDocuments || knowledgeAccess ? createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
   global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(12000) }) }
 }).storage : null;
 let documentBucket;
@@ -184,6 +185,116 @@ async function verifyConversationRevocation() {
   assert.equal(await page.getByText(/Second synthetic transcript/).count(), 0);
   const assets = localAssets ? 'guarded local assets' : 'canonical Preview assets';
   console.log('PASS staging Website inbox concealment, assignment revocation, clean selection and same-session suspension with ' + assets + '.');
+}
+
+async function verifyKnowledgeAccess() {
+  const knowledge = (account, suffix, method = 'GET', body) =>
+    api(account, '/' + brand + suffix, method, body, '/api/knowledge');
+  const memberPath = '/' + brand + '/members/' + admin.id;
+  const capabilityPath = '/access?view=capabilities';
+  const originalText = 'Published synthetic document for role acceptance.';
+  async function verifyCapability(actor, canWrite) {
+    const response = await knowledge(actor, capabilityPath);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await response.json(), { canWrite });
+  }
+  await verifyCapability(owner, true);
+  await verifyCapability(admin, true);
+  assert.equal((await knowledge(admin, '/access')).status, 204);
+
+  const uploaded = await knowledge(owner, '/documents', 'POST', {
+    title: 'Synthetic role document', content: originalText
+  });
+  assert.equal(uploaded.status, 201);
+  const { document } = await uploaded.json();
+  documentBucket = storage.from(document.extraction.storage.bucket);
+  const documentPath = '/documents/' + document.documentId;
+  const faqResponse = await knowledge(owner, '/faqs', 'POST', {
+    question: 'Synthetic role FAQ?', answer: 'Published synthetic FAQ answer.'
+  });
+  assert.equal(faqResponse.status, 201);
+  const { faq } = await faqResponse.json();
+  const policyResponse = await knowledge(owner, '/policies', 'POST', {
+    policyType: 'shipping', title: 'Synthetic role policy', content: 'Published synthetic shipping policy.'
+  });
+  assert.equal(policyResponse.status, 201);
+  const { policy } = await policyResponse.json();
+  const faqPath = '/faqs/' + faq.id;
+  const policyPath = '/policies/' + policy.id;
+  const override = (allowed) => api(owner, memberPath + '/permissions/knowledge.read', 'PUT', { allowed });
+  const setRole = role => api(owner, memberPath + '/role', 'PATCH', { role });
+  const readPaths = ['/documents', documentPath, '/faqs', '/policies'];
+  const assertReads = async expected => {
+    const results = await Promise.all(readPaths.map(path => knowledge(admin, path)));
+    assert.deepEqual(results.map(result => result.status), readPaths.map(() => expected));
+  };
+  const assertWritesDenied = async () => {
+    const resources = [
+      ['/documents', documentPath, { title: 'Rejected edit', content: 'This text must never be published.' }],
+      ['/faqs', faqPath, { question: 'Rejected FAQ?', answer: 'This answer must never be published.', expectedUpdatedAt: faq.updatedAt }],
+      ['/policies', policyPath, { policyType: 'shipping', title: 'Rejected policy', content: 'This policy must never be published.', expectedUpdatedAt: policy.updatedAt }]
+    ];
+    const requests = resources.flatMap(([list, item, body]) => [
+      [list, 'POST', body], [item, 'PUT', body],
+      [body.expectedUpdatedAt ? item + '?' + new URLSearchParams({ expectedUpdatedAt: body.expectedUpdatedAt }) : item, 'DELETE']
+    ]);
+    const results = await Promise.all(requests.map(([path, method, body]) => knowledge(admin, path, method, body)));
+    assert.deepEqual(results.map(result => result.status), requests.map(() => 403));
+  };
+
+  const { page } = admin;
+  await page.goto(origin + '/knowledge');
+  await page.getByRole('button', { name: 'View / Edit', exact: true }).click();
+  const editor = page.locator('textarea');
+  await editor.fill('A stale unpublished admin draft.');
+  assert.equal((await override(true)).status, 204);
+  assert.equal((await setRole('manager')).status, 204);
+  await verifyCapability(admin, false);
+
+  const save = page.getByRole('button', { name: 'Save and update AI', exact: true });
+  const deniedSave = page.waitForResponse(response => response.url() === backend + '/api/knowledge/' + brand + documentPath
+    && response.request().method() === 'PUT');
+  await save.click();
+  assert.equal((await deniedSave).status(), 403);
+  await page.getByText('Knowledge access changed. Check access again.', { exact: true }).waitFor();
+  assert.equal(await editor.count(), 0);
+  await page.getByRole('button', { name: 'Check access again' }).click();
+  await page.getByRole('button', { name: 'View document', exact: true }).click();
+  assert.equal(await editor.inputValue(), originalText);
+  assert.equal(await editor.isEditable(), false);
+  assert.equal(await save.count(), 0);
+  await assertReads(200);
+  await assertWritesDenied();
+
+  assert.equal((await setRole('viewer')).status, 204);
+  await verifyCapability(admin, false);
+  await assertReads(200);
+  await assertWritesDenied();
+  assert.equal((await override(null)).status, 204);
+  assert.equal((await knowledge(admin, capabilityPath)).status, 403);
+  await assertReads(403);
+  await assertWritesDenied();
+
+  assert.equal((await setRole('agent')).status, 204);
+  assert.equal((await override(true)).status, 403);
+  assert.equal((await knowledge(admin, capabilityPath)).status, 403);
+  await assertReads(403);
+  await assertWritesDenied();
+  assert.equal((await setRole('admin')).status, 204);
+  await verifyCapability(admin, true);
+  assert.equal((await api(owner, memberPath + '/status', 'PATCH', { status: 'suspended' })).status, 204);
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await knowledge(admin, capabilityPath)).status, 403);
+  await assertReads(403);
+  await assertWritesDenied();
+
+  assert.equal((await (await knowledge(owner, documentPath)).json()).content, originalText);
+  const faqs = (await (await knowledge(owner, '/faqs')).json()).faqs;
+  assert.deepEqual(faqs.map(item => [item.id, item.answer]), [[faq.id, faq.answer]]);
+  const policies = (await (await knowledge(owner, '/policies')).json()).policies;
+  assert.deepEqual(policies.map(item => [item.id, item.content]), [[policy.id, policy.content]]);
+  console.log('PASS hosted Knowledge capabilities, stale editor denial, delegated Manager and Viewer reads, all write denials, Agent and suspension in the same Clerk session.');
 }
 
 async function verifyKnowledgeDocuments() {
@@ -605,16 +716,17 @@ try {
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
     values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    ${invitationHistory ? `
+    ${invitationHistory || knowledgeAccess ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
+        ${knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
         trial_started_at=now()-interval '43 days', trial_ends_at=now()-interval '40 days',
         access_started_at=now()-interval '43 days' where id='${subscription}';
       insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
-      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',1000000);
-      insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
+      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${knowledgeAccess ? 3000000 : 1000000});
+      ${invitationHistory ? `insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
       select '${brand}','${owner.id}','expired-'||n||'@example.com','agent',
         replace('${subscription}','-','')||lpad(n::text,32,'f'),now()-interval '60 hours',now()-interval '12 hours'
-      from generate_series(1,52) n;` : `
+      from generate_series(1,52) n;` : ''}` : `
     insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
     select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
       'trial',100000 from public.billing_subscriptions where id='${subscription}';`}`);
@@ -624,6 +736,7 @@ try {
   if (invitationHistory) await verifyInvitationHistory();
   else if (structuredKnowledge) await verifyStructuredKnowledge();
   else if (knowledgeDocuments) await verifyKnowledgeDocuments();
+  else if (knowledgeAccess) await verifyKnowledgeAccess();
   else if (ownerPanel) await verifyOwnerPanelRevocation();
   else if (conversationRevocation) await verifyConversationRevocation();
   else await verifyAssistantSettings();
@@ -648,7 +761,9 @@ try {
         }
       }
       sql(`
-        ${knowledgeDocuments ? `
+        ${knowledgeDocuments || knowledgeAccess || structuredKnowledge
+          ? `delete from public.knowledge_chunks where brand_id='${brand}';` : ''}
+        ${knowledgeDocuments || knowledgeAccess ? `
           ${storageCleaned ? `delete from public.workspace_knowledge_file_queue where brand_id='${brand}';` : `
             insert into public.workspace_knowledge_file_queue (brand_id,stored_file_name,kind,due_at)
             select brand_id,stored_file_name,'delete',clock_timestamp() from public.knowledge_documents
@@ -656,7 +771,7 @@ try {
             on conflict do nothing;`}
           delete from public.knowledge_chunks where brand_id='${brand}';
           delete from public.knowledge_documents where brand_id='${brand}';` : ''}
-        ${structuredKnowledge ? `delete from public.knowledge_chunks where brand_id='${brand}';
+        ${structuredKnowledge || knowledgeAccess ? `delete from public.knowledge_chunks where brand_id='${brand}';
         delete from public.structured_knowledge where brand_id='${brand}';` : ''}
         ${conversationRevocation ? `delete from public.conversation_handoff_actions where brand_id='${brand}';
         delete from public.conversation_handoffs where brand_id='${brand}';
@@ -664,6 +779,7 @@ try {
         delete from public.workspace_team_invitations where brand_id='${brand}';
         delete from public.customer_assistant_settings_audit where brand_id='${brand}';
         delete from public.workspace_team_member_audit where brand_id='${brand}';
+        delete from public.workspace_team_permission_overrides where brand_id='${brand}';
         delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
         delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${subscription}';
         delete from public.billing_subscriptions where brand_id='${brand}' and id='${subscription}';

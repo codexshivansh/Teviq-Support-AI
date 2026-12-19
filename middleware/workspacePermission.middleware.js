@@ -19,6 +19,10 @@ const permissionRoles = new Map([
 const operationalPermissions = new Set(["knowledge.write", "workspace.settings"]);
 const delegableReads = new Set(["analytics.read", "knowledge.read"]);
 
+function workspaceRoleAllows(permission, role) {
+  return permissionRoles.get(permission)?.has(role) ?? false;
+}
+
 function isWorkspaceTeamMode(env = process.env) {
   return env.NODE_ENV !== "production" && env.WORKSPACE_TEAM_STAGING_ENABLED === "true";
 }
@@ -65,7 +69,7 @@ function requireWorkspacePermission(permission, {
         if (error) {
           return res.status(503).json({ error: "workspace_access_unavailable" });
         }
-        if (!allowedRoles.has(role)) {
+        if (!workspaceRoleAllows(permission, role)) {
           return res.status(403).json({ error: "workspace_access_denied" });
         }
         if (permission === "conversation.reply" && role === "agent") {
@@ -93,4 +97,4 @@ function requireWorkspacePermission(permission, {
   };
 }
 
-module.exports = { requireWorkspacePermission, isWorkspaceTeamMode };
+module.exports = { requireWorkspacePermission, isWorkspaceTeamMode, workspaceRoleAllows };
