@@ -13,7 +13,8 @@ const hosted = process.argv.includes('--hosted');
 const browserFlow = process.argv.includes('--browser');
 const supportActivity = process.argv.includes('--activity');
 const finance = process.argv.includes('--finance');
-assert.ok(!(finance && supportActivity), 'Choose one additional permission scenario.');
+const assistant = process.argv.includes('--assistant');
+assert.ok([finance, supportActivity, assistant].filter(Boolean).length <= 1, 'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
   detail: 'Needs attention', eligible: ['inbox_review', 'assistant_settings']
@@ -25,6 +26,10 @@ if (supportActivity) Object.assign(scenario, {
 if (finance) Object.assign(scenario, {
   role: 'cofounder_admin', permission: 'subscription_finance', label: 'Subscription ledger',
   detail: '₹988.50', eligible: ['onboarding', 'subscription_support', 'support_activity', 'subscription_finance', 'assistant_settings']
+});
+if (assistant) Object.assign(scenario, {
+  role: 'technical_admin', permission: 'assistant_settings', label: 'Assistant settings',
+  eligible: ['inbox_review', 'assistant_settings']
 });
 const { role: staffRole, permission, label: permissionLabel } = scenario;
 const expectedActivity = { conversations: 2, humanReplies: 1, escalatedTurns: 1 };
@@ -219,7 +224,7 @@ try {
       values ('${brand}','synthetic-customer','widget','fixture-private-message','human_agent',false),
              ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',true),
              ('${brand}','synthetic-customer','whatsapp','fixture-private-message','ai',false);` : ''}
-    ${!finance && !supportActivity ? `insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
+    ${!finance && !supportActivity && !assistant ? `insert into public.shopify_connections(brand_id,shop_domain,access_token_encrypted,status)
       values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');` : ''}
   `);
   seeded = true;
@@ -235,6 +240,8 @@ try {
   const setupPath = '/workspaces/' + brand + '/setup';
   const ledgerPath = '/workspaces/' + brand + '/subscription-finance';
   if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
+  const assistantPath = '/workspaces/' + brand + '/assistant-settings';
+  if (assistant) assert.equal((await api(staff, assistantPath)).status, 403);
   assert.equal((await api(staff, setupPath)).status, 403);
   const grant = {
     memberId: staff.id, brandId: brand,
@@ -256,14 +263,16 @@ try {
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
     assert.equal(response.status,200);
     const setup = await response.json();
-    assert.equal(setup.shopifyStatus, (supportActivity || finance) ? undefined : 'error');
+    assert.equal(setup.shopifyStatus, staffRole === 'technical_admin' ? (assistant ? 'disconnected' : 'error') : undefined);
     assert.ok(!JSON.stringify(setup).includes('.myshopify.com'));
     assert.ok(!JSON.stringify(setup).includes('fixture-private'));
     return setup;
   };
   const ownerPage = owner.page;
   const staffPage = staff.page;
-  const detail = staffPage.getByText(scenario.detail, { exact: true });
+  const assistantPanel = staffPage.getByRole('region', { name: 'Assistant settings', exact: true });
+  const detail = assistant ? assistantPanel.getByLabel('AI support reply tone', { exact: true })
+    : staffPage.getByText(scenario.detail, { exact: true });
   const button = (page, name) => page.getByRole('button', { name, exact: true });
   if (browserFlow) {
     for (const page of [ownerPage, staffPage]) {
@@ -273,6 +282,7 @@ try {
     await button(staffPage, 'View setup status').click();
     await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
     if (finance) await button(staffPage, 'View subscription ledger').click();
+    if (assistant) await button(assistantPanel, 'Edit assistant settings').click();
     await detail.waitFor();
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
     await button(grantRow, 'Manage permissions').click();
@@ -283,6 +293,16 @@ try {
       const reverse = restricted ? 'Restore' : 'Restrict';
       await button(ownerPage, action + ' ' + permissionLabel).click();
       await button(ownerPage, reverse + ' ' + permissionLabel).waitFor();
+      if (assistant) {
+        await button(staffPage, 'Refresh setup status').click();
+        await button(assistantPanel, 'Edit assistant settings').click();
+        if (restricted) {
+          await assistantPanel.getByRole('alert')
+            .filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
+        } else {
+          await detail.waitFor();
+        }
+      }
       if (finance) {
         await button(staffPage, 'Refresh ledger totals').click();
         if (restricted) {
@@ -300,6 +320,21 @@ try {
       assert.equal((await api(owner, path + '/' + permission, 'PUT', { restricted })).status, 204);
     }
   };
+  if (assistant) {
+    const before = await api(staff, assistantPath);
+    assert.equal(before.status, 200);
+    assert.equal(before.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await before.json(), { brandId: brand, replyTone: 'default', salesLanguage: 'English', version: 0 });
+    if (browserFlow) {
+      await detail.selectOption('formal');
+      await assistantPanel.getByLabel('Sales reply language', { exact: true }).selectOption('Hindi');
+      await button(assistantPanel, 'Save assistant settings').click();
+      await assistantPanel.getByRole('status').filter({ hasText: 'Assistant settings saved.' }).waitFor();
+    } else {
+      assert.equal((await api(staff, assistantPath, 'PATCH', { version: 0, replyTone: 'formal', salesLanguage: 'Hindi' })).status, 200);
+    }
+    assert.equal((await api(staff, assistantPath, 'PATCH', { version: 0, replyTone: 'friendly' })).status, 409);
+  }
   async function verifySetup(restricted) {
     const setup = await readSetup();
     if (finance) {
@@ -308,6 +343,16 @@ try {
       assert.equal(response.status, restricted ? 403 : 200);
       if (!restricted) assert.deepEqual(await response.json(), {
         brandId: brand, currency: 'INR', chargesPaise: '99900', refundsPaise: '1050', netPostedPaise: '98850'
+      });
+    } else if (assistant) {
+      const response = await api(staff, assistantPath);
+      assert.equal(response.headers.get('cache-control'), 'private, no-store');
+      assert.equal(response.status, restricted ? 403 : 200);
+      if (restricted) assert.equal((await api(staff, assistantPath, 'PATCH', {
+        version: 1, replyTone: 'friendly'
+      })).status, 403);
+      else assert.deepEqual(await response.json(), {
+        brandId: brand, replyTone: 'formal', salesLanguage: 'Hindi', version: 1
       });
     } else if (supportActivity) {
       assert.deepEqual(setup.supportActivity, restricted ? undefined : expectedActivity);
@@ -325,6 +370,14 @@ try {
   const events = (await audit.json()).events;
   if (finance) assert.ok(events.some(event => event.scopeId === scopeId && event.actorId === staff.id
     && event.action === 'workspace.financial_summary.read'));
+  if (assistant) {
+    const changed = events.find(event => event.scopeId === scopeId && event.actorId === staff.id
+      && event.action === 'workspace.assistant_settings.updated');
+    assert.deepEqual(changed?.changes, {
+      before: { replyTone: 'default', salesLanguage: 'English' },
+      after: { replyTone: 'formal', salesLanguage: 'Hindi' }
+    });
+  }
   const scopedEvents = events.filter(event=>event.scopeId===scopeId && event.permission===permission);
   assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
     ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
@@ -356,6 +409,24 @@ try {
   assert.equal((await api(owner,path)).status,403);
   assert.equal((await api(staff, setupPath)).status, 403);
   if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
+  if (assistant) {
+    assert.equal((await api(staff, assistantPath)).status, 403);
+    assert.equal((await api(staff, assistantPath, 'PATCH', { version: 1, replyTone: 'friendly' })).status, 403);
+    sql(`update public.platform_team_members set role='platform_owner'
+      where user_id='${staff.id}' and verification_reference='${marker}' and role='technical_admin';`);
+    assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'platform_owner' });
+    assert.equal((await api(staff, assistantPath)).status, 403);
+    assert.equal((await api(owner, '/workspace-scopes', 'POST', { ...grant, memberId: owner.id })).status, 403);
+    const peerGrant = await api(owner, '/workspace-scopes', 'POST', {
+      ...grant, evidenceReference: marker + '-peer'
+    });
+    assert.equal(peerGrant.status, 201);
+    const { scopeId: peerScopeId } = await peerGrant.json();
+    assert.equal((await api(staff, assistantPath)).status, 200);
+    assert.equal((await api(owner, '/workspace-scopes/' + peerScopeId, 'DELETE')).status, 204);
+    assert.equal((await api(staff, assistantPath)).status, 403);
+    console.log('PASS peer owner grant, self-grant denial and revocation on hosted or local API.');
+  }
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
