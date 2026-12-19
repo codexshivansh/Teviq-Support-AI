@@ -10,13 +10,17 @@ const repo = fileURLToPath(new URL('../', import.meta.url));
 const localAssets = process.argv.includes('--local-assets');
 const invitationHistory = process.argv.includes('--invitation-history');
 const structuredKnowledge = process.argv.includes('--structured-knowledge');
-assert.ok([invitationHistory, structuredKnowledge].filter(Boolean).length <= 1, 'Choose a single Customer Team scenario.');
-assert.ok(process.argv.slice(2).every(arg => ['--local-assets', '--invitation-history', '--structured-knowledge'].includes(arg)),
+const knowledgeDocuments = process.argv.includes('--knowledge-documents');
+assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments].filter(Boolean).length <= 1,
+  'Choose a single Customer Team scenario.');
+assert.ok(process.argv.slice(2).every(arg =>
+  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
 assert.ok(dashboard && token, 'Use a dashboard checkout and its Preview OIDC token.');
 const fromRepo = createRequire(repo + '/package.json');
+const { createClient } = fromRepo('@supabase/supabase-js');
 const { chromium } = createRequire(dashboard + '/package.json')('playwright');
 const env = fromRepo('dotenv').parse(readFileSync(repo + '/.env.staging'));
 const ref = 'eqhuiejxacgjmgrbubgw';
@@ -118,6 +122,92 @@ async function api(account, path, method = 'GET', body, basePath = '/api/workspa
   });
 }
 const path = '/' + brand + '/assistant-settings';
+const storage = knowledgeDocuments ? createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
+  global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(12000) }) }
+}).storage : null;
+let documentBucket;
+
+async function listDocumentFiles() {
+  const { data, error } = await documentBucket.list(brand, { limit: 100 });
+  assert.ok(!error, 'Could not verify the synthetic storage prefix.');
+  return data.map(row => row.name);
+}
+
+async function verifyKnowledgeDocuments() {
+  const knowledge = (account, suffix, method = 'GET', body) =>
+    api(account, '/' + brand + suffix, method, body, '/api/knowledge');
+  const jwt = await admin.page.evaluate(() => window.Clerk.session.getToken());
+  const form = new FormData();
+  form.set('document', new Blob(['Original document for isolated Knowledge publication QA.'], { type: 'text/plain' }),
+    'staging-document-qa.txt');
+  const uploaded = await fetch(backend + '/api/knowledge/' + brand + '/upload', {
+    method: 'POST', headers: { Authorization: 'Bearer ' + jwt, Origin: origin }, body: form,
+    signal: AbortSignal.timeout(30000)
+  });
+  assert.equal(uploaded.status, 201);
+  const { document: original } = await uploaded.json();
+  assert.match(original.documentId, /^doc_[0-9]+_[a-f0-9]{12}$/);
+  assert.match(original.extraction.storage.bucket, /^[a-z0-9][a-z0-9._-]{1,62}$/i);
+  documentBucket = storage.from(original.extraction.storage.bucket);
+  assert.ok((await listDocumentFiles()).includes(original.storedFileName));
+
+  const originalPath = '/documents/' + original.documentId;
+  await admin.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await admin.page.goto(origin + '/knowledge');
+  await admin.page.getByRole('button', { name: 'View / Edit', exact: true }).click();
+  const text = admin.page.locator('textarea');
+  await text.fill('A stale unpublished browser document.');
+  const replaced = await knowledge(owner, originalPath, 'PUT', {
+    title: 'Published replacement', content: 'Replacement document for isolated Knowledge QA.'
+  });
+  assert.equal(replaced.status, 200);
+  const { document: current } = await replaced.json();
+  assert.match(current.documentId, /^doc_[0-9]+_[a-f0-9]{12}$/);
+  await admin.page.getByRole('button', { name: 'Save and update AI', exact: true }).click();
+  await admin.page.getByText('This document changed while you were editing. Reopen it before saving.',
+    { exact: true }).waitFor();
+  assert.equal((await knowledge(owner, originalPath)).status, 404);
+  const currentPath = '/documents/' + current.documentId;
+  assert.equal((await (await knowledge(owner, currentPath)).json()).content,
+    'Replacement document for isolated Knowledge QA.');
+
+  sql(`do $$ begin
+    if (select count(*) from public.knowledge_documents where brand_id='${brand}') <> 1
+      or not exists (select 1 from public.knowledge_chunks where brand_id='${brand}' and document_id='${current.documentId}')
+      or exists (select 1 from public.knowledge_chunks where brand_id='${brand}' and document_id='${original.documentId}')
+      or (select count(*) from public.workspace_knowledge_file_queue
+        where brand_id='${brand}' and kind='upload' and due_at>now()) <> 1
+    then raise exception 'Document revision, index or abandoned upload reservation was inconsistent'; end if;
+  end $$;`);
+  assert.equal((await api(owner, '/' + brand + '/members/' + admin.id + '/status', 'PATCH', { status: 'suspended' })).status, 204);
+  assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
+  assert.equal((await knowledge(admin, currentPath, 'DELETE')).status, 403);
+  assert.equal((await knowledge(owner, currentPath, 'DELETE')).status, 200);
+  assert.equal((await knowledge(owner, currentPath)).status, 404);
+  sql(`do $$ begin
+    if exists (select 1 from public.knowledge_documents where brand_id='${brand}')
+      or exists (select 1 from public.knowledge_chunks where brand_id='${brand}')
+    then raise exception 'Deleted document remained retrievable'; end if;
+  end $$;
+  update public.workspace_knowledge_file_queue set due_at=clock_timestamp()-interval '1 second'
+  where brand_id='${brand}' and kind='upload';`);
+
+  console.log('PASS hosted upload, atomic replacement, stale browser save, suspension and index deletion.');
+  const deadline = Date.now() + 85000;
+  let files = await listDocumentFiles();
+  while (files.length && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 2500));
+    files = await listDocumentFiles();
+  }
+  assert.deepEqual(files, [], 'The hosted cleanup worker did not remove the synthetic originals before its observation deadline.');
+  sql(`do $$ begin
+    if (select count(*) from public.workspace_knowledge_file_queue
+      where brand_id='${brand}' and kind='delete' and due_at>now()) <> 1
+    then raise exception 'The abandoned upload follow-up sweep was not scheduled'; end if;
+  end $$;`);
+  console.log('PASS staging private storage cleanup of deleted, retired and abandoned document originals.');
+}
+
 
 async function verifyInvitationHistory() {
   const invitations = '/' + brand + '/invitations';
@@ -408,6 +498,7 @@ try {
 
   if (invitationHistory) await verifyInvitationHistory();
   else if (structuredKnowledge) await verifyStructuredKnowledge();
+  else if (knowledgeDocuments) await verifyKnowledgeDocuments();
   else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
@@ -415,7 +506,29 @@ try {
 } finally {
   try {
     if (seeded) {
+      let storageCleaned = false;
+      if (documentBucket) {
+        try {
+          const paths = (await listDocumentFiles()).map(name => brand + '/' + name);
+          if (paths.length) {
+            const { error } = await documentBucket.remove(paths);
+            assert.ok(!error, 'Synthetic Knowledge files could not be removed.');
+          }
+          storageCleaned = true;
+        } catch {
+          console.error('Synthetic Knowledge file cleanup was deferred to the staging queue.');
+          process.exitCode = 1;
+        }
+      }
       sql(`
+        ${knowledgeDocuments ? `
+          ${storageCleaned ? `delete from public.workspace_knowledge_file_queue where brand_id='${brand}';` : `
+            insert into public.workspace_knowledge_file_queue (brand_id,stored_file_name,kind,due_at)
+            select brand_id,stored_file_name,'delete',clock_timestamp() from public.knowledge_documents
+            where brand_id='${brand}' and stored_file_name ~ '^[a-zA-Z0-9._-]+$'
+            on conflict do nothing;`}
+          delete from public.knowledge_chunks where brand_id='${brand}';
+          delete from public.knowledge_documents where brand_id='${brand}';` : ''}
         ${structuredKnowledge ? `delete from public.knowledge_chunks where brand_id='${brand}';
         delete from public.structured_knowledge where brand_id='${brand}';` : ''}
         delete from public.workspace_team_invitations where brand_id='${brand}';
