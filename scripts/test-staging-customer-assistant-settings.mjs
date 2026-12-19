@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const localAssets = process.argv.includes('--local-assets');
-assert.ok(process.argv.slice(2).every(arg => arg === '--local-assets'), 'Use --local-assets for the guarded local build or omit it for the canonical Preview.');
+const invitationHistory = process.argv.includes('--invitation-history');
+assert.ok(process.argv.slice(2).every(arg => ['--local-assets', '--invitation-history'].includes(arg)),
+  'Choose the guarded local build and invitation history scenario with the matching flags.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
 assert.ok(dashboard && token, 'Use a dashboard checkout and its Preview OIDC token.');
@@ -115,26 +117,76 @@ async function api(account, path, method = 'GET', body) {
 }
 const path = '/' + brand + '/assistant-settings';
 
-try {
-  owner = await enroll('teviq.platform.mfa+clerk_test@example.com');
-  admin = await enroll('teviq.transfer.recipient+clerk_test@example.com');
-  assert.notEqual(owner.id,admin.id);
-  sql(`
-    insert into public.brands(id,brand_name,brand_category,support_language,is_active)
-    values ('${brand}','Customer Assistant QA','fashion','English',true);
-    insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
-    values ('${owner.id}','${brand}','${brand}-provisioner');
-    insert into public.workspace_team_members(brand_id,user_id,role,status)
-    values ('${brand}','${admin.id}','admin','active');
-    insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
-      amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
-    values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
-      99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
-    select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
-      'trial',100000 from public.billing_subscriptions where id='${subscription}';`);
-  seeded = true;
+async function verifyInvitationHistory() {
+  const invitations = '/' + brand + '/invitations';
+  const history = '/' + brand + '/invitation-history';
+  assert.equal((await api(admin, history)).status, 403);
+  async function issue(email, role) {
+    const response = await api(owner, invitations, 'POST', { email, role });
+    assert.equal(response.status, 201);
+    return response.json();
+  }
 
+  const original = await issue(admin.email, 'viewer');
+  const rotated = await api(owner, invitations + '/' + original.invitationId + '/resend', 'POST');
+  assert.equal(rotated.status, 201);
+  const replacement = await rotated.json();
+  assert.equal((await api(admin, '/invitations/accept', 'POST', { token: original.token })).status, 403);
+  assert.equal((await api(admin, '/invitations/accept', 'POST', { token: replacement.token })).status, 200);
+  assert.equal((await api(admin, history)).status, 403);
+  const revoked = await issue('synthetic-revoked@example.com', 'agent');
+  assert.equal((await api(owner, invitations + '/' + revoked.invitationId, 'DELETE')).status, 204);
+  assert.equal((await api(owner, invitations + '/' + revoked.invitationId, 'DELETE')).status, 204);
+
+  const response = await api(owner, history);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get('cache-control'), 'private, no-store');
+  const { entries, next } = await response.json();
+  assert.equal(entries.length, 50);
+  assert.equal(next, entries.at(-1).id);
+  assert.deepEqual(entries.slice(0, 3).map(entry =>
+    [entry.id, entry.state, entry.replacedById, entry.acceptedBy, entry.revokedBy]), [
+    [revoked.invitationId, 'revoked', null, null, owner.id],
+    [replacement.invitationId, 'accepted', null, admin.id, null],
+    [original.invitationId, 'replaced', replacement.invitationId, null, owner.id]
+  ]);
+  assert.ok(entries.slice(3).every(entry => entry.state === 'expired'));
+  assert.ok(entries.every(entry => !Object.keys(entry).some(key => /email|hash|token|cipher/i.test(key))));
+  const older = await api(owner, history + '?before=' + next);
+  assert.equal(older.status, 200);
+  const olderPage = await older.json();
+  assert.equal(olderPage.entries.length, 5);
+  assert.equal(olderPage.next, null);
+  assert.ok(olderPage.entries.every(entry => !entries.some(previous => previous.id === entry.id)));
+
+  await owner.page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await owner.page.goto(origin + '/settings');
+  const section = owner.page.getByRole('region', { name: 'Invitation history', exact: true });
+  const toggle = section.getByRole('button', { name: 'Invitation history', exact: true });
+  await toggle.press('Enter');
+  await section.getByText('Viewer invitation · Accepted', { exact: true }).waitFor();
+  await section.getByText('Viewer invitation · Replaced', { exact: true }).waitFor();
+  await section.getByText('Support agent invitation · Revoked', { exact: true }).waitFor();
+  await section.getByText('Replacement invitation ID ' + replacement.invitationId, { exact: true }).waitFor();
+  const more = section.getByRole('button', { name: 'Load older invitations', exact: true });
+  await more.press('Enter');
+  const firstOlder = section.getByRole('listitem').filter({ hasText: olderPage.entries[0].id });
+  await firstOlder.waitFor();
+  assert.equal(await firstOlder.evaluate(node => document.activeElement === node), true);
+  assert.equal(await section.getByRole('listitem').count(), 55);
+  assert.ok(!(await section.innerText()).includes(admin.email));
+  const close = section.getByRole('button', { name: 'Hide invitation history', exact: true });
+  await close.press('Enter');
+  await firstOlder.waitFor({ state: 'detached' });
+  await toggle.press('Enter');
+  assert.equal(await close.getAttribute('aria-expanded'), 'true');
+  await section.getByText('Viewer invitation · Accepted', { exact: true }).waitFor();
+  assert.equal(await section.getByRole('listitem').count(), 50);
+  console.log('PASS hosted invitation lifecycle, owner-only history, keyboard pagination and fresh history on reopening.');
+}
+
+
+async function verifyAssistantSettings() {
   const [ownerInitial, adminInitial] = await Promise.all([api(owner,path),api(admin,path)]);
   assert.equal(ownerInitial.status,200);
   assert.equal(ownerInitial.headers.get('cache-control'),'private, no-store');
@@ -258,6 +310,41 @@ try {
   ]);
   const assetSource = localAssets ? 'guarded local assets' : 'canonical Preview assets';
   console.log('PASS Customer Team settings, keyboard, conflict, role changes, audit and same-session revocation with ' + assetSource + '.');
+}
+
+try {
+  owner = await enroll('teviq.platform.mfa+clerk_test@example.com');
+  admin = await enroll('teviq.transfer.recipient+clerk_test@example.com');
+  assert.notEqual(owner.id,admin.id);
+  sql(`
+    insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+    values ('${brand}','Customer Assistant QA','fashion','English',true);
+    insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
+    values ('${owner.id}','${brand}','${brand}-provisioner');
+    ${invitationHistory ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
+    values ('${brand}','${admin.id}','admin','active');`}
+    insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+      amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
+    values ('${subscription}','${brand}','${brand}-billing','starter-test-v1','fixture',
+      99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
+    ${invitationHistory ? `
+      update public.billing_subscriptions set paid_until=now()+interval '1 day',
+        trial_started_at=now()-interval '43 days', trial_ends_at=now()-interval '40 days',
+        access_started_at=now()-interval '43 days' where id='${subscription}';
+      insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',1000000);
+      insert into public.workspace_team_invitations(brand_id,inviter_user_id,email,role,token_hash,created_at,expires_at)
+      select '${brand}','${owner.id}','expired-'||n||'@example.com','agent',
+        replace('${subscription}','-','')||lpad(n::text,32,'f'),now()-interval '60 hours',now()-interval '12 hours'
+      from generate_series(1,52) n;` : `
+    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+    select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
+      'trial',100000 from public.billing_subscriptions where id='${subscription}';`}`);
+
+  seeded = true;
+
+  if (invitationHistory) await verifyInvitationHistory();
+  else await verifyAssistantSettings();
 } catch (error) {
   console.error(error.stack?.split('\n').slice(0,12).join('\n'));
   process.exitCode=1;
@@ -265,6 +352,7 @@ try {
   try {
     if (seeded) {
       sql(`
+        delete from public.workspace_team_invitations where brand_id='${brand}';
         delete from public.customer_assistant_settings_audit where brand_id='${brand}';
         delete from public.workspace_team_member_audit where brand_id='${brand}';
         delete from public.workspace_team_members where brand_id='${brand}' and user_id='${admin.id}';
