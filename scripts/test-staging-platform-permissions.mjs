@@ -327,6 +327,15 @@ try {
   assert.equal(grantResponse.status, 201);
   const { scopeId } = await grantResponse.json();
   assert.match(scopeId, /^[0-9a-f-]{36}$/i);
+  const validateDirectory = account => api(account, '/workspaces/revalidate', 'POST', {
+    brandIds: [brand, brand + '-unassigned']
+  });
+  const currentDirectory = await validateDirectory(staff);
+  assert.equal(currentDirectory.status, 200);
+  assert.equal(currentDirectory.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await currentDirectory.json(), { brandIds: [brand] });
+  const staffSessionId = await staff.page.evaluate(() => window.Clerk.session.id);
+
   const path = '/workspace-scopes/'+scopeId+'/permissions';
   assert.equal((await api(staff,path)).status,403);
   assert.deepEqual(await (await api(owner,path)).json(),{
@@ -463,10 +472,12 @@ try {
     assert.equal(await ownerPage.getByLabel('Grant ID', { exact: true }).inputValue(), scopeId);
     await button(ownerPage, 'Revoke grant').click();
     await grantRow.waitFor({ state: 'detached' });
-    await button(staffPage, 'Refresh setup status').click();
-    await staffPage.getByRole('alert').filter({ hasText: 'Platform team access is unavailable for this session.' }).waitFor();
+    const directory = staffPage.getByRole('listitem').filter({ has: button(staffPage, 'View setup status') });
+    await directory.waitFor({ state: 'detached', timeout: 42000 });
+    await staffPage.getByText('No workspace grants are active.', { exact: true }).waitFor();
     assert.equal(await staffPage.getByText('Installation unconfirmed', { exact: true }).count(), 0);
     assert.equal(await detail.count(), 0);
+    assert.equal(await staffPage.evaluate(() => window.Clerk.session.id), staffSessionId);
     await button(ownerPage, 'Refresh audit history').click();
     for (const event of ['Workspace read access restricted', 'Workspace read access restored', 'Workspace access revoked']) {
       await ownerPage.getByText(event, { exact: true }).waitFor();
@@ -475,6 +486,9 @@ try {
   } else {
     assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
   }
+  const checkedDirectory = await validateDirectory(staff);
+  assert.equal(checkedDirectory.status, 200);
+  assert.deepEqual(await checkedDirectory.json(), { brandIds: [] });
   const afterRevocation = await api(owner, '/audit');
   assert.equal(afterRevocation.status, 200);
   const revokedEvents = (await afterRevocation.json()).events.filter(event =>

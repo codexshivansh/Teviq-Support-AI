@@ -173,6 +173,27 @@ function createPlatformTeamRouter({
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
   });
+  router.post("/workspaces/revalidate", async (req, res) => {
+    const { brandIds } = req.body || {};
+    if (!Array.isArray(brandIds) || !brandIds.length || brandIds.length > 50 ||
+        brandIds.some(id => typeof id !== "string" || !/^[A-Za-z0-9_-]{1,200}$/.test(id))) {
+      return res.status(400).json({ error: "invalid_workspace_ids" });
+    }
+    try {
+      const requested = new Set(brandIds);
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("revalidate_platform_workspace_directory", {
+        p_actor: req.auth.userId, p_brand_ids: [...requested]
+      }).abortSignal(AbortSignal.timeout(6000));
+      if (error || (data !== null && (!Array.isArray(data) || data.some(id => !requested.has(id))))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (data === null) return res.status(403).json({ error: "platform_access_denied" });
+      return res.json({ brandIds: data });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
   router.get("/workspaces/:brandId/setup", async (req, res) => {
     const { brandId } = req.params;
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {
