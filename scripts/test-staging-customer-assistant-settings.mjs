@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const localAssets = process.argv.includes('--local-assets');
 const invitationHistory = process.argv.includes('--invitation-history');
+const invitationPermissions = process.argv.includes('--invitation-permissions');
 const structuredKnowledge = process.argv.includes('--structured-knowledge');
 const knowledgeDocuments = process.argv.includes('--knowledge-documents');
 const knowledgeAccess = process.argv.includes('--knowledge-access');
@@ -19,10 +20,10 @@ const deliveryReview = process.argv.includes('--delivery-review');
 const billingOwnerRevocation = process.argv.includes('--billing-owner-revocation');
 const playgroundRevocation = process.argv.includes('--playground-revocation');
 const memberRemoval = process.argv.includes('--member-removal');
-assert.ok([invitationHistory, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
+assert.ok([invitationHistory, invitationPermissions, structuredKnowledge, knowledgeDocuments, knowledgeAccess, ownerPanel, conversationRevocation, analyticsRevocation, deliveryReview, billingOwnerRevocation, playgroundRevocation, memberRemoval].filter(Boolean).length <= 1,
   'Choose a single Customer Team scenario.');
 assert.ok(process.argv.slice(2).every(arg =>
-  ['--local-assets', '--invitation-history', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation', '--member-removal'].includes(arg)),
+  ['--local-assets', '--invitation-history', '--invitation-permissions', '--structured-knowledge', '--knowledge-documents', '--knowledge-access', '--owner-panel-revocation', '--conversation-revocation', '--analytics-revocation', '--delivery-review', '--billing-owner-revocation', '--playground-revocation', '--member-removal'].includes(arg)),
   'Use the guarded local assets flag and the desired Customer Team scenario.');
 const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
 const token = process.env.VERCEL_OIDC_TOKEN;
@@ -85,7 +86,7 @@ async function configurePreview(page) {
     const request = route.request();
     const pathname = new URL(request.url()).pathname;
     if (request.method() !== 'GET') return route.fallback();
-    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/playground','/sign-in','/login'].includes(pathname))
+    if (request.isNavigationRequest() && ['/','/settings','/knowledge','/conversations','/analytics','/billing','/playground','/sign-in','/login','/team/invitation'].includes(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist/index.html'), contentType: 'text/html' });
     if (/^\/assets\/[A-Za-z0-9_.-]+\.(js|css|woff2)$/.test(pathname))
       return route.fulfill({ path: resolve(dashboard,'dist' + pathname) });
@@ -699,6 +700,135 @@ async function verifyInvitationHistory() {
   console.log('PASS hosted invitation lifecycle, owner-only history, keyboard pagination and fresh history on reopening.');
 }
 
+async function verifyInvitationPermissions() {
+  const workspace = '/' + brand;
+  const invitations = workspace + '/invitations';
+  const expected = { 'knowledge.read': true, 'analytics.read': false };
+  const { page } = owner;
+  const inviteePage = admin.page;
+  const refreshSettings = async plan => {
+    await page.goto(origin + '/settings');
+    await page.getByText(plan + ' plan', { exact: true }).waitFor();
+  };
+  const pending = async (email = admin.email, permissions = expected) => {
+    const response = await api(owner, invitations);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const { invitations: rows } = await response.json();
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].email, email);
+    assert.deepEqual(rows[0].readOverrides, permissions);
+    return rows[0].id;
+  };
+  const setPlan = standard => sql(`update public.billing_subscriptions set
+    plan_version='${standard ? 'standard-test-v1' : 'starter-test-v1'}',
+    amount_paise=${standard ? 249900 : 99900}, features='${standard ? '["widget","whatsapp"]' : '["widget"]'}'
+    where id='${subscription}' and brand_id='${brand}';`);
+  const readCode = async () => {
+    const field = page.getByLabel('Invitation code for the recipient', { exact: false });
+    await field.waitFor();
+    const code = await field.inputValue();
+    assert.ok(/^[A-Za-z0-9_-]{43}$/.test(code), 'The manual invitation should have a valid code.');
+    return code;
+  };
+
+  await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
+  await refreshSettings('Standard');
+  const create = page.getByRole('button', { name: 'Create invitation', exact: true });
+  const form = page.locator('form').filter({ has: create });
+  const overrides = form.getByRole('group', { name: 'Read access overrides', exact: true });
+  const email = form.getByLabel('Email address', { exact: true });
+  const role = form.getByRole('combobox', { name: /^Role\b/ });
+  await email.fill(admin.email);
+  await role.selectOption('viewer');
+  const knowledge = overrides.getByRole('combobox', { name: /^Knowledge\b/ });
+  const analytics = overrides.getByRole('combobox', { name: /^Analytics\b/ });
+  await knowledge.selectOption('true');
+  await analytics.selectOption('false');
+  await create.press('Enter');
+  await page.getByText('Invitation created.', { exact: true }).waitFor();
+  await page.getByText('Knowledge read access allowed', { exact: true }).waitFor();
+  await page.getByText('Analytics read access denied', { exact: true }).waitFor();
+  assert.equal(await knowledge.inputValue(), '');
+  assert.equal(await analytics.inputValue(), '');
+  const firstId = await pending();
+  const firstCode = await readCode();
+  assert.equal((await api(admin, invitations)).status, 403);
+
+  const replace = page.getByRole('button', { name: 'Replace code', exact: true });
+  await replace.press('Enter');
+  await page.getByText('New invitation code created.', { exact: true }).waitFor();
+  const secondCode = await readCode();
+  assert.ok(secondCode !== firstCode, 'Replacing the invitation must rotate its code.');
+  const secondId = await pending();
+  assert.notEqual(secondId, firstId);
+  assert.equal((await api(admin, '/invitations/accept', 'POST', { token: firstCode })).status, 403);
+  assert.equal((await api(owner, '/invitations/accept', 'POST', { token: secondCode })).status, 403);
+
+  setPlan(false);
+  await refreshSettings('Starter');
+  assert.equal(await overrides.count(), 0);
+  await page.getByText('Your current plan uses role defaults. Revoke this invitation and create a new one for this email.',
+    { exact: true }).waitFor();
+  assert.equal(await replace.isDisabled(), true);
+  await inviteePage.goto(origin + '/team/invitation');
+  const codeField = inviteePage.getByLabel('Invitation code', { exact: true });
+  const accept = inviteePage.getByRole('button', { name: 'Accept invitation', exact: true });
+  await codeField.fill(secondCode);
+  await accept.press('Enter');
+  await inviteePage.getByText('The workspace plan changed and this invitation includes custom permissions. Ask the owner for a new invitation.',
+    { exact: true }).waitFor();
+  assert.equal(await pending(), secondId);
+  const roster = async () => {
+    const response = await api(owner, workspace + '/members');
+    assert.equal(response.status, 200);
+    return (await response.json()).members;
+  };
+  assert.ok(!(await roster()).some(member => member.userId === admin.id));
+
+  setPlan(true);
+  await accept.press('Enter');
+  const joined = inviteePage.getByRole('heading', { name: 'Workspace joined', exact: true });
+  await joined.waitFor();
+  assert.ok(await joined.evaluate(node => node === document.activeElement));
+  const member = (await roster()).find(row => row.userId === admin.id);
+  assert.deepEqual({ role: member?.role, status: member?.status, overrides: member?.permissionOverrides },
+    { role: 'viewer', status: 'active', overrides: expected });
+  assert.equal((await api(admin, workspace + '/access', 'GET', undefined, '/api/knowledge')).status, 204);
+  assert.equal((await api(admin, workspace, 'GET', undefined, '/api/analytics')).status, 403);
+  assert.equal((await api(admin, '/invitations/accept', 'POST', { token: secondCode })).status, 403);
+  assert.equal(await inviteePage.evaluate(() => window.Clerk.session.id), admin.sid);
+  const memberAudit = await api(owner, workspace + '/member-audit');
+  assert.equal(memberAudit.status, 200);
+  const changes = (await memberAudit.json()).events.filter(event =>
+    event.actor_user_id === owner.id && event.member_user_id === admin.id && event.permission);
+  assert.equal(changes.length, 2);
+  assert.deepEqual(Object.fromEntries(changes.map(event => [event.permission, event.new_permission_allowed])), expected);
+  const recoveryEmail = 'invitation-recovery-' + tag + '@example.com';
+  await refreshSettings('Standard');
+  await email.fill(recoveryEmail);
+  await role.selectOption('viewer');
+  await knowledge.selectOption('true');
+  await create.press('Enter');
+  await page.getByText('Knowledge read access allowed', { exact: true }).waitFor();
+  const incompatibleId = await pending(recoveryEmail, { 'knowledge.read': true });
+  setPlan(false);
+  await refreshSettings('Starter');
+  const revoke = page.getByRole('button', { name: 'Revoke', exact: true });
+  await revoke.press('Enter');
+  await page.getByText('No pending invitations.', { exact: true }).waitFor();
+  await email.fill(recoveryEmail);
+  await role.selectOption('viewer');
+  await create.press('Enter');
+  await page.getByText('Invitation created.', { exact: true }).waitFor();
+  await page.getByText(recoveryEmail, { exact: true }).waitFor();
+  assert.notEqual(await pending(recoveryEmail, {}), incompatibleId);
+  assert.equal(await overrides.count(), 0);
+  await revoke.press('Enter');
+  await page.getByText('No pending invitations.', { exact: true }).waitFor();
+  console.log('PASS signed-in invitation permissions, code rotation, synthetic plan-change guard, scoped access, audit and Starter revoke/reissue.');
+}
+
 async function verifyMemberRemoval() {
   const invitations = '/' + brand + '/invitations';
   const pending = await api(owner, invitations, 'POST', {
@@ -1024,7 +1154,7 @@ try {
     values ('${brand}','Customer Assistant QA','fashion','English',true);
     insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id)
     values ('${owner.id}','${brand}','${brand}-provisioner');
-    ${invitationHistory ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
+    ${invitationHistory || invitationPermissions ? '' : `insert into public.workspace_team_members(brand_id,user_id,role,status)
     values ('${brand}','${admin.id}','${conversationRevocation ? 'agent' : analyticsRevocation || deliveryReview ? 'manager' : 'admin'}','active');`}
     ${conversationRevocation ? `insert into public.chat_logs(brand_id,customer_id,channel,message)
       values ('${brand}','qa-first','widget','First synthetic transcript'),
@@ -1049,14 +1179,14 @@ try {
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
     values ('${subscription}','${brand}','${billingOwnerRevocation ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
-    ${invitationHistory || knowledgeAccess || analyticsRevocation || billingOwnerRevocation || memberRemoval ? `
+    ${invitationHistory || invitationPermissions || knowledgeAccess || analyticsRevocation || billingOwnerRevocation || memberRemoval ? `
       update public.billing_subscriptions set paid_until=now()+interval '1 day',
         ${analyticsRevocation ? `plan_version='growth-test-v1',amount_paise=319900,features='["widget","whatsapp","instagram"]',`
-          : knowledgeAccess ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
+          : knowledgeAccess || invitationPermissions ? `plan_version='standard-test-v1',amount_paise=249900,features='["widget","whatsapp"]',` : ''}
         trial_started_at=now()-interval '43 days', trial_ends_at=now()-interval '40 days',
         access_started_at=now()-interval '43 days' where id='${subscription}';
       insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
-      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${analyticsRevocation ? 6000000 : knowledgeAccess ? 3000000 : 1000000});
+      values (gen_random_uuid(),'${brand}','${subscription}',now()-interval '29 days',now()+interval '1 day','paid',${analyticsRevocation ? 6000000 : knowledgeAccess || invitationPermissions ? 3000000 : 1000000});
       ${billingOwnerRevocation ? `
         insert into public.ai_credit_accounts (brand_id,available_subpaise)
         values ('${brand}',125000000);
@@ -1074,6 +1204,7 @@ try {
   seeded = true;
 
   if (invitationHistory) await verifyInvitationHistory();
+  else if (invitationPermissions) await verifyInvitationPermissions();
   else if (structuredKnowledge) await verifyStructuredKnowledge();
   else if (knowledgeDocuments) await verifyKnowledgeDocuments();
   else if (knowledgeAccess) await verifyKnowledgeAccess();
