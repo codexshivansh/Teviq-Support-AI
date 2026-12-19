@@ -609,6 +609,7 @@ service.reconcile = async row => {
     assert.equal(mismatchedAction.status, 409, JSON.stringify(await mismatchedAction.json()));
     const logged = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'acknowledged' }) });
     assert.equal(logged.status, 201);
+    assert.equal(logged.headers.get('cache-control'), 'no-store');
     assert.equal((await logged.json()).action.operator_user_id, 'admin');
     providerRecord = { ...providerRecord, plan_id: 'wrong_plan' };
     const badCheck = await fetch(actionUrl, { method: 'POST', headers: { 'x-test-user': 'admin', 'Content-Type': 'application/json' }, body: JSON.stringify({ reason: 'manual_payment_review', action: 'provider_checked' }) });
@@ -632,6 +633,7 @@ service.reconcile = async row => {
     assert.equal(rows[0].review_required,true,'inspection must not clear the unresolved issue');
     const history = await fetch(actionUrl, { headers: { 'x-test-user': 'admin' } });
     assert.equal(history.status, 200);
+    assert.equal(history.headers.get('cache-control'), 'no-store');
     assert.equal((await history.json()).actions.length, 2);
     process.env.BILLING_TEST_ENABLED = 'false';
     assert.equal((await fetch(url, { headers: schedulerHeaders })).status, 401);

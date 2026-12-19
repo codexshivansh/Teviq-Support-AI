@@ -158,6 +158,11 @@ router.post('/wallet-recharge-issues/:rechargeId/find-order', asyncHandler(async
   }
 }));
 
+router.use('/issues/:subscriptionId/actions', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
 router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
   return res.json({ actions: await listBillingIssueActions(service, req.params.subscriptionId) });
 }));
