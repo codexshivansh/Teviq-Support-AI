@@ -1,0 +1,231 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createHmac, randomUUID } from 'node:crypto';
+
+const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const dashboard = process.env.TEVIQ_QA_DASHBOARD_CHECKOUT;
+assert.ok(dashboard && process.env.VERCEL_OIDC_TOKEN, 'Use a dashboard checkout and its Preview OIDC token.');
+const hosted = process.argv.includes('--hosted');
+const requireBackend = createRequire(repo + '/package.json');
+const { chromium } = createRequire(dashboard + '/package.json')('playwright');
+const env = requireBackend('dotenv').parse(readFileSync(repo + '/.env.staging'));
+const origin = 'https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app';
+const backend = 'https://teviq-support-ai-staging.onrender.com';
+let local;
+const db = new URL(env.DATABASE_URL);
+const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
+const tag = randomUUID().slice(0, 8);
+const marker = 'synthetic-platform-permissions-' + tag;
+const scopeId = randomUUID();
+const brand = 'qa-platform-scope-' + tag;
+const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
+const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
+assert.ok(requireBackend('./config/env').isBillingTestDatabaseConfigured(env));
+assert.equal(new URL(env.ISOLATED_TEST_SUPABASE_URL).origin, 'https://eqhuiejxacgjmgrbubgw.supabase.co');
+assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
+  (db.hostname.endsWith('.pooler.supabase.com') && decodeURIComponent(db.username).endsWith('.' + ref)));
+assert.match(env.CLERK_SECRET_KEY, /^sk_test_/);
+assert.equal((await (await fetch(backend + '/health')).json()).environment, 'staging');
+
+async function clerk(path, method = 'GET') {
+  const response = await fetch('https://api.clerk.com/v1' + path, {
+    method, headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY }
+  });
+  if (!response.ok) throw Error('Clerk HTTP ' + response.status);
+  return response.json();
+}
+const instance = await clerk('/instance');
+assert.equal(instance.id, 'ins_3FpCZAHvYPBc3Gjm4EY0qltvale');
+assert.equal(instance.environment_type, 'development');
+
+function sql(statement) {
+  const result = spawnSync('psql', ['-X', '-w', '-v', 'ON_ERROR_STOP=1'], {
+    input: "begin; set local statement_timeout='12s';\n" + statement + '\ncommit;',
+    env: { ...process.env, PGHOST: db.hostname, PGPORT: db.port || '5432',
+      PGUSER: decodeURIComponent(db.username), PGPASSWORD: decodeURIComponent(db.password),
+      PGDATABASE: db.pathname.slice(1), PGSSLMODE: 'require', PGCONNECT_TIMEOUT: '10' },
+    encoding: 'utf8', timeout: 24000
+  });
+  if (result.status !== 0) throw Error('Isolated staging SQL failed (fixture or cleanup).');
+  return result.stdout;
+}
+
+const executablePath = process.env.TEVIQ_QA_BROWSER_PATH;
+const browser = await chromium.launch(executablePath ? { executablePath } : {});
+const accounts = [];
+let owner, staff, seeded = false;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const period = () => Math.floor(Date.now() / 30000);
+function code(secret) {
+  const bits = [...secret.toUpperCase().replace(/=+$/, '')].map(c =>
+    'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c).toString(2).padStart(5, '0')).join('');
+  const key = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)));
+  const counter = Buffer.alloc(8);
+  counter.writeBigUInt64BE(BigInt(period()));
+  const hash = createHmac('sha1', key).update(counter).digest();
+  return String((hash.readUInt32BE(hash.at(-1) & 15) & 0x7fffffff) % 1000000).padStart(6, '0');
+}
+async function evaluateWithNavigation(page, task, value) {
+  try { return await page.evaluate(task, value); }
+  catch (error) {
+    if (!error.message.includes('Execution context was destroyed')) throw error;
+  }
+}
+async function first(account, expectsMfa) {
+  const { page, email } = account;
+  await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client);
+  let status;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    status = await evaluateWithNavigation(page, async identifier => {
+    const c = window.Clerk;
+    if (!c?.client) return 'client_unavailable';
+    const signIn = await c.client.signIn.create({ identifier });
+    const factor = signIn.supportedFirstFactors.find(item => item.strategy === 'email_code');
+    await signIn.prepareFirstFactor({ strategy: 'email_code', emailAddressId: factor.emailAddressId });
+    const result = await signIn.attemptFirstFactor({ strategy: 'email_code', code: '424242' });
+    if (result.status === 'complete') await c.setActive({ session: result.createdSessionId });
+    return result.status;
+    }, email);
+    if (status !== 'client_unavailable' && (status !== undefined || !expectsMfa)) break;
+    await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client);
+  }
+  if (expectsMfa) assert.equal(status, 'needs_second_factor');
+  else await page.waitForFunction(() => window.Clerk?.user?.id);
+}
+async function api(account, path, method = 'GET', payload, target = hosted ? backend : local) {
+  const token = await account.page.evaluate(() => window.Clerk.session.getToken());
+  return fetch(target + '/api/platform-team' + path, {
+    method, headers: { Authorization: 'Bearer ' + token, Origin: origin, 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload)
+  });
+}
+async function enroll(email) {
+  const page = await (await browser.newContext()).newPage();
+  const account = { page, email };
+  accounts.push(account);
+  await page.route(origin + '/**', route => route.continue({
+    headers: {...route.request().headers(), 'x-vercel-trusted-oidc-idp-token':process.env.VERCEL_OIDC_TOKEN}
+  }));
+  await page.goto(origin);
+  await first(account, false);
+  account.id = await page.evaluate(() => window.Clerk.user.id);
+  assert.match(account.id, /^user_[a-zA-Z0-9]+$/);
+  const user = await clerk('/users/' + account.id);
+  assert.ok(user.email_addresses.some(item => item.email_address === email));
+  assert.equal(user.totp_enabled, false);
+  const secret = await page.evaluate(async () => (await window.Clerk.user.createTOTP()).secret);
+  const enrollment = period();
+  await page.evaluate(value => window.Clerk.user.verifyTOTP({ code: value }), code(secret));
+  account.enrolled = true;
+  await evaluateWithNavigation(page, () => window.Clerk?.signOut());
+  await page.goto(origin);
+  await page.waitForFunction(() => window.Clerk?.loaded && window.Clerk?.client && !window.Clerk.user);
+  await first(account, true);
+  if (period() === enrollment) await pause((enrollment + 1) * 30000 - Date.now() + 500);
+  await evaluateWithNavigation(page, async value => {
+    const c = window.Clerk;
+    const result = await c.client.signIn.attemptSecondFactor({ strategy: 'totp', code: value });
+    await c.setActive({ session: result.createdSessionId });
+  }, code(secret));
+  await page.waitForFunction(id => window.Clerk?.user?.id === id, account.id);
+  const factorVerified = await page.evaluate(async () => {
+    const token = await window.Clerk.session.getToken();
+    const claims = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/')));
+    return claims.azp === location.origin && claims.fva?.[1] >= 0;
+  });
+  assert.ok(factorVerified);
+  console.log('Verified fresh staging MFA for synthetic participant');
+  return account;
+}
+const express = requireBackend('express');
+const app = express();
+process.env.CLERK_SECRET_KEY = env.CLERK_SECRET_KEY;
+process.env.BILLING_TEST_ENABLED = 'true';
+process.env.NODE_ENV = 'test';
+app.use(express.json());
+app.use('/api/platform-team', requireBackend('./middleware/clerkAuth.middleware').requireClerkAuth,
+  requireBackend('./routes/platformTeam.routes').createPlatformTeamRouter({
+    env: { ...env, NODE_ENV: 'test', PLATFORM_TEAM_STAGING_ENABLED: 'true' }
+  }));
+const server = await new Promise(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
+local = 'http://127.0.0.1:' + server.address().port;
+try {
+  owner = await enroll(ownerEmail);
+  staff = await enroll(staffEmail);
+  const deployedGate = await api(owner, '/me', 'GET', undefined, backend);
+  if (hosted) {
+    assert.equal(deployedGate.status, 403, 'Hosted staging must enable Platform Team, with no existing synthetic owner access.');
+  } else {
+    assert.equal(deployedGate.status, 404, 'Expected existing hosted Platform Team gate off in local-router mode.');
+  }
+  sql(`
+    do $$ begin
+      if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
+    end $$;
+    insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
+      values ('${owner.id}','platform_owner','active','${marker}','${marker}',now()),
+             ('${staff.id}','technical_admin','active','${marker}','${marker}',now());
+    insert into public.brands(id,brand_name,brand_category,support_language,is_active)
+      values ('${brand}','Synthetic platform retry','fashion','English',true);
+    insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+      values ('${scopeId}','${staff.id}','${brand}','${owner.id}','${marker}',now(),now()+interval '1 hour');
+  `);
+  seeded = true;
+  const path = '/workspace-scopes/'+scopeId+'/permissions';
+  assert.equal((await api(staff,path)).status,403);
+  assert.deepEqual(await (await api(owner,path)).json(),{eligible:['inbox_review'],restricted:[]});
+  const readSetup = async () => {
+    const response = await api(staff,'/workspaces/'+brand+'/setup');
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  assert.ok('inboxReview' in await readSetup());
+  assert.equal((await api(owner,path+'/inbox_review','PUT',{restricted:true})).status,204);
+  assert.ok(!('inboxReview' in await readSetup()));
+  assert.equal((await api(owner,path+'/inbox_review','PUT',{restricted:false})).status,204);
+  assert.ok('inboxReview' in await readSetup());
+  const audit = await api(owner,'/audit');
+  assert.equal(audit.status,200);
+  const scopedEvents = (await audit.json()).events.filter(event=>event.scopeId===scopeId && event.permission==='inbox_review');
+  assert.deepEqual(scopedEvents.map(({action,actorId,memberId})=>({action,actorId,memberId})),
+    ['restored','restricted'].map(action=>({action:'workspace.permission.'+action,actorId:owner.id,memberId:staff.id})));
+  sql(`update public.platform_team_workspace_scopes set revoked_at=now() where id='${scopeId}';`);
+  assert.equal((await api(owner,path)).status,403);
+  assert.equal((await api(staff,'/workspaces/'+brand+'/setup')).status,403);
+  console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
+} catch (error) {
+  console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
+  process.exitCode = 1;
+} finally {
+  try {
+    if (seeded) {
+      sql(`delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
+        delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
+        delete from public.platform_team_workspace_scopes where brand_id='${brand}';
+        delete from public.platform_team_invitation_audit where invitation_id in
+          (select id from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}');
+        delete from public.platform_team_invitations where invited_by='${owner.id}' and invitee_email='${staffEmail}';
+        delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
+        delete from public.platform_team_members where user_id='${staff.id}' and verification_reference='${marker}';
+        delete from public.platform_team_members where user_id='${owner.id}' and verification_reference='${marker}';
+        delete from public.brands where id='${brand}';`);
+      console.log('Staging platform fixtures removed');
+    }
+  } finally {
+    const outcomes = await Promise.allSettled(accounts.map(async account => {
+      try {
+        await evaluateWithNavigation(account.page, () => window.Clerk?.signOut());
+      } finally {
+        if (account.enrolled) await clerk('/users/' + account.id + '/totp', 'DELETE');
+      }
+    }));
+    await browser.close();
+    await new Promise(resolve=>server.close(resolve));
+    assert.ok(outcomes.every(outcome => outcome.status === 'fulfilled'), 'Synthetic account cleanup needs review.');
+    console.log('Synthetic accounts signed out and temporary authenticators removed');
+  }
+}
