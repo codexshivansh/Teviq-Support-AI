@@ -838,6 +838,12 @@ Render staging `24743aa` uses the current workspace claim for Team-mode spending
 
 A two-session isolated PostgreSQL test confirmed that the former Owner's write waited on the locked subscription and then was denied after the owner claim changed. The successor wrote one exact audit row. In signed-in hosted validation, guarded dashboard `6b85b39` saved ₹0 daily and ₹1.234567 per billing cycle after the synthetic ownership change. The former Owner received HTTP 403 and had no cap audit entry. The new Owner's one entry matched both amounts, the ₹125 prepaid balance and original payer were preserved, and the synthetic rows and sessions were removed. The full Billing and Team suites and legacy spending-cap route test passed. The authenticated Auto Top-up quote still returned HTTP 503. The canonical `customer:billing-owner` replay remains open.
 
+### Current owner checks for recharge responses
+
+Render staging `45676c7` rechecks the authoritative Team workspace owner after verifying a recharge status or quote and before returning its details. A controlled HTTP regression paused a pending-recharge provider read and changed the claim. The former Owner received private HTTP 403 without the recharge payload, while the successor could read the exact pending recharge and its original payer attribution was preserved. A separate in-flight quote returned the same denial after the claim changed.
+
+An exact staging read through a temporary Clerk Development owner session returned the verified recharge refunded before wallet credit and a private ₹100 recharge quote with matching totals. Anonymous access was denied, an unknown recharge returned HTTP 404, and the session was revoked. The authenticated Auto Top-up quote returned HTTP 503. Full Billing and Team suites passed.
+
 ### Final access before funded reply delivery
 
 Migration `20261219231300` and Render `fc1b2c4` require a staged automated WhatsApp or Instagram worker to recheck the exact conversation's human takeover and billing entitlement when it claims the saved reply for delivery. Controlled worker and isolated database cases verified saved-reply recovery, lease ownership, exact grace and reply-window cutoff, and rejection after handoff or a changed workspace connection. The Website Playground returned a funded reply, with its permission check and billing deadline applied before response. Manual replies still use their distinct workspace and provider checks. Actual Meta delivery remains open under G1-09.
