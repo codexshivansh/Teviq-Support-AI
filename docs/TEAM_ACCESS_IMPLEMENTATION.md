@@ -975,3 +975,5 @@ Healthy Render `5f67725` and guarded dashboard `a04aa73` verified a Growth-to-St
 ### Transfer readiness after wallet refund reconciliation
 
 Isolated migration `20261220031700` uses the existing financial resolution marker when checking Auto Top-up transfer blockers. The rollback fixture reproduced the stale hold after a verified full refund on the old schema. On the deployed schema, partial refund evidence still blocked transfer. Recovery posted one exact principal reversal and kept the refund evidence and operator attribution. A new provider dispute observation restored the hold. The non-owner remained unable to read the blockers. The fixture used synthetic provider evidence.
+
+Render staging `59c08a6` reported healthy. Billing, Team and all 55 isolated Team SQL fixtures passed. The signed-in QA owner's Auto Top-up quote continued to return HTTP 503.
