@@ -466,6 +466,9 @@ async function verifyBillingRetentionOwner() {
     await page.goto(origin + '/billing');
     const retention = page.getByRole('region', { name: 'Workspace data retention', exact: true });
     await retention.getByText(/90-day retention window through/).waitFor();
+    await page.getByRole('heading', { name: 'Autopay completed', exact: true }).waitFor();
+    await page.getByText('Trial access has ended.', { exact: true }).waitFor();
+    assert.equal(await page.getByText(/^(First monthly charge|Original first charge date) ·/).count(), 0);
     return retention;
   };
   const before = await open(owner);
