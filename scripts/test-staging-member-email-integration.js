@@ -14,6 +14,7 @@ const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.rou
 const { createWorkspaceMemberEmailWorker, MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } =
   require('../services/workspaceMemberEmail.service');
 const { ALERT_FROM } = require('../services/walletAlertEmail.service');
+const { checkStagingEmailDelivery } = require('./check-staging-email-delivery');
 
 const env = parse(readFileSync(join(__dirname, '../.env.staging')));
 if (!isBillingTestDatabaseConfigured(env)
@@ -155,6 +156,8 @@ async function main() {
     assert.equal(review.state,'accepted');
     assert.equal(review.attempts,2);
     assert.equal(review.deliveryStatus,'delivered');
+    assert.deepEqual(await checkStagingEmailDelivery({env,kind:'member',brandId:brand,eventId:audit,expected:'delivered'}),
+      {kind:'member',...review});
     assert.equal(await rpc('workspace_member_email_delivery_review',{p_brand:brand+'-foreign',p_event:audit}),null);
     assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
     assert.deepEqual(events,Array(2).fill('teviq-staging-team-activity/'+audit));
@@ -189,6 +192,8 @@ async function main() {
     assert.equal(recovered.state,'accepted');
     assert.equal(recovered.attempts,1);
     assert.equal(recovered.deliveryStatus,'bounced');
+    assert.deepEqual(await checkStagingEmailDelivery({env,kind:'member',brandId:brand,eventId:lostSend,expected:'bounced'}),
+      {kind:'member',...recovered});
     const conflict=await rpc('workspace_member_email_delivery_review',conflictArgs);
     assert.equal(conflict.state,'needs_review');
     assert.equal(conflict.attempts,1);

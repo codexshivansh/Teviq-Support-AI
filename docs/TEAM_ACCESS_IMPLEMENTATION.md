@@ -578,6 +578,21 @@ Membership lifecycle email now has an outbox linked to the existing audit event.
 
 Membership lifecycle email delivery evidence now uses the existing signed staging Resend webhook and a separate service-only ledger. The webhook routes only the membership subject and exact configured simulator recipient to the membership recorder. Events can arrive before sender acceptance and attach only by exact provider email ID once accepted. The read-only service review exposes event ID, queue state, attempts and delivery evidence for the exact workspace and audit event without recipient or provider identifiers. Isolated staging migration `20261219009000` and committed-schema rollback passed for early arrival, replay, conflicting replay, delayed-after-terminal precedence and tenant scope. Local signed webhook tests verified valid membership and wallet routing, signature tampering and other-recipient rejection. Actual provider delivery remains open under G2-03.
 
+### Verify staging email receipts
+
+Use the authorized simulator settings in [G1-06 and G2-03](TEVIQ_FOUNDER_ACTIONS.md). For the delivery and bounce cases use verified QA recipients on `delivered@resend.dev` and `bounced@resend.dev`, or labels on those addresses. Generate a fresh scoped event for each outcome and record its membership outbox event ID or wallet alert ID. [Resend simulator addresses](https://resend.com/docs/dashboard/emails/send-test-emails)
+
+From the backend directory, check the receipt after the hosted sender and webhook have processed the exact event.
+
+```sh
+node scripts/check-staging-email-delivery.js --kind member \
+  --workspace-id "$TEVIQ_QA_WORKSPACE_ID" --event-id "$TEVIQ_QA_EMAIL_EVENT_ID" --expected delivered
+```
+
+Use `--kind wallet` with the wallet alert ID for billing alert acceptance. Use `--expected bounced` with the separate bounce fixture. The verifier fails if the requested workspace and event lack linked provider acceptance and the expected terminal delivery receipt. It reads the existing evidence projections and reports only the event ID, state, attempt count, outcome and timestamp.
+
+The isolated PostgREST integration verified the command against the membership delivery and bounce fixtures. A separate wallet fixture confirmed that acceptance required the exact signed synthetic bounce, that another workspace could not read it, and that replay preserved one receipt. All fixtures were cleaned up. Actual hosted Resend delivery remains open.
+
 Workspace ownership transfer request, cancellation and acceptance now queue one lifecycle email per participant and transition. The queue uses explicit source references and a unique participant/event constraint, skips stale request notices after closure, and avoids duplicate generic membership mail when the transfer changes owner roles. Migration `20261219010000` was applied to isolated staging. Committed-schema rollback tests passed for participant scoping, repeat cancellation, stale request suppression, acceptance and existing membership delivery evidence. Local mocked delivery verifies transfer copy and stable idempotency. Time-driven expiry email and actual Resend delivery remain open. The staging worker remains disabled.
 
 Workspace invitation acceptance queues separate notices for the signed-in acceptor and inviter. Revocation and expiry queue notices for the inviter, whose Clerk subject is already bound. An unaccepted invite address is never used by the lifecycle worker. The scoped worker claim materializes transfer and invitation expiry once per eligible participant using the same terminal precedence as Team activity. Late revocation preserves the earlier expiry, and closed transfers do not send stale request notices. Isolated staging migration `20261219011000` and rollback tests passed for real SQL recipient scoping, time boundaries, late revocation and replay. The transfer outbox and mocked worker regressions also passed. No provider dispatch was enabled. Actual email acceptance is tracked in G2-03.
