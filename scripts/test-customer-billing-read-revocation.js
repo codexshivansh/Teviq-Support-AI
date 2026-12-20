@@ -244,9 +244,9 @@ walletRecharge.dependencies = () => ({
     method: 'POST', headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.64' },
     signal: AbortSignal.timeout(5000)
   });
-  const startRenewal = actor => fetch(url + '/subscriptions/fixture/renewal', {
+  const startRenewal = (actor, intent = { consentVersion: renewalMandate.CONSENT }) => fetch(url + '/subscriptions/fixture/renewal', {
     method: 'POST', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
-    body: JSON.stringify({ consentVersion: renewalMandate.CONSENT }), signal: AbortSignal.timeout(5000)
+    body: JSON.stringify(intent), signal: AbortSignal.timeout(5000)
   });
 
   const cases = [
@@ -447,6 +447,30 @@ walletRecharge.dependencies = () => ({
     subscription.paid_until = new Date(Math.floor((now + 5 * day) / 1000) * 1000).toISOString();
     delete renewal.downgrade_handoff_started_at;
     rows.billing_mandate_replacements = null;
+    const stagingFixture = {
+      NODE_ENV: 'staging', BILLING_TEST_SCHEDULED_DOWNGRADE_ENABLED: 'true',
+      SUPABASE_URL: 'https://staging-db.example.invalid', ISOLATED_TEST_SUPABASE_URL: 'https://staging-db.example.invalid',
+      PRODUCTION_SUPABASE_URL: 'https://production-db.example.invalid'
+    };
+    const previousEnvironment = Object.fromEntries(Object.keys(stagingFixture).map(key => [key, process.env[key]]));
+    Object.assign(process.env, stagingFixture);
+    try {
+      const staleDowngrade = await startRenewal('successor', {
+        consentVersion: renewalMandate.DOWNGRADE_CONSENT,
+        targetPlanId: 'starter-test-v1',
+        expectedPaidUntil: period.period_end
+      });
+      assert.equal(staleDowngrade.status, 409);
+      assert.equal(staleDowngrade.headers.get('cache-control'), 'private, no-store');
+      assert.equal((await staleDowngrade.json()).error, 'downgrade_billing_date_changed');
+      assert.deepEqual(renewalClaims, []);
+      assert.deepEqual(renewalCreates, []);
+    } finally {
+      for (const [key, value] of Object.entries(previousEnvironment)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
     const formerOwnerStart = await startRenewal('payer');
     assert.equal(formerOwnerStart.status, 403);
     assert.deepEqual(renewalClaims, []);

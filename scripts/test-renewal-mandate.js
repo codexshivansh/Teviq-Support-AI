@@ -9,7 +9,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
-let downgradeAmountPaid=99900,downgradePaidCount=0,closeActiveHandoff=false;
+let downgradeAmountPaid=99900,downgradePaidCount=0,closeActiveHandoff=false,nextPaidUntil=null;
 let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
 const chargeReviewObservations=[];
@@ -164,6 +164,11 @@ billing.reconcile=async (row,_deps,options)=>{
   s.last_checked_at=s.cancelled_at;
   return {...s};
  }
+ if(nextPaidUntil){
+  s.paid_until=nextPaidUntil;
+  nextPaidUntil=null;
+  return {...s};
+ }
  return row;
 };
 (async()=>{
@@ -305,10 +310,21 @@ billing.reconcile=async (row,_deps,options)=>{
   provider_start_at:new Date(now-60*86400000).toISOString(),trial_ends_at:new Date(now-60*86400000).toISOString(),
   plan_version:'standard-test-v1',amount_paise:249900,currency:'INR'});
  const scheduled=Date.parse(s.paid_until)/1000;
- const downgrade={brandId:'client',userId:'owner',consentVersion:renewal.DOWNGRADE_CONSENT,targetPlanId:'starter-test-v1'};
+ const downgrade={brandId:'client',userId:'owner',consentVersion:renewal.DOWNGRADE_CONSENT,
+  targetPlanId:'starter-test-v1',expectedPaidUntil:s.paid_until};
  await assert.rejects(renewal.start(downgrade,deps),/downgrade_unavailable/);
  process.env.BILLING_TEST_SCHEDULED_DOWNGRADE_ENABLED='true';
  process.env.RAZORPAY_TEST_PLAN_IDS=JSON.stringify({'starter-test-v1':'plan_starter'});
+ const createsBeforeConsent=createCount;
+ const movedBoundary=new Date((scheduled+86400)*1000).toISOString();
+ await assert.rejects(renewal.start({...downgrade,expectedPaidUntil:undefined},deps),/downgrade_billing_date_changed/);
+ await assert.rejects(renewal.start({...downgrade,expectedPaidUntil:movedBoundary},deps),/downgrade_billing_date_changed/);
+ nextPaidUntil=movedBoundary;
+ await assert.rejects(renewal.start(downgrade,deps),/downgrade_billing_date_changed/);
+ assert.equal(s.paid_until,movedBoundary);
+ assert.equal(intent,null,'reconciliation must not create a replacement under stale consent');
+ assert.equal(createCount,createsBeforeConsent,'Razorpay must not receive a create without consent to the current date');
+ s.paid_until=downgrade.expectedPaidUntil;
  await assert.rejects(renewal.start({...downgrade,targetPlanId:'standard-test-v1'},deps),/invalid_downgrade_plan/);
  const staged=await renewal.start(downgrade,deps);
  assert.equal(renewal.publicState(staged).scheduledDowngrade,true);
@@ -341,6 +357,9 @@ billing.reconcile=async (row,_deps,options)=>{
  await renewal.refresh(downgrade,deps);
  assert.equal(downgradeObservations.at(-1).p_failed_invoice,dueInvoice.id);
  assert.equal(renewal.publicState(intent).paymentFailed,true);
+ downgradePaidCount=1;
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null,'a fresh provider read reporting a debit must suppress recovery');
+ downgradePaidCount=0;
  assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),'https://rzp.io/rzp/TestRecovery');
  assert.equal(await renewal.downgradeRecoveryLink({...downgrade,userId:'other'},deps),null);
  const priorTeamFlag=process.env.WORKSPACE_TEAM_STAGING_ENABLED;

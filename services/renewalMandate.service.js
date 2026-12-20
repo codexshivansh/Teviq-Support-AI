@@ -58,7 +58,7 @@ function sameCancellation(subscription,intent){
  return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&
   (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
 }
-async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
+async function start({brandId,userId,consentVersion,targetPlanId,expectedPaidUntil},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
  const activeHandoff=consentVersion===ACTIVE_DOWNGRADE_CONSENT;
@@ -75,6 +75,9 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  let s=await billing.result(readOwnerSubscription(db,owner,'*'));
  await assertCurrentBillingOwner(db,owner);
  if(!s)throw new Error('renewal_not_ready');
+ const consentedDowngradeBoundary=typeof expectedPaidUntil==='string'?Date.parse(expectedPaidUntil):NaN;
+ if(downgrade&&consentedDowngradeBoundary!==Date.parse(s.paid_until))
+  throw new Error('downgrade_billing_date_changed');
  const downgradeTarget=downgrade?plans.find(plan=>plan.id===targetPlanId&&plan.amount_paise<s.amount_paise&&plan.currency===s.currency):null;
  if(downgrade&&!downgradeTarget)throw new Error('invalid_downgrade_plan');
  const existing=await openIntent(db,s.id);
@@ -107,9 +110,11 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
   : closedMandateCanRenew(subscription);
  if(!predecessorEligible(s)||!s.access_started_at||!eligiblePeriod)throw new Error('renewal_not_ready');
  // Reconcile final old-mandate invoices before fixing the new billing start.
- const oldStatus=s.provider_status,consentedAnchor=s.paid_until;
+ const oldStatus=s.provider_status;
  s=await billing.reconcile(s,deps,{requireSettledMandate:true});
- if(!predecessorEligible(s)||s.provider_status!==oldStatus||(activeHandoff&&s.paid_until!==consentedAnchor))
+ if(downgrade&&consentedDowngradeBoundary!==Date.parse(s.paid_until))
+  throw new Error('downgrade_billing_date_changed');
+ if(!predecessorEligible(s)||s.provider_status!==oldStatus)
   throw new Error('renewal_not_ready');
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id||remote.plan_id!==s.provider_plan_id||
@@ -298,7 +303,7 @@ async function downgradeRecoveryLink({brandId,userId},deps=billing.dependencies(
 
  const remote=await gateway.get(intent.provider_subscription_id);
  if(remote.id!==intent.provider_subscription_id||!matchesScheduledReplacement(remote,intent)||
-    !['pending','halted'].includes(remote.status))return null;
+    remote.paid_count!==0||!['pending','halted'].includes(remote.status))return null;
  const url=billing.verifiedRenewalRecoveryUrl(remote);
  if(!url)return null;
  const invoices=await gateway.invoices(intent.provider_subscription_id);
