@@ -1,6 +1,7 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {requireWorkspacePermission,isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
+const {assertCurrentBillingOwner}=require('../services/subscriptionOwnerRead.service');
 const wallet=require('../services/walletRecharge.service');
 
 router.use('/:brandId',(req,res,next)=>{
@@ -15,12 +16,18 @@ router.get('/:brandId/quote',async(req,res)=>{
  if(!/^\d+$/.test(req.query.netPaise||''))return res.status(400).json({message:'Enter a valid recharge amount.'});
  try{
   const {db}=wallet.dependencies();
-  const subscription=await wallet.quoteSubscription(db,req.params.brandId,req.auth.userId);
+  const owner={brandId:req.params.brandId,userId:req.auth.userId};
+  const subscription=await wallet.quoteSubscription(db,owner.brandId,owner.userId);
   if(!subscription)return res.sendStatus(404);
-  await wallet.ensureRechargeEligible(db,subscription,req.params.brandId);
-  return res.json({quote:wallet.quote(Number(req.query.netPaise))});
- }catch(error){return res.status(error.message==='minimum_recharge_100_rupees'?400:503)
-  .json({message:'Recharge quote is unavailable.'});}
+  await wallet.ensureRechargeEligible(db,subscription,owner.brandId);
+  const quote=wallet.quote(Number(req.query.netPaise));
+  await assertCurrentBillingOwner(db,owner);
+  return res.json({quote});
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  return res.status(error.message==='minimum_recharge_100_rupees'?400:503)
+   .json({message:'Recharge quote is unavailable.'});
+ }
 });
 router.post('/:brandId/recharges',async(req,res)=>{
  try{
@@ -48,6 +55,7 @@ router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
   let row;
   if(isWorkspaceTeamMode()){
    row=await wallet.refreshForWorkspaceOwner(target,deps);
+   await assertCurrentBillingOwner(deps.db,target);
   }else{
    const subscription=await wallet.ownerSubscription(deps.db,target.brandId,target.userId);
    if(!subscription)return res.sendStatus(404);
@@ -58,6 +66,7 @@ router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{
    paidAt:row.paid_at||null,refundedAt:row.refund_reversed_at||row.uncredited_refunded_at||null,
    refundedBeforeCredit:row.status==='refunded'}});
  }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
   if(error.message==='recharge_not_found')return res.sendStatus(404);
   return res.status(503).json({message:'Payment verification is pending. Do not pay again.'});
  }

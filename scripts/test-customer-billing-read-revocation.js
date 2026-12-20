@@ -4,6 +4,7 @@ const supabase = require('@supabase/supabase-js');
 
 supabase.createClient = () => db;
 const billing = require('../services/subscriptionBilling.service');
+const walletRecharge = require('../services/walletRecharge.service');
 const now = Date.now();
 const day = 86400000;
 const period = {
@@ -22,6 +23,11 @@ const subscription = {
 const renewal = {
   id: 'replacement', provider_status: 'created', provider_subscription_id: 'sub_replacement',
   scheduled_start_at: period.period_end, plan_version: 'starter-test-v1'
+};
+const recharge = {
+  id: '22c5d9b1-8ebb-4a60-b839-27d8d2caeedf', brand_id: 'fixture', owner_user_id: 'payer',
+  provider_order_id: 'order_fixture', status: 'order_created', currency: 'INR',
+  net_paise: 10000, tax_paise: 1800, total_paise: 11800
 };
 const rows = {
   billing_mandate_replacements: renewal,
@@ -59,6 +65,11 @@ const db = {
             ? filters.get('owner_user_id') === subscription.owner_user_id
             : ownerFilter === workspaceOwner && filters.get('workspace.is_active') === true;
           row = filters.get('brand_id') === 'fixture' && authorized ? { ...subscription } : null;
+        }
+        if (table === 'ai_wallet_recharges') {
+          const authorized = filters.get('workspace.claim.owner_user_id') === workspaceOwner
+            && filters.get('workspace.is_active') === true;
+          row = filters.get('brand_id') === recharge.brand_id && filters.get('id') === recharge.id && authorized ? recharge : null;
         }
         return read(table, row).then(resolve, reject);
       }
@@ -105,11 +116,28 @@ billing.dependencies = () => ({
     }
   }
 });
+walletRecharge.enabledForBrand = brand => brand === recharge.brand_id;
+walletRecharge.dependencies = () => ({
+  db,
+  gateway: {
+    async order(id) {
+      assert.equal(id, recharge.provider_order_id);
+      return (await read('recharge_provider_order', {
+        id, receipt: recharge.id, amount: recharge.total_paise, currency: recharge.currency, attempts: 0, status: 'created'
+      })).data;
+    },
+    async paymentsForOrder(id) {
+      assert.equal(id, recharge.provider_order_id);
+      return [];
+    }
+  }
+});
 
 (async () => {
   Object.assign(process.env, {
     NODE_ENV: 'test', WORKSPACE_TEAM_STAGING_ENABLED: 'true', BILLING_TEST_ENABLED: 'true',
     WORKSPACE_OWNERSHIP_TRANSFER_STAGING_ENABLED: 'true', WORKSPACE_OWNERSHIP_TRANSFER_TEST_BRAND: 'other-workspace',
+    WALLET_RECHARGE_TAX_BPS: '1800',
     AI_TRIAL_METERING_ENABLED: 'true', SUPABASE_URL: 'http://127.0.0.1:54321',
     SUPABASE_SERVICE_ROLE_KEY: 'fixture'
   });
@@ -123,9 +151,11 @@ billing.dependencies = () => ({
   });
   app.use('/subscriptions', require('../routes/subscriptions.routes'));
   app.use('/wallet', require('../routes/walletRead.routes'));
+  app.use('/wallet', require('../routes/walletRecharge.routes'));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
+  const rechargeQuotePath = '/wallet/fixture/quote?netPaise=10000';
   const saveCaps = (actor, daily) => fetch(url + '/subscriptions/fixture/spending-caps', {
     method: 'PUT', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
     body: JSON.stringify({ dailyCapSubpaise: daily, cycleCapSubpaise: 1234567, businessTimezone: 'Asia/Kolkata' }),
@@ -139,6 +169,8 @@ billing.dependencies = () => ({
     ['/subscriptions/fixture/spending-caps', 'ai_spending_policies', ['spendingCaps', 'business_timezone'], 'Asia/Kolkata'],
     ['/wallet/fixture/summary', 'read_wallet_summary_snapshot', ['wallet', 'balance', 'availableSubpaise'], '125000000'],
     ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'totalTokens'], '12'],
+    [`/wallet/fixture/recharges/${recharge.id}`, 'recharge_provider_order', ['recharge', 'status'], 'order_created'],
+    [rechargeQuotePath, 'billing_subscriptions', ['quote', 'totalPaise'], 11800],
     ['/subscriptions/fixture/renewal/recovery', 'provider_invoice', ['checkoutUrl'], recoveryUrl]
   ];
   try {
@@ -169,7 +201,7 @@ billing.dependencies = () => ({
       assert.equal(denied.status, 403, path);
       assert.equal(denied.headers.get('cache-control'), 'private, no-store');
       assert.deepEqual(await denied.json(), { error: 'workspace_access_denied' });
-      if (name !== 'provider_invoice') {
+      if (name !== 'provider_invoice' && path !== rechargeQuotePath) {
         const successor = await fetch(url + path, { headers: { ...headers, 'x-test-user': 'successor' } });
         assert.equal(successor.status, 200, path);
         assert.equal(fields.reduce((object, key) => object?.[key], await successor.json()), expected, path);
@@ -191,7 +223,8 @@ billing.dependencies = () => ({
     const unavailable = await unreadableOwner;
     assert.equal(unavailable.status, 503);
     assert.deepEqual(await unavailable.json(), { message: 'Could not load wallet summary.' });
-    console.log('PASS current owner fence on seven in-flight billing and wallet reads, successor access and failed authority read.');
+    assert.equal(recharge.owner_user_id, 'payer');
+    console.log('PASS current owner fence on billing and wallet reads, including recharge quotes and provider status, plus successor access.');
 
     roleError = undefined;
     for (const [pause, expectedActors] of [
