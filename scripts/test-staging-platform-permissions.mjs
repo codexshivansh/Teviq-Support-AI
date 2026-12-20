@@ -437,6 +437,7 @@ async function verifyGroqInvoiceEvidence(owner, cofounder) {
     sql(`update public.platform_team_workspace_scopes set revoked_at=clock_timestamp() where id in ('${writeScope}','${readScope}');`);
     assert.equal((await api(cofounder, scopedPath)).status, 403);
     assert.equal((await api(owner, allocationPath)).status, 403);
+    sql(`delete from public.platform_team_workspace_scopes where id in ('${writeScope}','${readScope}') and revoked_at is not null;`);
     console.log('PASS hosted allocation form at 320px, exact unallocated remainder, scoped costs, concurrent correction and same-session revocation.');
 
     sql(`do $$ begin
@@ -1233,6 +1234,11 @@ try {
       await verifyPortfolioDisplay(true);
       const viewport = staffPage.viewportSize();
       await staffPage.setViewportSize({ width: 320, height: viewport.height });
+      await button(staffPage, 'View billed Groq costs').click();
+      const billedCosts = staffPage.getByRole('region', { name: 'Billed Groq costs', exact: true });
+      await billedCosts.getByText('$101.05', { exact: true }).waitFor();
+      assert.ok(await billedCosts.evaluate(region => region.scrollWidth <= region.clientWidth + 1),
+        'Reviewed workspace cost totals overflow at 320 px.');
       await verifyPortfolioDisplay(true);
       assert.ok(await portfolioPanel.getByRole('region', { name: 'Razorpay Test settlements' })
         .evaluate(region => region.scrollWidth <= region.clientWidth + 1), 'Settlement totals overflow at 320 px.');
@@ -1266,6 +1272,9 @@ try {
             .filter({ hasText: 'Subscription ledger access is unavailable for this workspace.' }).waitFor();
         }
         await detail.waitFor({ state: restricted ? 'detached' : 'visible' });
+        await button(staffPage, 'Refresh billed Groq costs').click();
+        const billedTotal = staffPage.getByRole('region', { name: 'Billed Groq costs', exact: true }).getByText('$101.05', { exact: true });
+        await billedTotal.waitFor({ state: restricted ? 'detached' : 'visible' });
         await button(portfolioPanel, 'Refresh finance summary').click();
         await verifyPortfolioDisplay(!restricted);
       }
