@@ -1,6 +1,7 @@
 const {randomUUID}=require('node:crypto');
 const billing=require('./subscriptionBilling.service');
 const {plans}=require('./billingCatalog.service');
+const {creditOfferEnabled,creditSubscriptionPlan}=require('./creditBillingCatalog.service');
 const CONSENT='renewal-autopay-2026-11-21-v1';
 const REACTIVATION_CONSENT='expired-paid-reactivation-autopay-v1';
 const DOWNGRADE_CONSENT='scheduled-downgrade-autopay-v1';
@@ -76,6 +77,14 @@ async function start({brandId,userId,consentVersion,targetPlanId,expectedPaidUnt
  let s=await billing.result(readOwnerSubscription(db,owner,'*'));
  await assertCurrentBillingOwner(db,owner);
  if(!s)throw new Error('renewal_not_ready');
+ if(s.plan_version===creditSubscriptionPlan.id){
+  if(downgrade||(targetPlanId!==undefined&&targetPlanId!==s.plan_version))
+   throw new Error('renewal_plan_change_unavailable');
+  if(!workspaceOwnerFlow||!creditOfferEnabled(process.env)||!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||''))
+   throw new Error('renewal_not_ready');
+  if(await billing.verifiedProviderPlan(creditSubscriptionPlan,gateway)!==s.provider_plan_id)
+   throw new Error('plan_mismatch');
+ }
  const consentedDowngradeBoundary=typeof expectedPaidUntil==='string'?Date.parse(expectedPaidUntil):NaN;
  if(downgrade&&consentedDowngradeBoundary!==Date.parse(s.paid_until))
   throw new Error('downgrade_billing_date_changed');

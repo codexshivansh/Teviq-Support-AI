@@ -71,13 +71,16 @@ router.post('/reconcile-wallet', asyncHandler(async (req, res) => {
   if (!res.locals.billingScheduler) return res.sendStatus(403);
   const { reconcileOpenRecharge } = require('../services/walletRecharge.service');
   const { recoverFundedGroqReceipts } = require('../services/aiUsageReconciliation.service');
-  const [auto, manualRecharges, aiUsage] = await Promise.all([
-    reconcileAutomaticWallet(req), reconcileOpenRecharge(), recoverFundedGroqReceipts()
+  const { widgetReplayCleanupEnabled, createWidgetChatOperations } = require('../services/widgetChatOperation.service');
+  const [auto, manualRecharges, aiUsage, expiredWidgetOperations] = await Promise.all([
+    reconcileAutomaticWallet(req), reconcileOpenRecharge(), recoverFundedGroqReceipts(),
+    widgetReplayCleanupEnabled() ? createWidgetChatOperations().purge() : null
   ]);
-  if (!auto && !manualRecharges && !aiUsage) return res.json({ status: 'disabled' });
+  if (!auto && !manualRecharges && !aiUsage && expiredWidgetOperations === null) return res.json({ status: 'disabled' });
   res.json({ status: 'completed', debits: auto?.debits ?? null, lateMandates: auto?.lateMandates ?? null,
     verifiedMandates: auto?.verifiedMandates ?? null,
-    ...(manualRecharges ? { manualRecharges } : {}), ...(aiUsage ? { aiUsage } : {}) });
+    ...(manualRecharges ? { manualRecharges } : {}), ...(aiUsage ? { aiUsage } : {}),
+    ...(expiredWidgetOperations !== null ? { expiredWidgetOperations } : {}) });
 }));
 
 router.get('/billing-issues', asyncHandler(async (req, res) => {

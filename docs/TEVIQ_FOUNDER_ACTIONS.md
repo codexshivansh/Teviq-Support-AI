@@ -150,3 +150,5 @@ G1-01 website pricing handoff passed in Brave on staged website `96ef72e` and da
 
 
 G1-02 has a read-only checker for the dedicated trial QA workspace. The expired attempt passed on isolated staging with zero posted payments or cycles. A fresh provider-supported instrument and independent scheduled-run evidence remain open. Signed receipt matching now checks the exact payment and invoice, so a related historical webhook cannot close the acceptance gate. [Verified checker and provider requirements](AUTOPAY_TEST_RUNBOOK.md#scheduled-first-trial-debit-acceptance)
+
+The new single-plan trial requires an eligible isolated QA workspace linked to an authoritatively verified business. A read-only staging check found no verified business links. The Razorpay Test Mode product and all five rolled-back credit schema changes passed their respective checks. Hosted authorization and paid conversion stay open pending the verified QA business and a scoped test allowance. Confirm the commercial trial allowance before any production rollout. [Single-plan staging configuration](BILLING_CONFIGURATION.md)

@@ -1,5 +1,6 @@
 const { randomUUID } = require('node:crypto');
 const { configuredIndianWalletRate } = require('./walletPricing.service');
+const { creditOfferEnabled } = require('./creditBillingCatalog.service');
 
 const MODEL_PRICES_USD_PER_MILLION = {
   'openai/gpt-oss-20b': { input: 0.075, output: 0.30 }
@@ -38,7 +39,7 @@ async function rest(path, options = {}) {
   return data;
 }
 
-async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens }) {
+async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens, operation, attempt }) {
   if (fundedUsageEnabled() &&
       (!meteringEnabled() || process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true')) {
     throw new Error('Funded usage requires AI metering and subscription usage cycles');
@@ -61,7 +62,10 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
   if (funded && rate === null) {
     throw new Error('Funded AI usage rate does not match the approved INR price');
   }
-  const result = await rest(funded ? 'rpc/reserve_funded_ai_usage' : 'rpc/reserve_ai_usage', {
+  const attributed = funded && operation && process.env.CREDIT_USAGE_ATTRIBUTION_TEST_ENABLED === 'true' &&
+    creditOfferEnabled(process.env);
+  const reserve = attributed ? 'reserve_funded_chat_usage' : funded ? 'reserve_funded_ai_usage' : 'reserve_ai_usage';
+  const result = await rest(`rpc/${reserve}`, {
     method: 'POST',
     body: JSON.stringify({
       p_id: id,
@@ -69,7 +73,8 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
       p_channel: channel,
       p_model: model,
       ...(funded ? { p_max_tokens: reservedTokens, p_global_daily_max: globalMaxTokens, p_rate: rate }
-        : { p_reserved_tokens: reservedTokens, p_global_max_tokens: globalMaxTokens })
+        : { p_reserved_tokens: reservedTokens, p_global_max_tokens: globalMaxTokens }),
+      ...(attributed ? { p_operation: operation.id, p_origin: operation.origin, p_attempt: attempt } : {})
     })
   });
   if (result !== 'allowed') {

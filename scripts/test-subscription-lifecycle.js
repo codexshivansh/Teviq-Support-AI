@@ -135,7 +135,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261219225200_read_wallet_usage_analytics.sql', 'utf8'));
  await db.exec(fs.readFileSync('scripts/test-workspace-wallet-analytics.sql', 'utf8'));
  console.log('PASS wallet analytics exact funding, tenant and owner scope, range, service-only access and inconsistent data rejection');
- for(const name of ['20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
+ for(const name of ['20261208013724_record_verified_wallet_refunds.sql',
+  '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
   '20261217210314_close_uncredited_manual_wallet_refunds.sql','20261219230100_read_wallet_summary_snapshot.sql']){
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
@@ -1980,10 +1981,43 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-subscription-charge-webhook-receipts.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220165623_fence_same_plan_renewal_closure.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-same-plan-renewal-closure.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220175500_allocate_single_plan_paid_cycle_credits.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-single-plan-paid-cycle.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261217155022_require_verified_business_for_new_trial_attempts.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220181500_bind_scoped_credit_trial_checkout.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-single-plan-credit-trial.sql','utf8'));
+ for(const name of ['20261220173500_bind_manual_recharge_credit_units.sql',
+   '20261220175000_reserve_and_settle_purchased_credit_units.sql',
+   '20261220180000_project_customer_credit_balance_and_usage.sql',
+   '20261220200000_attribute_credit_usage_to_chat_operations.sql',
+   '0008_add_return_requests_table.sql','0009_add_conversation_states_table.sql',
+   '20260715201603_add_brand_scoped_leads.sql']) {
+   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
+ await db.exec(fs.readFileSync('scripts/test-credit-conversation-analytics.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220210000_read_credit_cycle_spending.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220220000_read_credit_billing_history.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-cycle-spending.sql','utf8'));
+ for(const name of ['20261217202834_record_wallet_alert_delivery_evidence.sql',
+   '20261220040135_bind_wallet_alert_provider_receipts.sql','20261220223000_credit_wallet_notifications.sql']) {
+   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
+ await db.exec(fs.readFileSync('supabase/migrations/20261220230000_credit_subscription_lifecycle_notifications.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-paid-daily-safety.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-notifications.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-subscription-notices.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
+ console.log('PASS single-plan paid activation and renewal allocate exactly 1,000 credits per verified invoice');
+ console.log('PASS scoped paid daily safety allows full included usage and preserves prepaid and provider admission guards');
+ console.log('PASS isolated credit trial eligibility, immutable allowance, exact schedule and replay-safe allocation');
+ console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
+ console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
+ console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
+ console.log('PASS credit notifications preserve threshold, exhaustion, opt-out and verified recharge evidence');
+ console.log('PASS credit subscription notices bind trial timing, failed and verified payments, renewal and cancellation');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

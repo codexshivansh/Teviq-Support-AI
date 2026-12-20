@@ -58,11 +58,12 @@ const db={
   };return q;
  },
  rpc:async(name,args)=>{
-  if(name==='reserve_workspace_owner_recharge'){
+  if(name==='reserve_workspace_owner_recharge'||name==='reserve_workspace_owner_credit_recharge'){
    if(args.p_brand!=='a'||args.p_actor!=='new-owner')return {data:null,error:null};
    if(recharge)return {data:{outcome:'existing',recharge},error:null};
    recharge={id:args.p_recharge,brand_id:args.p_brand,owner_user_id:args.p_actor,status:'intent',currency:'INR',
-    net_paise:args.p_net,tax_paise:args.p_tax,total_paise:args.p_total};
+    net_paise:args.p_net,tax_paise:args.p_tax,total_paise:args.p_total,
+    credit_units:args.p_credit_units,credit_price_version:args.p_price_version,credit_tax_bps:args.p_tax_bps};
    return {data:{outcome:'reserved'},error:null};
   }
   if(name==='billing_grace_eligible'){
@@ -228,4 +229,30 @@ const gateway={
  assert.equal(recharge.owner_user_id,'new-owner');
  assert.equal(subscription.owner_user_id,'owner-a');
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
+ const createCredits=(patch={})=>wallet.createCreditRecharge({brandId:'a',userId:'new-owner',credits:500,
+  expectedPriceVersion:'credit-recharge-inr-test-v1',expectedTotalPaise:11741,expectedTaxBps:1800,...patch},deps);
+ Object.assign(process.env,env,{
+  ISOLATED_TEST_SUPABASE_URL:env.SUPABASE_URL,
+  PRODUCTION_SUPABASE_URL:'https://apiqffvbwumuwgiutexr.supabase.co',
+  CREDIT_BILLING_OFFER_TEST_ENABLED:'true'
+ });
+ await assert.rejects(createCredits(),/wallet_recharge_unavailable/);
+ process.env.CREDIT_BILLING_MANUAL_RECHARGE_TEST_ENABLED='true';
+ await assert.rejects(createCredits({brandId:'b'}),/wallet_recharge_unavailable/);
+ await assert.rejects(createCredits({credits:499}),/invalid_credit_quantity/);
+ await assert.rejects(createCredits({expectedTotalPaise:1}),/recharge_quote_changed/);
+ await assert.rejects(createCredits({expectedPriceVersion:'older'}),/recharge_quote_changed/);
+ recharge=null;
+ await assert.rejects(createCredits({userId:'owner-a'}),/workspace_not_owned/);
+ const [creditOrder,creditRetry]=await Promise.allSettled([createCredits(),createCredits()]);
+ assert.equal(creditOrder.value.credit_units,500000);
+ assert.equal(creditOrder.value.net_paise,9950);
+ assert.equal(creditOrder.value.total_paise,11741);
+ assert.match(creditRetry.reason.message,/recharge_creation_requires_review/);
+ assert.equal((await createCredits()).id,creditOrder.value.id);
+ assert.equal(createCalls,4);
+ recharge.credit_units=501000;
+ await assert.rejects(createCredits(),/pending_recharge_exists/);
+ assert.equal(createCalls,4);
+ console.log('PASS quantity recharge gates, server price checks and shared no-duplicate order path');
 })().catch(error=>{console.error(error);process.exitCode=1});

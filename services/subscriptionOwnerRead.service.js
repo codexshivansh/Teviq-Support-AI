@@ -17,4 +17,13 @@ async function assertCurrentBillingOwner(db,{brandId,userId}){
  if(data!=='owner')throw new Error('workspace_access_denied');
 }
 
-module.exports={readOwnerSubscription,assertCurrentBillingOwner};
+async function mandateBelongsToBillingOwner(db,subscription,userId){
+ if(!isWorkspaceTeamMode())return true;
+ const {data:replacement,error}=await db.from('billing_mandate_replacements')
+  .select('consenting_user_id,downgrade_owner_user_id').eq('subscription_id',subscription.id)
+  .eq('provider_subscription_id',subscription.provider_subscription_id).not('activated_at','is',null).maybeSingle();
+ if(error)throw error;
+ return (replacement?.consenting_user_id||replacement?.downgrade_owner_user_id||subscription.owner_user_id)===userId;
+}
+
+module.exports={readOwnerSubscription,assertCurrentBillingOwner,mandateBelongsToBillingOwner};

@@ -1,34 +1,23 @@
 const { spawnSync } = require("node:child_process");
 const { readFileSync } = require("node:fs");
-const { join } = require("node:path");
-const { parse } = require("dotenv");
-const { isBillingTestDatabaseConfigured } = require("../config/env");
+const { join, resolve } = require("node:path");
+const { parseArgs } = require("node:util");
+const { stagingConnection } = require("./test-staging-team-sql");
 
 function main() {
-  const env = parse(readFileSync(join(__dirname, "../.env.staging")));
-  if (!isBillingTestDatabaseConfigured(env) || new URL(env.SUPABASE_URL).origin !== "https://eqhuiejxacgjmgrbubgw.supabase.co") {
-    throw new Error("The isolated Teviq staging project is required.");
-  }
-  const projectRef = new URL(env.SUPABASE_URL).hostname.split(".")[0];
-  const database = new URL(env.DATABASE_URL);
-  const username = decodeURIComponent(database.username);
-  const isDirect = database.hostname === `db.${projectRef}.supabase.co`;
-  const isPooler = database.hostname.endsWith(".pooler.supabase.com") && username.endsWith(`.${projectRef}`);
-  if (!["postgres:", "postgresql:"].includes(database.protocol) || (!isDirect && !isPooler)) {
-    throw new Error("The database connection must match the isolated staging project.");
+  const { values } = parseArgs({ options: { "ca-file": { type: "string" } } });
+  const approvedOwner = process.env.TEVIQ_APPROVED_STAGING_OWNER ?? "";
+  if (!values["ca-file"] || (approvedOwner && !/^user_[a-zA-Z0-9]+$/.test(approvedOwner))) {
+    throw new Error("Supply --ca-file and, to verify official provenance, set TEVIQ_APPROVED_STAGING_OWNER from the private approval record.");
   }
 
   const result = spawnSync("psql", ["-X", "-w", "-qAt", "-v", "ON_ERROR_STOP=1"], {
     input: readFileSync(join(__dirname, "audit-staging-workspace-ownership.sql"), "utf8"),
     env: {
-      PATH: process.env.PATH,
-      PGHOST: database.hostname,
-      PGPORT: database.port || "5432",
-      PGUSER: username,
-      PGPASSWORD: decodeURIComponent(database.password),
-      PGDATABASE: database.pathname.slice(1),
-      PGSSLMODE: "require",
-      PGCONNECT_TIMEOUT: "10"
+      ...stagingConnection(),
+      PGSSLMODE: "verify-full",
+      PGSSLROOTCERT: resolve(values["ca-file"]),
+      TEVIQ_APPROVED_STAGING_OWNER: approvedOwner
     },
     encoding: "utf8",
     timeout: 25000

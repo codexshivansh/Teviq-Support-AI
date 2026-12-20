@@ -5,6 +5,9 @@ const { getConversationHandoff } = require('../services/conversationHandoff.serv
 const { appendChatLog } = require('../services/analytics.service');
 const { redactContactInfo } = require('../services/privacy.service');
 const { createWidgetBillingAccess } = require('../services/billingAutomationAccess.service');
+const { widgetReplayEnabled, createWidgetChatOperations } = require('../services/widgetChatOperation.service');
+
+const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
 
 function normalizeMessage(message) {
   return typeof message === "string" ? message.trim() : "";
@@ -14,12 +17,21 @@ function normalizeBrandId(value) {
   return typeof value === "string" ? value.trim().toLowerCase() : "";
 }
 
-function billingUnavailable(res, session, status = 200) {
-  return res.status(status).json({
-    sessionToken: session.token,
+function billingUnavailableReply() {
+  return {
     reply: 'AI replies are temporarily unavailable for this workspace. Please contact the support team for help.',
     source: 'system', escalated: true, intent: 'human_support', warnings: []
-  });
+  };
+}
+
+async function openWidgetSession(req, res) {
+  res.set('Cache-Control', 'no-store');
+  if (!widgetReplayEnabled()) return res.status(503).json({ error: 'widget_replay_unavailable' });
+  const brandId = normalizeBrandId(req.body?.brandId);
+  const brand = /^[a-z0-9-]+$/.test(brandId) ? await getBrandById(brandId) : null;
+  if (!brand || brand.isActive === false) return res.status(403).json({ error: 'brand_unavailable' });
+  const session = resolveWidgetSession(brandId, req.body?.sessionToken);
+  return res.json({ sessionToken: session.token, expiresAt: session.expiresAt });
 }
 
 async function handleChat(req, res, next, { playground } = {}) {
@@ -36,7 +48,7 @@ async function handleChat(req, res, next, { playground } = {}) {
     if (!playground || await playground()) return send();
   }
   try {
-    const { sessionToken, message, context } = req.body || {};
+    const { sessionToken, message, context, requestId } = req.body || {};
     const brandId = normalizeBrandId(req.body?.brand_id || req.body?.brandId);
     const cleanMessage = normalizeMessage(message);
 
@@ -82,24 +94,94 @@ async function handleChat(req, res, next, { playground } = {}) {
     const session = playground
       ? resolvePlaygroundSession(brandId, sessionToken, req.auth)
       : resolveWidgetSession(brandId, sessionToken);
+    const replayRequested = !playground && requestId !== undefined;
+    if (replayRequested) {
+      res.set('Cache-Control', 'no-store');
+      if (!widgetReplayEnabled()) return res.status(503).json({ error: 'widget_replay_unavailable' });
+      if (typeof requestId !== 'string' || !requestIdPattern.test(requestId)) {
+        return res.status(400).json({ error: 'invalid_widget_request_id' });
+      }
+      if (session.token !== sessionToken) return res.status(409).json({ error: 'widget_session_expired' });
+    }
+    const orderId = typeof context?.orderId === 'string' ? context.orderId.trim() : '';
+    const requestContext = replayRequested ? (orderId ? { orderId } : null) : context;
     mark('handoff');
     const handoff = await getConversationHandoff({ brandId, channel: 'widget', customerId: session.customerId });
+    const scope = { brandId, channel: 'widget' };
+    const pauseReply = {
+      reply: 'AI replies are paused while the team handles this conversation. Please use the business’s support contact for a human response.',
+      source: 'system', escalated: true, intent: 'human_support', warnings: []
+    };
+    const sendResult = (status, body) => sendReply(() => res.status(status).json({ ...body, sessionToken: session.token }));
+    let operations;
+    let claim;
+    if (replayRequested) {
+      mark('widgetClaim');
+      operations = createWidgetChatOperations();
+      try {
+        claim = await operations.claim({ brandId, session, requestId, message: cleanMessage, context: requestContext });
+      } catch {
+        return res.status(503).json({ error: 'widget_request_unavailable' });
+      }
+      if (claim?.state === 'erased') return res.status(409).json({ error: 'widget_session_expired' });
+      if (claim?.state === 'conflict') return res.status(409).json({ error: 'widget_request_conflict' });
+      if (claim?.state === 'processing') return res.status(409).json({ error: 'widget_request_processing' });
+      if (claim?.state === 'completed') {
+        if (handoff.paused) return await sendResult(200, pauseReply);
+        try {
+          const deadline = await createWidgetBillingAccess()?.deliveryDeadline(scope);
+          const currentHandoff = await getConversationHandoff({ brandId, channel: 'widget', customerId: session.customerId });
+          if (currentHandoff.paused) return await sendResult(200, pauseReply);
+          if (deadline == null || Date.now() >= deadline) return await sendResult(200, billingUnavailableReply());
+        } catch {
+          return res.status(503).json({ error: 'widget_request_unavailable' });
+        }
+        return await sendResult(claim.status, claim.body);
+      }
+      if (claim?.state !== 'started' || typeof claim.id !== 'string') {
+        return res.status(503).json({ error: 'widget_request_unavailable' });
+      }
+    }
+    async function finishResult(status, body, deadline = Infinity) {
+      if (claim) {
+        try {
+          const saved = await operations.finish({ id: claim.id, brandId, customerId: session.customerId, status, body });
+          if (saved !== true) return res.status(503).json({ error: 'widget_request_unavailable' });
+        } catch {
+          return res.status(503).json({ error: 'widget_request_unavailable' });
+        }
+      }
+      if (Date.now() >= deadline) return sendResult(200, billingUnavailableReply());
+      return sendResult(status, body);
+    }
+    function logSystemReply(body) {
+      return appendChatLog({ id: claim?.id, brandId, customerId: session.customerId, channel: 'widget',
+        message: redactContactInfo(cleanMessage), reply: body.reply, detectedIntent: body.intent, escalated: true,
+        source: 'system', knowledgeCitations: [], knowledgeConfidence: 0, isFallback: true, responseTimeMs: null });
+    }
     if (handoff.paused) {
       if (playground && !(await playground())) return;
-      const reply = 'AI replies are paused while the team handles this conversation. Please use the business’s support contact for a human response.';
-      await appendChatLog({ brandId, customerId: session.customerId, channel: 'widget',
-        message: redactContactInfo(cleanMessage), reply, detectedIntent: 'human_support', escalated: true,
-        source: 'system', knowledgeCitations: [], knowledgeConfidence: 0, isFallback: true, responseTimeMs: null });
-      return await sendReply(() => res.json({ sessionToken: session.token, reply, source: 'system', escalated: true, intent: 'human_support', warnings: [] }));
+      await logSystemReply(pauseReply);
+      return await finishResult(200, pauseReply);
     }
-    const scope = { brandId, channel: 'widget' };
     mark('billingAdmission');
     let billingAccess;
+    let unavailableStatus;
     try {
       billingAccess = createWidgetBillingAccess();
-      if (billingAccess && await billingAccess.admit(scope) !== 'allowed') return await sendReply(() => billingUnavailable(res, session));
+      if (billingAccess && await billingAccess.admit(scope) !== 'allowed') unavailableStatus = 200;
     } catch {
-      return await sendReply(() => billingUnavailable(res, session, 503));
+      unavailableStatus = 503;
+    }
+    if (unavailableStatus) {
+      if (playground && !(await playground())) return;
+      const body = billingUnavailableReply();
+      try {
+        await logSystemReply(body);
+      } catch {
+        return await finishResult(503, body);
+      }
+      return await finishResult(unavailableStatus, body);
     }
     if (playground && !(await playground())) return;
     mark('brain');
@@ -108,23 +190,25 @@ async function handleChat(req, res, next, { playground } = {}) {
       message: cleanMessage,
       customerId: session.customerId,
       channel: 'widget',
-      context,
+      playground: Boolean(playground),
+      replyOperationId: claim?.id,
+      context: requestContext,
       requestIp: req.ip
     });
 
     let sendBefore = Infinity;
     if (billingAccess) {
       mark('billingDelivery');
-      if (result.limitReached) return await sendReply(() => billingUnavailable(res, session));
+      if (result.limitReached) return await finishResult(200, billingUnavailableReply());
       try {
         sendBefore = await billingAccess.deliveryDeadline(scope);
-        if (sendBefore === null) return await sendReply(() => billingUnavailable(res, session));
+        if (sendBefore === null) return await finishResult(200, billingUnavailableReply());
       } catch {
-        return await sendReply(() => billingUnavailable(res, session, 503));
+        return await finishResult(503, billingUnavailableReply());
       }
     }
-    return await sendReply(() => Date.now() >= sendBefore ? billingUnavailable(res, session) : res.status(result.statusCode || 200).json({
-      sessionToken: session.token,
+    if (Date.now() >= sendBefore) return await finishResult(200, billingUnavailableReply());
+    return await finishResult(result.statusCode || 200, {
       reply: result.reply,
       source: result.source,
       escalated: result.escalated,
@@ -134,7 +218,7 @@ async function handleChat(req, res, next, { playground } = {}) {
       warnings: result.warnings || [],
       products: result.products || [],
       leadCaptured: result.leadCaptured || false
-    }));
+    }, sendBefore);
   } catch (error) {
     next(error);
   } finally {
@@ -144,4 +228,4 @@ async function handleChat(req, res, next, { playground } = {}) {
   }
 }
 
-module.exports = { handleChat };
+module.exports = { handleChat, openWidgetSession };

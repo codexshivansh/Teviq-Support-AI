@@ -128,13 +128,13 @@ function buildFallbackReply(brand) {
   return "I'm having a bit of trouble right now. Please contact our support team for help.";
 }
 
-async function resolveSalesObjection({ intent, message, brand, channel }) {
+async function resolveSalesObjection({ intent, message, brand, channel, operation }) {
   const brandContext = buildBrandContext(brand);
   const systemPrompt = fillTemplate(SYSTEM_PROMPT_TEMPLATE, brandContext);
   const prompt = [systemPrompt, "", `Customer message: ${message}`, "", "Final answer:"].join("\n");
 
   try {
-    const reply = await callGroq(prompt, { brandId: brand?.brandId, channel });
+    const reply = await callGroq(prompt, { brandId: brand?.brandId, channel, operation });
     return { reply, intent, source: "groq" };
   } catch (groqError) {
     if (groqError.code === 'ai_trial_limit') {

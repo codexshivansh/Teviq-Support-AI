@@ -151,7 +151,7 @@ function buildFallbackReply(brand) {
   return "Having trouble connecting right now. Please reach out to our team to schedule a demo.";
 }
 
-async function resolveB2bObjection({ intent, message, brand, channel }) {
+async function resolveB2bObjection({ intent, message, brand, channel, operation }) {
   if (!isTeviqSalesBrand(brand?.brandId)) {
     return { reply: 'Please contact this business’s team for its available services and terms.', intent, source: 'system', needsEscalation: true };
   }
@@ -160,7 +160,7 @@ async function resolveB2bObjection({ intent, message, brand, channel }) {
   const prompt = [systemPrompt, "", `Message: ${message}`, "", "Final answer:"].join("\n");
 
   try {
-    const reply = await callGroq(prompt, { brandId: brand?.brandId, channel });
+    const reply = await callGroq(prompt, { brandId: brand?.brandId, channel, operation });
     return { reply, intent, source: "groq" };
   } catch (groqError) {
     if (groqError.code === 'ai_trial_limit') {

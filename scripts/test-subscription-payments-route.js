@@ -26,10 +26,11 @@ const db = {
   },
   from(table) {
     const filters = [];
+    let single = false;
     const query = {
       select() { return this; },
       eq(key, value) { filters.push([key, value]); return this; },
-      maybeSingle() { return this; },
+      maybeSingle() { single = true; return this; },
       order() { return this; },
       limit() { return this; },
       then(resolve) {
@@ -39,7 +40,7 @@ const db = {
           if (key === 'workspace.claim.owner_user_id') return value === workspaceOwner;
           return row[key] === value;
         }));
-        return Promise.resolve({ data: table === 'billing_subscriptions' ? matches[0] || null : matches, error: null }).then(resolve);
+        return Promise.resolve({ data: single ? matches[0] || null : matches, error: null }).then(resolve);
       }
     };
     return query;
@@ -49,6 +50,7 @@ let providerInvoices = [{ id: 'inv_paid', subscription_id: 'sub_paid', payment_i
 let oldProviderInvoices = [];
 let providerHistoryComplete = true;
 let pendingProvider;
+let requestedInvoices = [];
 service.dependencies = () => ({
   db, gateway: { invoices: async id => {
     if (pendingProvider) {
@@ -56,6 +58,15 @@ service.dependencies = () => ({
       await pendingProvider.release.promise;
     }
     return { items: id === 'sub_old' ? oldProviderInvoices : providerInvoices, complete: id === 'sub_old' || providerHistoryComplete };
+  }, invoice: async id => {
+    requestedInvoices.push(id);
+    const invoice = providerInvoices.find(row => row.id === id) || oldProviderInvoices.find(row => row.id === id);
+    if (pendingProvider) {
+      pendingProvider.entered.resolve();
+      await pendingProvider.release.promise;
+    }
+    if (!invoice) throw Object.assign(new Error('gateway_unavailable'), { httpStatus: 404 });
+    return invoice;
   } }
 });
 
@@ -66,6 +77,7 @@ service.dependencies = () => ({
   const app = express();
   app.use((req, res, next) => { req.auth = { userId: req.get('x-test-user') || 'owner', sessionType: 'clerk' }; next(); });
   app.use('/subscriptions', require('../routes/subscriptions.routes'));
+  app.use('/wallet', require('../routes/walletRead.routes'));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}/subscriptions/client/payments`;
@@ -139,9 +151,56 @@ service.dependencies = () => ({
     assert.equal(empty.status, 200);
     assert.deepEqual(await empty.json(), { payments: [] });
 
+    const invoiceUrl = url.replace('/subscriptions/client/payments', '/wallet/client/credit-history/invoices/inv_paid');
+    const invoiceRead = (actor='successor',path=invoiceUrl) => fetch(path,{headers:{'x-test-user':actor},signal:AbortSignal.timeout(5000)});
+    assert.equal((await invoiceRead()).status, 503, 'invoice endpoint remains off outside the isolated credit-offer configuration');
+    Object.assign(process.env, { NODE_ENV:'staging', CREDIT_BILLING_OFFER_TEST_ENABLED:'true',
+      SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      ISOLATED_TEST_SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      PRODUCTION_SUPABASE_URL:'https://apiqffvbwumuwgiutexr.supabase.co' });
+    hasSubscription = true;
+    assert.equal((await invoiceRead()).status, 404, 'legacy plans retain their existing receipt endpoint');
+    subscription.plan_version = 'credit-subscription-inr-v1';
+    assert.equal((await invoiceRead('owner')).status, 403);
+    assert.equal((await invoiceRead('successor',invoiceUrl.replace('/client/','/foreign/'))).status, 403);
+    assert.equal((await invoiceRead('successor',invoiceUrl.replace('inv_paid','inv_unknown'))).status, 404);
+    assert.deepEqual(requestedInvoices, [], 'only a posted workspace invoice may reach the provider');
+    const verified = await invoiceRead();
+    assert.equal(verified.headers.get('cache-control'),'private, no-store');
+    assert.deepEqual(await verified.json(), {url:'https://rzp.io/i/paid123'});
+    assert.deepEqual(requestedInvoices, ['inv_paid']);
+    providerInvoices = [{ ...verifiedInvoice, billing_start: verifiedInvoice.billing_start + 86400 }];
+    assert.equal((await invoiceRead()).status, 404);
+    providerInvoices = [{ ...verifiedInvoice, short_url:'https://rzp.io.example/i/paid123' }];
+    assert.equal((await invoiceRead()).status, 404);
+    providerInvoices = [verifiedInvoice];
+
+    for (const change of ['scope','payment']) {
+      requestedInvoices = [];
+      pendingProvider = { entered:Promise.withResolvers(),release:Promise.withResolvers() };
+      const read = invoiceRead();
+      try {
+        await Promise.race([pendingProvider.entered.promise,read.then(result => {
+          throw new Error('Credit invoice returned before the provider verification completed: '+result.status);
+        })]);
+        if(change==='scope') workspaceOwner='owner';
+        else payments = [{ ...payment, amount_paise:payment.amount_paise+1 }];
+      } finally {
+        pendingProvider.release.resolve();
+      }
+      const outdated=await read;
+      assert.equal(outdated.status,change==='scope'?403:409);
+      assert.doesNotMatch(await outdated.text(),/rzp\.io/);
+      pendingProvider=null;
+      workspaceOwner='successor';
+      payments=[payment];
+    }
+
     process.env.BILLING_TEST_ENABLED = 'false';
     assert.equal((await fetch(url)).status, 503);
+    assert.equal((await invoiceRead()).status, 503);
     console.log('PASS verified payment history, historical mandate, and same-session ownership revocation during provider verification.');
+    console.log('PASS scoped credit invoice read verifies exact evidence and conceals stale or foreign links.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

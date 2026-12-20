@@ -32,7 +32,7 @@ function resolveChatSession(brandId, token, now, identity) {
       if (session.v !== version || session.brand !== brandId || !customerPattern.test(session.customer) ||
           (identity && (session.user !== identity.userId || session.clerkSession !== identity.sessionId)) ||
           !Number.isInteger(session.exp) || session.exp <= seconds || session.exp > seconds + TTL_SECONDS) throw new Error('invalid');
-      return { customerId: session.customer, token };
+      return { customerId: session.customer, token, expiresAt: new Date(session.exp * 1000).toISOString() };
     } catch (_) { /* Invalid tokens receive a new isolated session, never legacy history. */ }
   }
   const session = {
@@ -41,7 +41,8 @@ function resolveChatSession(brandId, token, now, identity) {
     ...(identity && { user: identity.userId, clerkSession: identity.sessionId })
   };
   const payload = Buffer.from(JSON.stringify(session)).toString('base64url');
-  return { customerId: session.customer, token: `${payload}.${sign(payload, secret).toString('base64url')}` };
+  return { customerId: session.customer, token: `${payload}.${sign(payload, secret).toString('base64url')}`,
+    expiresAt: new Date(session.exp * 1000).toISOString() };
 }
 
 function resolveWidgetSession(brandId, token, now = Date.now()) {
@@ -57,4 +58,8 @@ function resolvePlaygroundSession(brandId, token, { userId, sessionId } = {}, no
   return resolveChatSession(brandId, token, now, { userId, sessionId });
 }
 
-module.exports = { resolveWidgetSession, resolvePlaygroundSession, TTL_SECONDS };
+function fingerprintWidgetRequest(message, context) {
+  return sign(JSON.stringify(['teviq-widget-request-v1', message, context]), getSecret()).toString('hex');
+}
+
+module.exports = { resolveWidgetSession, resolvePlaygroundSession, fingerprintWidgetRequest, TTL_SECONDS };

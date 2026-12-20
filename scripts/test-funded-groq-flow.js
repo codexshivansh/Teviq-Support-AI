@@ -21,11 +21,12 @@ let providerModel = 'openai/gpt-oss-20b-actual';
 let cachedTokens = 128;
 let settlementUnavailable = false;
 let reserveOutcome = 'allowed';
+let incompleteReply = false;
 
 global.fetch = async (raw, options = {}) => {
   const url = new URL(raw);
   const body = options.body ? JSON.parse(options.body) : null;
-  if (url.pathname.endsWith('/rpc/reserve_funded_ai_usage')) {
+  if (/\/rpc\/reserve_funded_(?:ai|chat)_usage$/.test(url.pathname)) {
     events.push({ kind: 'reserve', body });
     assert.equal(body.p_brand, 'customer-a');
     assert.equal(body.p_channel, 'instagram');
@@ -41,9 +42,11 @@ global.fetch = async (raw, options = {}) => {
       headers: new Headers({ 'x-request-id': 'req_groqTest123' }),
       async json() { return { error: { message: 'private-groq-payload', code: providerStatus === 401 ? 'invalid_api_key' : 'internal_error' } }; }
     };
+    const truncated = incompleteReply;
+    incompleteReply = false;
     return { ok: true, status: 200, async json() { return {
       id: 'chatcmpl-mockedReceipt', x_groq: { id: 'req_mockedGroqReceipt' }, model: providerModel,
-      choices: [{ message: { content: 'A complete answer.' }, finish_reason: 'stop' }],
+      choices: [{ message: { content: truncated ? 'Incomplete' : 'A complete answer.' }, finish_reason: truncated ? 'length' : 'stop' }],
       usage: { prompt_tokens: 150, completion_tokens: 20, total_tokens: 170,
         prompt_tokens_details: { cached_tokens: cachedTokens, ignored: 'private' } }
     }; } };
@@ -161,6 +164,25 @@ global.fetch = async (raw, options = {}) => {
       /rate does not match the approved INR price/);
     assert.deepEqual(events, [], 'misconfigured price must make no reservation or provider call');
   }
+  Object.assign(process.env,{
+    AI_WALLET_RATE_SUBPAISE_PER_MILLION: '199000000', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+    CREDIT_USAGE_ATTRIBUTION_TEST_ENABLED: 'true', ISOLATED_TEST_SUPABASE_URL: process.env.SUPABASE_URL,
+    PRODUCTION_SUPABASE_URL: 'https://isolated-production-fixture.supabase.co'
+  });
+  const operation = { id: '31bbf378-33fb-499c-adde-20752ab00315', origin: 'customer' };
+  events.length = 0;
+  reserveOutcome = 'allowed';
+  incompleteReply = true;
+  assert.equal(await callGroq('Question', { brandId: 'customer-a', channel: 'instagram', operation }), 'A complete answer.');
+  assert.deepEqual(events.map(event => event.kind), ['reserve','groq','settle','reserve','groq','settle']);
+  assert.deepEqual(events.filter(event => event.kind === 'reserve').map(({ body }) =>
+    [body.p_operation,body.p_origin,body.p_attempt]), [[operation.id,'customer',1],[operation.id,'customer',2]]);
+  assert.notEqual(events[0].body.p_id,events[3].body.p_id);
+  events.length = 0;
+  reserveOutcome = 'duplicate';
+  await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram', operation }),
+    { code: 'ai_trial_limit', limitReason: 'duplicate' });
+  assert.deepEqual(events.map(event => event.kind), ['reserve']);
   console.log('PASS funded Groq: reserve before provider, settle actual, hold unknown, block unfunded');
 })().catch(error => { console.error(error); process.exitCode = 1; })
   .finally(() => { global.fetch = originalFetch; console.warn = originalWarn; });

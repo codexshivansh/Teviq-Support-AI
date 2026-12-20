@@ -398,4 +398,55 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  cancelDuringRead=true;
  assert.deepEqual(await (await fetch(recoveryUrl)).json(),{checkoutUrl:null});
  console.log('PASS workspace isolation, cancellation retry, paid-invoice review and stale mandate or status rejection');
+
+ const noticeWrites=[];
+ const noticeDeps={...previous,db:{...db,rpc:async(name,args)=>{
+  if(name==='record_credit_subscription_notice'){
+   noticeWrites.push(args);
+   return {data:true,error:null};
+  }
+  return db.rpc(name,args);
+ }}};
+ Object.assign(process.env,{NODE_ENV:'staging',CREDIT_BILLING_OFFER_TEST_ENABLED:'true',
+  SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+  ISOLATED_TEST_SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+  PRODUCTION_SUPABASE_URL:'https://apiqffvbwumuwgiutexr.supabase.co'});
+ const reminderDue=Math.floor(Date.now()/1000)*1000+43200000;
+ Object.assign(state,{plan_version:'credit-subscription-inr-v1',provider_status:'authenticated',currency:'INR',
+  trial_ends_at:new Date(reminderDue).toISOString(),provider_start_at:new Date(reminderDue).toISOString(),
+  paid_until:null,cancel_requested_at:null,cancelled_at:null,review_required:false,renewal_charge_review_required:false});
+ invoiceItems=[];
+ await service.reconcile({...state},noticeDeps);
+ assert.deepEqual(noticeWrites,[{p_subscription:state.id,p_provider:state.provider_subscription_id,
+  p_checked_at:state.last_checked_at,p_status:'authenticated',p_failed_invoice:null}]);
+
+ const failedDue=Math.floor(Date.now()/1000)-3600;
+ state.trial_ends_at=new Date(failedDue*1000).toISOString();
+ state.provider_start_at=state.trial_ends_at;
+ state.provider_status='pending';
+ const failed={id:'inv_FailedCredit',subscription_id:state.provider_subscription_id,currency:'INR',status:'issued',
+  amount:99900,amount_paid:0,amount_due:99900,billing_start:failedDue,billing_end:failedDue+30*86400};
+ for(const invoices of [[],[{...failed,billing_start:failedDue+1}],[{...failed,amount_paid:1}],
+  [{...failed,subscription_id:'sub_Other'}],[failed,{...failed,id:'inv_ConflictingCredit'}]]){
+  invoiceItems=invoices;
+  await service.reconcile({...state},noticeDeps);
+ }
+ assert.equal(noticeWrites.length,1,'Ambiguous or unmatched invoices may not create customer notices');
+ invoiceItems=[failed];
+ await service.reconcile({...state},noticeDeps);
+ assert.equal(noticeWrites.at(-1).p_failed_invoice,failed.id);
+ assert.equal(noticeWrites.at(-1).p_status,'pending');
+ state.paid_until=new Date(failedDue*1000).toISOString();
+ state.provider_status='halted';
+ await service.reconcile({...state},noticeDeps);
+ assert.equal(noticeWrites.length,3);
+ assert.equal(noticeWrites.at(-1).p_status,'halted');
+ assert.equal(renewalObservations.at(-1).p_status,'halted','Customer notice keeps the existing grace observation');
+ const supersededNotice={...noticeDeps,gateway:{...noticeDeps.gateway,invoices:async()=>{
+  state.last_checked_at=new Date(Date.parse(state.last_checked_at)+1000).toISOString();
+  return {items:[failed],complete:true};
+ }}};
+ await service.reconcile({...state},supersededNotice);
+ assert.equal(noticeWrites.length,3,'A superseded provider read cannot send a stale payment failure notice');
+ console.log('PASS credit notice write requires a current completed provider read and exact unpaid invoice evidence');
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}})().catch(e=>{console.error(e);process.exitCode=1});

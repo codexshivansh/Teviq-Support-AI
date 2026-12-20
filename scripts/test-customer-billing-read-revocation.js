@@ -116,6 +116,38 @@ const db = {
       });
       return read(name, { totalTokens: '12' });
     }
+    if (name === 'read_customer_credit_balance') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
+      return read(name, { totalAvailableCredits: '1.251', paymentReview: false, rechargeEligible: false });
+    }
+    if (name === 'read_customer_credit_usage') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner, p_from: '2026-12-06', p_to: '2026-12-07' });
+      return read(name, { consumedCredits: '0.159' });
+    }
+    if (name === 'read_customer_credit_spending') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
+      return read(name, { period: null });
+    }
+    if (name === 'read_customer_credit_billing_history') {
+      assert.equal(args.p_brand,'fixture');
+      assert.equal(args.p_actor,workspaceOwner);
+      const occurredAt='2026-12-06T05:04:03.123456+00:00';
+      if(args.p_before_at===null){
+        assert.equal(args.p_before_id,null);
+        return read(name,{entries:Array.from({length:26},(_,i)=>({id:`manual_refund:fixture-${26-i}`,occurredAt}))});
+      }
+      assert.equal(args.p_before_at,occurredAt);
+      assert.equal(args.p_before_id,'manual_refund:fixture-2');
+      return read(name,{entries:[{id:'manual_refund:fixture-1',occurredAt}]});
+    }
+    if (name === 'read_customer_credit_notifications') {
+      assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner});
+      return read(name,{usage:true,payments:true,events:[]});
+    }
+    if (name === 'update_customer_credit_notifications') {
+      assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner,p_usage:false,p_payments:true});
+      return read(name,{usage:false,payments:true,events:[]});
+    }
     if (name === 'update_workspace_owner_spending_caps') {
       await read(name);
       if (args.p_brand !== 'fixture' || args.p_actor !== workspaceOwner) return { data: null, error: null };
@@ -341,6 +373,124 @@ walletRecharge.dependencies = () => ({
     console.log('PASS current owner fence on billing and wallet reads, including recharge quotes and provider status, plus successor access.');
 
     roleError = undefined;
+    const postCreditOrder = actor => fetch(url + '/wallet/fixture/credit-recharges', {
+      method: 'POST',
+      headers: { 'x-test-user': actor, 'content-type': 'application/json', 'x-forwarded-for': '192.0.2.83' },
+      body: JSON.stringify({ credits: 500, expectedPriceVersion: 'credit-recharge-inr-test-v1',
+        expectedTotalPaise: 11741, expectedTaxBps: 1800 }),
+      signal: AbortSignal.timeout(5000)
+    });
+    workspaceOwner = 'payer';
+    assert.equal((await postCreditOrder('payer')).status, 503);
+    walletRecharge.creditRechargeEnabled = brand => brand === 'fixture';
+    walletRecharge.createCreditRecharge = async target => {
+      assert.deepEqual(target, { brandId: 'fixture', userId: workspaceOwner, credits: 500,
+        expectedPriceVersion: 'credit-recharge-inr-test-v1', expectedTotalPaise: 11741, expectedTaxBps: 1800 });
+      return (await read('credit_recharge_checkout', { ...recharge, credit_units: 500000,
+        credit_price_version: 'credit-recharge-inr-test-v1', net_paise: 9950, tax_paise: 1791, total_paise: 11741 })).data;
+    };
+    assert.equal((await postCreditOrder('successor')).status, 403);
+    pendingRead = { name: 'credit_recharge_checkout', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const formerOwnerCreditOrder = postCreditOrder('payer');
+    try {
+      await Promise.race([pendingRead.entered.promise, formerOwnerCreditOrder.then(response => {
+        throw new Error(`Credit recharge returned HTTP ${response.status} before its controlled provider operation.`);
+      })]);
+      workspaceOwner = 'successor';
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    const concealedOrder = await formerOwnerCreditOrder;
+    assert.equal(concealedOrder.status, 403);
+    assert.equal(concealedOrder.headers.get('cache-control'), 'private, no-store');
+    assert.doesNotMatch(await concealedOrder.text(), /order_fixture/);
+    const currentOwnerCreditOrder = await postCreditOrder('successor');
+    assert.equal(currentOwnerCreditOrder.status, 200);
+    assert.equal((await currentOwnerCreditOrder.json()).recharge.credits, 500);
+    console.log('PASS credit recharge route stays gated and withholds checkout after owner revocation');
+
+    const creditPaths = [
+      ['/credit-balance', 'read_customer_credit_balance', 'balance', 'totalAvailableCredits', '1.251'],
+      ['/credit-usage?from=2026-12-06&to=2026-12-07', 'read_customer_credit_usage', 'usage', 'consumedCredits', '0.159'],
+      ['/credit-spending', 'read_customer_credit_spending', 'spending', 'period', null],
+      ['/credit-history', 'read_customer_credit_billing_history', null, 'entries', undefined],
+      ['/credit-notifications', 'read_customer_credit_notifications', 'notifications', 'usage', true]
+    ];
+    const creditRead = (path, actor, workspace='fixture') => fetch(url + '/wallet/' + workspace + path, {
+      headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.84' }, signal: AbortSignal.timeout(5000)
+    });
+    for (const [path] of creditPaths) assert.equal((await creditRead(path, 'successor')).status, 503);
+    const restoreDatabase = process.env.SUPABASE_URL;
+    Object.assign(process.env, {
+      NODE_ENV: 'staging', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+      SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      ISOLATED_TEST_SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      PRODUCTION_SUPABASE_URL: 'https://apiqffvbwumuwgiutexr.supabase.co'
+    });
+    try {
+      for (const [path, name, field, amount, expected] of creditPaths) {
+        workspaceOwner = 'payer';
+        assert.equal((await creditRead(path, 'payer', 'foreign')).status, 403);
+        pendingRead = { name, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+        const beforeTransfer = creditRead(path,'payer');
+        try {
+          await Promise.race([pendingRead.entered.promise, beforeTransfer.then(response => {
+            throw new Error(`Credit read completed with HTTP ${response.status} before the controlled snapshot.`);
+          })]);
+          workspaceOwner = 'successor';
+        } finally {
+          pendingRead.release.resolve();
+          pendingRead = null;
+        }
+        const rejected = await beforeTransfer;
+        assert.equal(rejected.status,403);
+        assert.equal(rejected.headers.get('cache-control'),'private, no-store');
+        const authorized = await creditRead(path,'successor');
+        assert.equal(authorized.status,200);
+        const payload=await authorized.json();
+        if(field)assert.equal(payload[field][amount],expected);
+        else {
+          assert.equal(payload.entries.length,25);
+          assert.ok(payload.next);
+          const page=await creditRead(path+'?cursor='+encodeURIComponent(payload.next),'successor');
+          assert.equal(page.status,200);
+          assert.deepEqual(await page.json(),{entries:[{id:'manual_refund:fixture-1',occurredAt:'2026-12-06T05:04:03.123456+00:00'}],next:null});
+        }
+      }
+      assert.equal((await creditRead('/credit-usage?from=2026-12-06&from=2026-12-07&to=2026-12-07','successor')).status,400);
+      assert.equal((await creditRead('/credit-history?cursor=malformed','successor')).status,400);
+      assert.equal((await creditRead('/credit-history?cursor=malformed&cursor=duplicate','successor')).status,400);
+      const saveNotifications=(actor,payload)=>fetch(url+'/wallet/fixture/credit-notifications',{
+        method:'PUT',headers:{'x-test-user':actor,'x-forwarded-for':'192.0.2.86','content-type':'application/json'},
+        body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)
+      });
+      assert.equal((await saveNotifications('successor',{usage:'false',payments:true})).status,400);
+      const preferences={usage:false,payments:true};
+      const savedNotifications=await saveNotifications('successor',preferences);
+      assert.equal(savedNotifications.status,200);
+      assert.equal(savedNotifications.headers.get('cache-control'),'private, no-store');
+      assert.deepEqual((await savedNotifications.json()).notifications,{...preferences,events:[]});
+      pendingRead={name:'update_customer_credit_notifications',entered:Promise.withResolvers(),release:Promise.withResolvers()};
+      const changedOwner=saveNotifications('successor',preferences);
+      try {
+        await Promise.race([pendingRead.entered.promise,changedOwner.then(response=>{
+          throw new Error('Preference request ended before ownership changed: '+response.status);
+        })]);
+        workspaceOwner='payer';
+      } finally {
+        pendingRead.release.resolve();
+        pendingRead=null;
+      }
+      assert.equal((await changedOwner).status,403);
+    } finally {
+      Object.assign(process.env,{NODE_ENV:'test',SUPABASE_URL:restoreDatabase});
+      delete process.env.CREDIT_BILLING_OFFER_TEST_ENABLED;
+      delete process.env.ISOLATED_TEST_SUPABASE_URL;
+      delete process.env.PRODUCTION_SUPABASE_URL;
+    }
+    console.log('PASS credit balance, usage, spending and paginated history stay staged and hidden after ownership transfer');
+
     for (const [pause, expectedActors] of [
       ['update_workspace_owner_spending_caps', []], ['spending_caps_write_response', ['payer']]
     ]) {
@@ -371,6 +521,16 @@ walletRecharge.dependencies = () => ({
     });
     assert.equal(subscription.owner_user_id, 'payer');
     assert.deepEqual(capActors, ['payer', 'successor']);
+    rows.ai_spending_policies = { ...rows.ai_spending_policies, daily_cap_subpaise: '0',
+      cycle_cap_subpaise: '9223372036854775807' };
+    const exactPolicy = await fetch(url + '/subscriptions/fixture/spending-caps', {
+      headers: { 'x-test-user': 'successor', 'x-forwarded-for': '192.0.2.85' },
+      signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(exactPolicy.status, 200);
+    assert.deepEqual((await exactPolicy.json()).spendingCaps, { brand_id: 'fixture',
+      daily_cap_subpaise: 0, cycle_cap_subpaise: '9223372036854775807',
+      business_timezone: 'Asia/Kolkata', updated_at: period.period_start });
     console.log('PASS spending caps follow the current workspace owner outside the transfer scope and conceal a revoked response.');
 
     for (const [action, pause, expectedReconciliations] of [
