@@ -267,6 +267,41 @@ function createPlatformTeamRouter({
   router.patch("/workspaces/:brandId/assistant-settings", requireRecentPlatformMfa, requirePlatformAssistantRole,
     workspaceAssistantSettings);
 
+  router.get("/subscription-portfolio", async (req, res) => {
+    if (!["platform_owner", "cofounder_admin"].includes(req.platformTeamRole)) {
+      return res.status(403).json({ error: "platform_access_denied" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("read_platform_subscription_portfolio", { p_actor: req.auth.userId });
+      if (error) return res.status(503).json({ error: "platform_access_unavailable" });
+      if (data === null) return res.status(403).json({ error: "platform_access_denied" });
+      const { currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
+        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise } = data ?? {};
+      const amounts = [mrrPaise, arrPaise, chargesPaise, refundsPaise];
+      const counts = [scopedWorkspaces, paidWorkspaces, renewableWorkspaces];
+      if (currency !== "INR" || typeof asOf !== "string" || !Number.isFinite(Date.parse(asOf)) ||
+          !counts.every(count => Number.isSafeInteger(count) && count >= 0) ||
+          paidWorkspaces > scopedWorkspaces || renewableWorkspaces > paidWorkspaces ||
+          (scopedWorkspaces === 0 ? scopeExpiresAt !== null :
+            typeof scopeExpiresAt !== "string" || !(Date.parse(scopeExpiresAt) > Date.parse(asOf))) ||
+          !amounts.every(amount => typeof amount === "string" && unsignedAmountPattern.test(amount)) ||
+          typeof netPostedPaise !== "string" || !signedAmountPattern.test(netPostedPaise) ||
+          BigInt(mrrPaise) * 12n !== BigInt(arrPaise) || BigInt(chargesPaise) - BigInt(refundsPaise) !== BigInt(netPostedPaise) ||
+          (renewableWorkspaces === 0) !== (mrrPaise === "0") ||
+          (scopedWorkspaces === 0 && (chargesPaise !== "0" || refundsPaise !== "0"))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (scopeExpiresAt && Date.parse(scopeExpiresAt) <= Date.now()) {
+        return res.status(403).json({ error: "platform_access_denied" });
+      }
+      return res.json({ currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
+        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise });
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
   router.get("/workspaces/:brandId/subscription-finance", async (req, res) => {
     const { brandId } = req.params;
     if (!/^[a-zA-Z0-9_-]{1,200}$/.test(brandId)) {

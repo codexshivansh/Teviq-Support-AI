@@ -868,6 +868,9 @@ try {
       period_end,amount_paise,provider_subscription_id)
     values ('${brand}-payment','${brand}-invoice','${subscriptionId}',now()-interval '5 days',
       now()+interval '25 days',99900,'${brand}-mandate');
+    update public.billing_subscriptions
+      set paid_until=now()+interval '25 days',provider_status='active',last_checked_at=now()
+      where id='${subscriptionId}' and brand_id='${brand}';
     insert into public.billing_subscription_refund_events(provider_refund_id,payment_id,amount_paise,currency)
     values ('rfnd_${tag}','${brand}-payment',1050,'INR');`;
   sql(`
@@ -940,7 +943,26 @@ try {
   if (retryDispatch) await verifyQueuedRetryRevocation();
   const setupPath = '/workspaces/' + brand + '/setup';
   const ledgerPath = '/workspaces/' + brand + '/subscription-finance';
-  if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
+  const portfolioPath = '/subscription-portfolio';
+  async function verifyPortfolio(account, scoped) {
+    const response = await api(account, portfolioPath + '?brandId=' + brand);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'private, no-store');
+    const { asOf, scopeExpiresAt, ...totals } = await response.json();
+    assert.ok(Number.isFinite(Date.parse(asOf)));
+    if (scoped) assert.ok(Date.parse(scopeExpiresAt) > Date.parse(asOf));
+    else assert.equal(scopeExpiresAt, null);
+    assert.deepEqual(totals, {
+      currency: 'INR', scopedWorkspaces: scoped, paidWorkspaces: scoped, renewableWorkspaces: scoped,
+      mrrPaise: scoped ? '99900' : '0', arrPaise: scoped ? '1198800' : '0',
+      chargesPaise: scoped ? '99900' : '0', refundsPaise: scoped ? '1050' : '0', netPostedPaise: scoped ? '98850' : '0'
+    });
+  }
+  if (finance) {
+    assert.equal((await api(staff, ledgerPath)).status, 403);
+    await verifyPortfolio(owner, 0);
+    await verifyPortfolio(staff, 0);
+  }
   const assistantPath = '/workspaces/' + brand + '/assistant-settings';
   if (assistant) assert.equal((await api(staff, assistantPath)).status, 403);
   assert.equal((await api(staff, setupPath)).status, 403, 'Workspace setup was readable before a grant.');
@@ -988,7 +1010,21 @@ try {
   const staffPage = staff.page;
   const assistantPanel = staffPage.getByRole('region', { name: 'Assistant settings', exact: true });
   const detail = assistant ? assistantPanel.getByLabel('AI support reply tone', { exact: true })
-    : staffPage.getByText(scenario.detail, { exact: true });
+    : (finance ? staffPage.getByRole('region', { name: 'Subscription ledger', exact: true }) : staffPage)
+      .getByText(scenario.detail, { exact: true });
+  const portfolioPanel = staffPage.getByRole('region', { name: 'Subscription finance', exact: true });
+  async function verifyPortfolioDisplay(scoped) {
+    const shown = scoped
+      ? portfolioPanel.getByText('Annual recurring revenue (ARR)', { exact: true })
+      : portfolioPanel.getByText('No finance-enabled workspace grants are active.', { exact: true });
+    await shown.waitFor();
+    if (scoped) {
+      await portfolioPanel.getByText('₹11,988.00', { exact: true }).waitFor();
+      await portfolioPanel.getByText('₹988.50', { exact: true }).waitFor();
+    } else {
+      assert.equal(await portfolioPanel.getByText('₹11,988.00', { exact: true }).count(), 0);
+    }
+  }
   const button = (page, name) => page.getByRole('button', { name, exact: true });
   if (browserFlow) {
     for (const page of [ownerPage, staffPage]) {
@@ -997,7 +1033,11 @@ try {
     }
     await button(staffPage, 'View setup status').click();
     await staffPage.getByText('Installation unconfirmed', { exact: true }).waitFor();
-    if (finance) await button(staffPage, 'View subscription ledger').click();
+    if (finance) {
+      await button(staffPage, 'View subscription ledger').click();
+      await button(portfolioPanel, 'View finance summary').click();
+      await verifyPortfolioDisplay(true);
+    }
     if (assistant) await button(assistantPanel, 'Edit assistant settings').click();
     await detail.waitFor();
     const grantRow = ownerPage.getByRole('listitem').filter({ hasText: brand });
@@ -1026,6 +1066,8 @@ try {
             .filter({ hasText: 'Subscription ledger access is unavailable for this workspace.' }).waitFor();
         }
         await detail.waitFor({ state: restricted ? 'detached' : 'visible' });
+        await button(portfolioPanel, 'Refresh finance summary').click();
+        await verifyPortfolioDisplay(!restricted);
       }
       if (supportActivity) {
         await button(staffPage, 'Refresh setup status').click();
@@ -1054,6 +1096,7 @@ try {
   async function verifySetup(restricted) {
     const setup = await readSetup();
     if (finance) {
+      await verifyPortfolio(staff, restricted ? 0 : 1);
       const response = await api(staff, ledgerPath);
       assert.equal(response.headers.get('cache-control'), 'private, no-store');
       assert.equal(response.status, restricted ? 403 : 200);
@@ -1144,7 +1187,18 @@ try {
   }
   assert.equal((await api(owner,path)).status,403);
   assert.equal((await api(staff, setupPath)).status, 403);
-  if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
+  if (finance) {
+    assert.equal((await api(staff, ledgerPath)).status, 403);
+    await verifyPortfolio(staff, 0);
+    if (browserFlow) {
+      await button(portfolioPanel, 'Refresh finance summary').click();
+      await verifyPortfolioDisplay(false);
+    }
+    const audit = sql(`select count(*) from public.platform_team_subscription_portfolio_audit
+      where actor_user_id='${staff.id}' and actor_role='cofounder_admin' and scope_ids=array['${scopeId}'::uuid];`);
+    assert.match(audit, /[1-9][0-9]*/, 'Portfolio reads must audit the exact scope used.');
+    console.log('PASS scoped INR portfolio totals, toggled finance access, grant revocation and exact audit.');
+  }
   if (assistant) {
     assert.equal((await api(staff, assistantPath)).status, 403);
     assert.equal((await api(staff, assistantPath, 'PATCH', { version: 1, replyTone: 'friendly' })).status, 403);
@@ -1175,7 +1229,9 @@ try {
 } finally {
   try {
     if (seeded) {
-      sql(`delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
+      sql(`${finance ? `delete from public.platform_team_subscription_portfolio_audit
+        where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
+        delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
         delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
         delete from public.platform_team_workspace_scopes where brand_id='${brand}';
         ${staffInvitation ? `create temporary table qa_staff_invitations on commit drop as

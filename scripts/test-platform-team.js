@@ -113,6 +113,13 @@ async function main() {
     next();
   });
   const actorLookups = [];
+  const financePortfolio = {
+    currency: "INR", asOf: new Date().toISOString(), scopeExpiresAt: new Date(Date.now() + 600000).toISOString(),
+    scopedWorkspaces: 3, paidWorkspaces: 2, renewableWorkspaces: 1, mrrPaise: "199900", arrPaise: "2398800",
+    chargesPaise: "99900", refundsPaise: "120000", netPostedPaise: "-20100"
+  };
+  let portfolioResponse = { ...financePortfolio, workspaceIds: ["fixture-secret"] };
+
   const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
   const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
   app.use(createPlatformTeamRouter({
@@ -147,6 +154,7 @@ async function main() {
           salesLanguage: args.p_sales_language || "English", version: args.p_expected_version === undefined ? 3 : 4,
           providerSecret: "fixture-secret" } };
       }
+      if (name === "read_platform_subscription_portfolio") return { data: portfolioResponse };
       if (name === "read_platform_subscription_financial_summary") {
         return { data: args.p_brand_id === "assigned" ? {
           brandId: "assigned", currency: "INR", chargesPaise: "123400", refundsPaise: "200",
@@ -392,6 +400,38 @@ async function main() {
     }
     assert.equal((await fetch(`${base}/workspaces/unassigned/subscription-finance`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/inconsistent/subscription-finance`)).status, 503);
+    const portfolioUrl = `${base}/subscription-portfolio`;
+    for (const role of ["technical_admin", "operations_manager", "support_staff"]) {
+      httpRole = role;
+      const count = actorLookups.length;
+      assert.equal((await fetch(portfolioUrl)).status, 403);
+      assert.ok(actorLookups.slice(count).every(call => call.name !== "read_platform_subscription_portfolio"));
+    }
+    for (const role of ["platform_owner", "cofounder_admin"]) {
+      httpRole = role;
+      const portfolio = await fetch(portfolioUrl + "?actor=spoofed&brandId=unassigned");
+      assert.equal(portfolio.status, 200);
+      assert.equal(portfolio.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await portfolio.json(), financePortfolio);
+      assert.deepEqual(actorLookups.at(-1), {
+        name: "read_platform_subscription_portfolio", args: { p_actor: "actor" }
+      });
+    }
+    age = -1;
+    assert.equal((await fetch(portfolioUrl)).status, 403);
+    age = 0;
+    for (const change of [{ arrPaise: "9" }, { netPostedPaise: "20100" }, { paidWorkspaces: 4 },
+      { currency: "USD" }, { scopeExpiresAt: financePortfolio.asOf }]) {
+      portfolioResponse = { ...financePortfolio, ...change };
+      assert.equal((await fetch(portfolioUrl)).status, 503);
+    }
+    portfolioResponse = { ...financePortfolio, asOf: "2000-01-01T00:00:00Z", scopeExpiresAt: "2000-01-02T00:00:00Z" };
+    assert.equal((await fetch(portfolioUrl)).status, 403);
+    portfolioResponse = { ...financePortfolio, scopedWorkspaces: 0, paidWorkspaces: 0, renewableWorkspaces: 0,
+      scopeExpiresAt: null, mrrPaise: "0", arrPaise: "0", chargesPaise: "0", refundsPaise: "0", netPostedPaise: "0" };
+    assert.deepEqual(await (await fetch(portfolioUrl)).json(), portfolioResponse);
+    portfolioResponse = null;
+    assert.equal((await fetch(portfolioUrl)).status, 403);
     const walletLedgerUrl = `${base}/workspaces/assigned/wallet-ledger`;
     for (const role of ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]) {
       httpRole = role;
