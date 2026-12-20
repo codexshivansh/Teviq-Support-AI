@@ -166,8 +166,10 @@ function readRecorded(connection) {
     select json_agg(json_build_object('version',version,'statements',statements) order by version)
     from supabase_migrations.schema_migrations;
     rollback;`;
+  // The full ledger includes migration bodies. Keep the larger transfer
+  // budget local to this read so CLI and Git commands retain their deadlines.
   const output = run('psql', ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1', '-c', query],
-    { env: connection, encoding: 'utf8' });
+    { env: connection, encoding: 'utf8', timeout: 90000 });
   const rows = parseJson(output, 'Isolated PostgreSQL');
   if (!Array.isArray(rows)) throw new Error('Could not read the isolated staging migration ledger.');
   return rows;

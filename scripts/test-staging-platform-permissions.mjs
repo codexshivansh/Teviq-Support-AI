@@ -207,6 +207,31 @@ async function verifyWalletRefundDelegation() {
   assert.equal((await api(staff, lookup(hostedRefundPayment))).status, 403);
   await panel.waitFor({ state: 'detached', timeout: 45000 });
   assert.equal(await staffPage.evaluate(() => window.Clerk.session.id), sessionId);
+  assert.equal((await api(staff, '/audit')).status, 403);
+  const audit = await api(owner, '/audit');
+  assert.equal(audit.status, 200);
+  assert.equal(audit.headers.get('cache-control'), 'private, no-store');
+  const payload = await audit.json();
+  const events = payload.events.filter(event => event.scopeId === refundScopeId);
+  assert.ok(events.some(event => event.action === 'workspace.wallet_refund_permission.granted' &&
+    event.actorId === owner.id && event.memberId === staff.id && event.brandId === refundBrand));
+  assert.ok(events.some(event => event.action === 'workspace.wallet_refund_permission.revoked' &&
+    event.actorId === owner.id && event.memberId === staff.id && event.brandId === refundBrand));
+  assert.equal(events.filter(event => event.action === 'workspace.wallet_refund.evidence_read' &&
+    event.actorId === staff.id && event.rechargeId === hostedRefundId).length, 2);
+  assert.ok(!JSON.stringify(events).includes(hostedRefundPayment));
+
+  const ownerViewport = ownerPage.viewportSize();
+  await ownerPage.setViewportSize({ width: 320, height: ownerViewport.height });
+  const refreshAudit = button(ownerPage, 'Refresh audit history');
+  await refreshAudit.click();
+  const auditRow = label => ownerPage.getByRole('listitem').filter({ has: ownerPage.getByText(label, { exact: true }) });
+  await auditRow('Wallet refund permission granted').getByText('Staff member ' + staff.id, { exact: true }).waitFor();
+  await auditRow('Wallet refund permission revoked').getByText('By ' + owner.id, { exact: true }).waitFor();
+  const activityRow = auditRow('Wallet refund evidence viewed').first();
+  await activityRow.getByText('Wallet recharge ' + hostedRefundId, { exact: true }).waitFor();
+  assert.ok(await activityRow.evaluate(row => row.scrollWidth <= row.clientWidth + 1), 'Refund activity overflows its audit row.');
+  await ownerPage.setViewportSize(ownerViewport);
   sql(`do $$ begin
     if (select count(*) from public.platform_wallet_refund_activity
           where recharge_id='${hostedRefundId}' and actor_user_id='${staff.id}' and action='evidence_read')<>2

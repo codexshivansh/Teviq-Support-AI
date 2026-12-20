@@ -148,6 +148,22 @@ begin
   then raise exception 'A replacement scope inherited refund permission'; end if;
   reset role;
 
+  set local role service_role;
+  target:=public.list_platform_team_audit(owner_id,null,null);
+  reset role;
+  if not target @> jsonb_build_array(
+    jsonb_build_object('action','workspace.wallet_refund_permission.retired','actorId',null,'memberId',delegate_id,
+      'delegationId',second_delegation),
+    jsonb_build_object('action','workspace.wallet_refund.review_held','actorId',delegate_id,
+      'rechargeId',recharge,'delegationId',first_delegation),
+    jsonb_build_object('action','workspace.wallet_refund.evidence_recorded','actorId',delegate_id,
+      'rechargeId',recharge,'delegationId',second_delegation),
+    jsonb_build_object('action','workspace.wallet_refund.credit_reversed','actorId',delegate_id,
+      'rechargeId',recharge,'delegationId',second_delegation)
+  ) or (select count(*) from jsonb_array_elements(target) event
+    where event->>'action'='workspace.wallet_refund.credit_reversed' and event->>'rechargeId'=recharge::text)<>1
+  then raise exception 'Lifecycle audit lost the actual wallet actions or introduced duplicate reversals'; end if;
+
   if has_table_privilege('authenticated','public.platform_wallet_refund_delegations','select')
     or has_table_privilege('service_role','public.platform_wallet_refund_activity','insert')
     or has_function_privilege('authenticated','public.read_scoped_wallet_refund_target(text,text,text,uuid)','execute')
