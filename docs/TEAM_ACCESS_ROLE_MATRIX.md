@@ -44,7 +44,9 @@ All supported paths require an active and verified platform membership and Clerk
 | Shopify connection status in setup | Scoped | Denied | Scoped | Denied | Denied | Active grant, current role and audited setup read. Status excludes store and credential details |
 | Inbox review flags in setup | Scoped | Denied | Scoped | Denied | Denied | Role and grant. Flags contain no message content |
 | Queue a saved reply retry | Scoped | Denied | Denied | Denied | Denied | Recent MFA, exact active grant, explicit confirmation, event and replay checks |
-| Platform members, counts, invitations, grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA |
+| Platform members, counts, workspace grants or audit directory | Yes | Denied | Denied | Denied | Denied | Owner role. Writes require recent MFA. |
+| Staff invitations | Yes | Own invitations for explicitly delegated roles | Denied | Denied | Denied | Owner-granted invitation role and expiry, current authority, verified email and single-use acceptance. Writes require recent MFA. Workspace grants follow their existing independent approval. |
+| Manage invitation permissions | Yes | Denied | Denied | Denied | Denied | Active Platform Owner with recent MFA grants or revokes one non-peer invitation role per permission. |
 | Remove a non-owner Platform member | Yes | Denied | Denied | Denied | Denied | Recent MFA and an active Owner. The transaction ends membership and revokes all of that staff member's workspace grants with actor-attributed audit entries. |
 | Thirty-day posted subscription charges and refunds | Scoped | Scoped | Denied | Denied | Denied | Active grant, current role and separately audited ledger read. Owner can restrict or restore Co-founder access per workspace |
 | Scoped INR recurring run rate and thirty-day posted subscription totals | Scoped | Scoped | Denied | Denied | Denied | Current verified role, MFA, exact active grants and applicable Co-founder finance restrictions. One audited read of the deduplicated authorized workspaces. |

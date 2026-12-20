@@ -25,8 +25,9 @@ const authoritySeparation = process.argv.includes('--authority-separation');
 const staffRemoval = process.argv.includes('--staff-removal');
 const retryDispatch = process.argv.includes('--retry-dispatch');
 const staffInvitation = process.argv.includes('--staff-invitation');
+const invitationDelegation = process.argv.includes('--invitation-delegation');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch, staffInvitation].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch, staffInvitation, invitationDelegation].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -54,7 +55,7 @@ assert.ok(!fundedUsage || browserFlow, 'Verify funded usage review in the signed
 assert.ok(!scopeExpiry || browserFlow, 'Verify natural grant expiry in the signed-in browser.');
 assert.ok(!staffRemoval || browserFlow, 'Verify staff removal in the signed-in browser.');
 assert.ok(!retryDispatch || browserFlow, 'Verify queued retry revocation in the signed-in browser.');
-assert.ok(!staffInvitation || browserFlow, 'Verify staff invitation in the signed-in browser.');
+assert.ok(!(staffInvitation || invitationDelegation) || browserFlow, 'Verify staff invitations in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
 const dashboardBuild = resolve(dashboard, 'dist');
@@ -126,6 +127,7 @@ const browser = await chromium.launch(executablePath ? { executablePath } : {});
 const accounts = [];
 let owner, staff, seeded = false;
 let delegatedClerkUserId;
+let delegatedRecipient;
 
 async function verifyStaffInvitation() {
   const { page: ownerPage } = owner;
@@ -215,12 +217,17 @@ async function verifyStaffInvitation() {
   console.log('PASS signed-in staff invitation, verified email, replacement, exact role, replay denial and actor audit.');
 }
 
-async function verifyStaffInvitationDelegation() {
+async function enrollDelegatedRecipient() {
   const created = await clerk('/users', 'POST', { email_address: [delegatedEmail], skip_password_requirement: true });
   assert.match(created.id, /^user_[A-Za-z0-9]+$/);
   delegatedClerkUserId = created.id;
   const recipient = await enroll(delegatedEmail);
   assert.equal(recipient.id, delegatedClerkUserId);
+  return recipient;
+}
+
+async function verifyStaffInvitationDelegation() {
+  const recipient = delegatedRecipient;
   await recipient.page.setViewportSize({ width: 320, height: 812 });
   const ownerPage = owner.page;
   const delegatePage = staff.page;
@@ -231,9 +238,12 @@ async function verifyStaffInvitationDelegation() {
   const privateInvitation = (await ownInvite.json()).invitationId;
   assert.equal((await api(owner, memberPath, 'PATCH', { role: 'cofounder_admin' })).status, 204);
   assert.equal((await api(staff, invitationPath, 'POST', { email: delegatedEmail, role: 'support_staff' })).status, 403);
+  const initialPermissions = await api(owner, memberPath + '/invitation-delegations');
+  assert.equal(initialPermissions.status, 200, 'Owner could not read the new Co-founder permission directory.');
+  assert.deepEqual(await initialPermissions.json(), { delegations: [], next: null });
   await ownerPage.reload();
-  const row = ownerPage.getByRole('listitem').filter({ hasText: staff.id })
-    .filter({ has: ownerPage.getByRole('button', { name: 'Manage invitation permissions', exact: true }) });
+  const staffAccess = ownerPage.getByRole('heading', { name: 'Staff access', exact: true }).locator('..');
+  const row = staffAccess.getByRole('listitem').filter({ has: ownerPage.getByText(staff.id, { exact: true }) });
   await row.getByRole('button', { name: 'Manage invitation permissions', exact: true }).click();
   const panel = row.getByRole('region', { name: 'Staff invitation permissions', exact: true });
   await panel.getByText('No invitation permissions recorded.', { exact: true }).waitFor();
@@ -243,7 +253,7 @@ async function verifyStaffInvitationDelegation() {
     return new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   });
   async function allowInvitation() {
-    await panel.getByLabel('Can invite this role', { exact: true }).selectOption('support_staff');
+    await panel.getByRole('combobox', { name: 'Can invite this role', exact: true }).selectOption('support_staff');
     await panel.getByLabel('Permission expiry (local time)', { exact: true }).fill(expiresLocal);
     await panel.getByRole('button', { name: 'Grant invitation permission', exact: true }).click();
     await panel.getByText('Invitation permission granted.', { exact: true }).waitFor();
@@ -265,6 +275,7 @@ async function verifyStaffInvitationDelegation() {
 
   await allowInvitation();
   await delegatePage.reload();
+  await delegatePage.waitForFunction(() => Boolean(window.Clerk?.loaded && window.Clerk.session?.id));
   const delegateSession = await delegatePage.evaluate(() => window.Clerk.session.id);
   const revokedCode = await issueCode();
   const visible = await api(staff, invitationPath);
@@ -287,7 +298,9 @@ async function verifyStaffInvitationDelegation() {
 
   await allowInvitation();
   await delegatePage.reload();
+  await delegatePage.waitForFunction(() => Boolean(window.Clerk?.loaded && window.Clerk.session?.id));
   assert.equal(await delegatePage.evaluate(() => window.Clerk.session.id), delegateSession);
+  assert.equal((await api(recipient, invitationPath + '/accept', 'POST', { token: revokedCode })).status, 403);
   const issued = await issueCode();
   assert.notEqual(issued, revokedCode);
   await recipient.page.goto(origin + '/platform/team/invitation');
@@ -1088,8 +1101,14 @@ app.use('/api/platform-team', requireBackend('./middleware/clerkAuth.middleware'
 const server = await new Promise(resolve => { const instance = app.listen(0, '127.0.0.1', () => resolve(instance)); });
 local = 'http://127.0.0.1:' + server.address().port;
 try {
-  owner = await enroll(ownerEmail);
-  staff = await enroll(staffEmail);
+  if (invitationDelegation) {
+    const participants = await Promise.allSettled([enroll(ownerEmail), enroll(staffEmail), enrollDelegatedRecipient()]);
+    for (const result of participants) if (result.status === 'rejected') throw result.reason;
+    [owner, staff, delegatedRecipient] = participants.map(result => result.value);
+  } else {
+    owner = await enroll(ownerEmail);
+    staff = await enroll(staffEmail);
+  }
   const deployedGate = await api(owner, '/me', 'GET', undefined, backend);
   if (hosted) {
     assert.equal(deployedGate.status, 403, 'Hosted staging must enable Platform Team, with no existing synthetic owner access.');
@@ -1198,10 +1217,8 @@ try {
       values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');` : ''}
   `);
   seeded = true;
-  if (staffInvitation) {
-    await verifyStaffInvitation();
-    await verifyStaffInvitationDelegation();
-  }
+  if (staffInvitation) await verifyStaffInvitation();
+  if (invitationDelegation) await verifyStaffInvitationDelegation();
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
   assert.deepEqual(await (await api(staff, '/me')).json(), { role: staffRole });
   const mfaPath = '/members/' + staff.id + '/mfa';
@@ -1532,6 +1549,8 @@ try {
   console.log(`PASS live Clerk Development MFA, ${hosted ? 'hosted' : 'local'} Platform HTTP and isolated permission, audit and revocation checks.`);
 } catch (error) {
   console.log('QA result:', error.name, error.errors?.map(item => item.code) || error.message.split('\n')[0].replace(/https?:\/\/\S+/g, '[url]'));
+  const frame = error.stack?.match(/test-staging-platform-permissions\.mjs:(\d+):(\d+)/);
+  if (frame) console.log('Hosted QA assertion at line ' + frame[1] + ', column ' + frame[2]);
   process.exitCode = 1;
 } finally {
   try {
@@ -1553,7 +1572,7 @@ try {
         delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
         delete from public.platform_team_workspace_scopes where brand_id='${brand}';
         delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
-        ${staffInvitation ? `create temporary table qa_staff_invitations on commit drop as
+        ${staffInvitation || invitationDelegation ? `create temporary table qa_staff_invitations on commit drop as
             select id from public.platform_team_invitations
             where (invited_by='${owner.id}' and invitee_email in ('${staffEmail}','${unmatchedEmail}','${privateOwnerInviteEmail}'))
               or (invited_by='${staff.id}' and invitee_email='${delegatedEmail}');

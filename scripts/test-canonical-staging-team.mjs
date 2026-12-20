@@ -24,6 +24,7 @@ const scenarios = new Map([
   ['platform:authority-separation', ['platform-permissions', '--authority-separation']],
   ['platform:staff-removal', ['platform-permissions', '--staff-removal']],
   ['platform:staff-invitation', ['platform-permissions', '--staff-invitation']],
+  ['platform:invitation-delegation', ['platform-permissions', '--invitation-delegation']],
   ['platform:retry-dispatch', ['platform-permissions', '--retry-dispatch']],
   ['customer:assistant', ['customer-assistant-settings']],
   ['customer:invitation-history', ['customer-assistant-settings', '--invitation-history']],
