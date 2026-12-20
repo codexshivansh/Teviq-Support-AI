@@ -155,6 +155,12 @@ async function main() {
     invoices: invoiceResponse.invoices.map(invoice => ({ ...invoice, rawFile: "fixture-secret" })) };
   let invoiceWrite = { invoiceId, revision: 1, status: "recorded", rawFile: "fixture-secret" };
   let removeDuringInvoiceRead = false;
+  const inviteExpiry = new Date(Date.now() + 3600000).toISOString();
+  const delegationId = "e9bc277b-6a24-4b45-81a7-2ee8456af848";
+  const grantShape = { id: delegationId, role: "support_staff", expiresAt: inviteExpiry, grantedBy: "user_QaOwner",
+    grantedAt: new Date().toISOString(), revokedAt: null, revokedBy: null, reason: null };
+  let delegatedPermissions = [];
+
   const allocationLine = { brandId: "assigned", projectRef: "qa-project", subtotalMinor: "90071992547409932",
     taxMinor: "3", creditsMinor: "4" };
   const allocationSource = { archiveRef: "qa-cost-archive", archiveSha256: "b".repeat(64) };
@@ -260,6 +266,10 @@ async function main() {
           providerCredential: "fixture-secret"
         } : null };
       }
+      if (name === "read_platform_invitation_permissions") return { data: delegatedPermissions };
+      if (name === "grant_platform_invitation_delegation") return { data: delegationId };
+      if (name === "list_platform_invitation_delegations") return { data: [{ ...grantShape, secret: "fixture-secret" }] };
+      if (name === "revoke_platform_invitation_delegation") return { data: args.p_member === "user_QaCofounder" };
       if (name === "reserve_platform_team_invitation") return { data: "0520c8fb-208d-4460-a204-53179f9c67a3" };
       if (name === "list_platform_team_invitations") return { data: [{ invitationId: args.p_after, status: "pending" }] };
       if (name === "accept_platform_team_invitation" || name === "revoke_platform_team_invitation") return { data: true };
@@ -649,6 +659,40 @@ async function main() {
     assert.equal(actorLookups.at(-1).args.p_replaces, invitationId);
     assert.equal(actorLookups.at(-1).args.p_role, null);
     assert.equal((await inviteRequest(`/${invitationId}`, undefined, "DELETE")).status, 204);
+    const delegationPath = base + "/members/user_QaCofounder/invitation-delegations";
+    const grantInvitation = (payload = { role: "support_staff", expiresAt: inviteExpiry }) => fetch(delegationPath, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    });
+    const grantRead = await fetch(delegationPath);
+    assert.equal(grantRead.status, 200);
+    assert.deepEqual(await grantRead.json(), { delegations: [grantShape], next: null });
+    assert.equal((await grantInvitation({ role: "cofounder_admin", expiresAt: inviteExpiry })).status, 400);
+    assert.equal((await grantInvitation({ role: "support_staff", expiresAt: inviteExpiry, actor: "spoofed" })).status, 400);
+    age = 20;
+    assert.equal((await grantInvitation()).status, 403);
+    age = 0;
+    const granted = await grantInvitation();
+    assert.equal(granted.status, 201);
+    assert.deepEqual(await granted.json(), { delegationId });
+    assert.deepEqual(actorLookups.at(-1), { name: "grant_platform_invitation_delegation",
+      args: { p_actor: "actor", p_member: "user_QaCofounder", p_role: "support_staff", p_expires: inviteExpiry } });
+
+    httpRole = "cofounder_admin";
+    assert.equal((await grantInvitation()).status, 403);
+    assert.equal((await fetch(delegationPath)).status, 403);
+    assert.equal((await invite()).status, 403);
+    assert.equal((await fetch(`${base}/invitations`)).status, 403);
+    delegatedPermissions = [{ role: "support_staff", expiresAt: inviteExpiry, source: "fixture-secret" }];
+    const permitted = await fetch(`${base}/invitation-permissions`);
+    assert.equal(permitted.status, 200);
+    assert.match(permitted.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await permitted.json(), { permissions: [{ role: "support_staff", expiresAt: inviteExpiry }] });
+    assert.equal((await inviteRequest("", { email: "Invitee@example.invalid", role: "technical_admin" })).status, 403);
+    assert.equal((await invite()).status, 201);
+    assert.equal((await fetch(delegationPath + "/" + delegationId, { method: "DELETE" })).status, 403);
+    httpRole = "platform_owner";
+    assert.equal((await fetch(delegationPath + "/" + delegationId, { method: "DELETE" })).status, 204);
+    assert.equal(actorLookups.at(-1).args.p_delegation, delegationId);
     httpRole = null;
     addressStatus = "unverified";
     assert.equal((await inviteRequest("/accept", { token, email: "spoofed" })).status, 403);

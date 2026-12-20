@@ -85,6 +85,8 @@ const customerSubscriptionId = randomUUID();
 const ownerEmail = 'teviq.platform.mfa+clerk_test@example.com';
 const staffEmail = 'teviq.transfer.recipient+clerk_test@example.com';
 const unmatchedEmail = 'teviq.platform.invitation.' + tag + '@example.com';
+const delegatedEmail = 'teviq.platform.delegate.' + tag + '+clerk_test@example.com';
+const privateOwnerInviteEmail = 'teviq.platform.owner.' + tag + '@example.com';
 assert.ok(requireBackend('./config/env').isBillingTestDatabaseConfigured(env));
 assert.equal(new URL(env.ISOLATED_TEST_SUPABASE_URL).origin, 'https://eqhuiejxacgjmgrbubgw.supabase.co');
 assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
@@ -92,9 +94,10 @@ assert.ok(db.hostname === 'db.' + ref + '.supabase.co' ||
 assert.match(env.CLERK_SECRET_KEY, /^sk_test_/);
 assert.equal((await (await fetch(backend + '/health')).json()).environment, 'staging');
 
-async function clerk(path, method = 'GET') {
+async function clerk(path, method = 'GET', payload) {
   const response = await fetch('https://api.clerk.com/v1' + path, {
-    method, headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY }
+    method, headers: { Authorization: 'Bearer ' + env.CLERK_SECRET_KEY, 'Content-Type': 'application/json' },
+    body: payload === undefined ? undefined : JSON.stringify(payload)
   });
   if (!response.ok) throw Error('Clerk HTTP ' + response.status);
   return response.json();
@@ -122,6 +125,7 @@ const executablePath = process.env.TEVIQ_QA_BROWSER_PATH;
 const browser = await chromium.launch(executablePath ? { executablePath } : {});
 const accounts = [];
 let owner, staff, seeded = false;
+let delegatedClerkUserId;
 
 async function verifyStaffInvitation() {
   const { page: ownerPage } = owner;
@@ -209,6 +213,97 @@ async function verifyStaffInvitation() {
   await staffPage.getByRole('link', { name: 'Open Platform Team', exact: true }).click();
   await staffPage.getByRole('heading', { name: 'Platform team', exact: true }).waitFor();
   console.log('PASS signed-in staff invitation, verified email, replacement, exact role, replay denial and actor audit.');
+}
+
+async function verifyStaffInvitationDelegation() {
+  const created = await clerk('/users', 'POST', { email_address: [delegatedEmail], skip_password_requirement: true });
+  assert.match(created.id, /^user_[A-Za-z0-9]+$/);
+  delegatedClerkUserId = created.id;
+  const recipient = await enroll(delegatedEmail);
+  assert.equal(recipient.id, delegatedClerkUserId);
+  await recipient.page.setViewportSize({ width: 320, height: 812 });
+  const ownerPage = owner.page;
+  const delegatePage = staff.page;
+  const memberPath = '/members/' + staff.id;
+  const invitationPath = '/invitations';
+  const ownInvite = await api(owner, invitationPath, 'POST', { email: privateOwnerInviteEmail, role: 'support_staff' });
+  assert.equal(ownInvite.status, 201);
+  const privateInvitation = (await ownInvite.json()).invitationId;
+  assert.equal((await api(owner, memberPath, 'PATCH', { role: 'cofounder_admin' })).status, 204);
+  assert.equal((await api(staff, invitationPath, 'POST', { email: delegatedEmail, role: 'support_staff' })).status, 403);
+  await ownerPage.reload();
+  const row = ownerPage.getByRole('listitem').filter({ hasText: staff.id })
+    .filter({ has: ownerPage.getByRole('button', { name: 'Manage invitation permissions', exact: true }) });
+  await row.getByRole('button', { name: 'Manage invitation permissions', exact: true }).click();
+  const panel = row.getByRole('region', { name: 'Staff invitation permissions', exact: true });
+  await panel.getByText('No invitation permissions recorded.', { exact: true }).waitFor();
+
+  const expiresLocal = await ownerPage.evaluate(() => {
+    const future = new Date(Date.now() + 90 * 60 * 1000);
+    return new Date(future.getTime() - future.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  });
+  async function allowInvitation() {
+    await panel.getByLabel('Can invite this role', { exact: true }).selectOption('support_staff');
+    await panel.getByLabel('Permission expiry (local time)', { exact: true }).fill(expiresLocal);
+    await panel.getByRole('button', { name: 'Grant invitation permission', exact: true }).click();
+    await panel.getByText('Invitation permission granted.', { exact: true }).waitFor();
+    const own = await api(staff, '/invitation-permissions');
+    assert.equal(own.status, 200);
+    assert.deepEqual((await own.json()).permissions.map(item => item.role), ['support_staff']);
+  }
+
+  async function issueCode() {
+    const create = delegatePage.getByRole('button', { name: 'Create invitation', exact: true });
+    const form = delegatePage.locator('form').filter({ has: create });
+    await form.getByLabel('Staff email', { exact: true }).fill(delegatedEmail);
+    assert.deepEqual(await form.getByRole('option').evaluateAll(options => options.map(option => option.value)), ['support_staff']);
+    await create.click();
+    const displayed = delegatePage.getByLabel('Invitation code', { exact: true });
+    await displayed.waitFor();
+    return displayed.inputValue();
+  }
+
+  await allowInvitation();
+  await delegatePage.reload();
+  const delegateSession = await delegatePage.evaluate(() => window.Clerk.session.id);
+  const revokedCode = await issueCode();
+  const visible = await api(staff, invitationPath);
+  assert.equal(visible.status, 200);
+  const privateNames = (await visible.json()).invitations.map(invite => invite.email);
+  assert.deepEqual(privateNames, [delegatedEmail]);
+  assert.equal((await api(staff, invitationPath + '/' + privateInvitation, 'DELETE')).status, 403);
+  assert.equal((await api(staff, invitationPath, 'POST', { email: delegatedEmail, role: 'cofounder_admin' })).status, 403);
+  assert.equal((await api(staff, memberPath, 'PATCH', { role: 'platform_owner' })).status, 403);
+  assert.equal((await api(staff, '/audit')).status, 403);
+
+  await panel.getByRole('button', { name: 'Revoke invitation permission', exact: true }).click();
+  await panel.getByRole('button', { name: 'Confirm permission revoke', exact: true }).click();
+  await panel.getByText('Invitation permission revoked.', { exact: true }).waitFor();
+  assert.equal((await api(staff, invitationPath)).status, 403);
+  assert.equal((await api(recipient, invitationPath + '/accept', 'POST', { token: revokedCode })).status, 403);
+  await delegatePage.getByRole('heading', { name: 'Staff invitations', exact: true }).waitFor({ state: 'detached', timeout: 45000 });
+  assert.equal(await delegatePage.getByLabel('Invitation code', { exact: true }).count(), 0);
+  assert.equal(await delegatePage.evaluate(() => window.Clerk.session.id), delegateSession);
+
+  await allowInvitation();
+  await delegatePage.reload();
+  assert.equal(await delegatePage.evaluate(() => window.Clerk.session.id), delegateSession);
+  const issued = await issueCode();
+  assert.notEqual(issued, revokedCode);
+  await recipient.page.goto(origin + '/platform/team/invitation');
+  await recipient.page.getByLabel('Invitation code', { exact: true }).fill(issued);
+  await recipient.page.getByRole('button', { name: 'Accept invitation', exact: true }).click();
+  await recipient.page.getByRole('heading', { name: 'Invitation accepted', exact: true }).waitFor();
+  assert.deepEqual(await (await api(recipient, '/me')).json(), { role: 'support_staff' });
+  assert.deepEqual(await (await api(recipient, '/workspaces')).json(), { workspaces: [], next: null });
+  const audit = await (await api(owner, '/audit')).json();
+  const createdInvite = audit.events.find(event => event.action === 'platform.invitation.created' && event.actorId === staff.id);
+  assert.ok(createdInvite);
+  assert.ok(audit.events.some(event => event.action === 'platform.invitation.accepted' && event.actorId === recipient.id));
+
+  // Restore the role expected by the shared permission and grant tests.
+  assert.equal((await api(owner, memberPath, 'PATCH', { role: staffRole })).status, 204);
+  console.log('PASS explicit Owner invitation delegation at 320px, same-session revoke, verified recipient and independent scopes.');
 }
 
 async function verifyQueuedRetryRevocation() {
@@ -1103,7 +1198,10 @@ try {
       values ('${brand}','${brand}.myshopify.com','fixture-private-token','error');` : ''}
   `);
   seeded = true;
-  if (staffInvitation) await verifyStaffInvitation();
+  if (staffInvitation) {
+    await verifyStaffInvitation();
+    await verifyStaffInvitationDelegation();
+  }
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
   assert.deepEqual(await (await api(staff, '/me')).json(), { role: staffRole });
   const mfaPath = '/members/' + staff.id + '/mfa';
@@ -1454,14 +1552,16 @@ try {
         delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
         delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
         delete from public.platform_team_workspace_scopes where brand_id='${brand}';
+        delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
         ${staffInvitation ? `create temporary table qa_staff_invitations on commit drop as
             select id from public.platform_team_invitations
-            where invited_by='${owner.id}' and invitee_email in ('${staffEmail}','${unmatchedEmail}');
+            where (invited_by='${owner.id}' and invitee_email in ('${staffEmail}','${unmatchedEmail}','${privateOwnerInviteEmail}'))
+              or (invited_by='${staff.id}' and invitee_email='${delegatedEmail}');
           delete from public.platform_team_invitation_audit where invitation_id in (select id from qa_staff_invitations);
           delete from public.platform_team_invitations where id in (select id from qa_staff_invitations);
-          delete from public.platform_team_members where user_id='${staff.id}' and verification_reference in
+          delete from public.platform_invitation_delegations where member_id='${staff.id}' and granted_by='${owner.id}';
+          delete from public.platform_team_members where user_id in ('${staff.id}','${delegatedClerkUserId || ''}') and verification_reference in
             (select 'platform-invitation:' || id from qa_staff_invitations);` : ''}
-        delete from public.platform_team_member_audit where actor_user_id='${owner.id}' and member_user_id='${staff.id}';
         ${transferAudit ? `delete from public.platform_team_owner_transfers
           where from_user_id='${owner.id}' and to_user_id='${staff.id}';
           delete from public.platform_team_member_audit
@@ -1507,6 +1607,7 @@ try {
     }));
     await browser.close();
     await new Promise(resolve=>server.close(resolve));
+    if (delegatedClerkUserId) await clerk('/users/' + delegatedClerkUserId, 'DELETE');
     assert.ok(outcomes.every(outcome => outcome.status === 'fulfilled'), 'Synthetic account cleanup needs review.');
     console.log('Synthetic accounts signed out and temporary authenticators removed');
   }

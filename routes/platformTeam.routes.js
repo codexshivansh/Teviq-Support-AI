@@ -40,6 +40,42 @@ function validateSettlementTotals(rows) {
 }
 
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
+const delegableInvitationRoles = new Set(["technical_admin", "operations_manager", "support_staff"]);
+const clerkUserPattern = /^user_[A-Za-z0-9]{1,190}$/;
+const finiteTime = value => typeof value === "string" && Number.isFinite(Date.parse(value));
+
+function invitationPermissions(rows) {
+  if (!Array.isArray(rows) || rows.length > 3) return null;
+  const roles = new Set();
+  const permissions = [];
+  for (const row of rows) {
+    if (!row || !delegableInvitationRoles.has(row.role) || !finiteTime(row.expiresAt) || roles.has(row.role)) return null;
+    roles.add(row.role);
+    if (Date.parse(row.expiresAt) > Date.now()) permissions.push({ role: row.role, expiresAt: row.expiresAt });
+  }
+  return permissions;
+}
+
+function invitationDelegationPage(rows) {
+  if (!Array.isArray(rows) || rows.length > 50) return null;
+  const ids = new Set();
+  const delegations = [];
+  for (const row of rows) {
+    if (!row || typeof row.id !== "string" || !invitationIdPattern.test(row.id) || ids.has(row.id) ||
+        !delegableInvitationRoles.has(row.role) || typeof row.grantedBy !== "string" || !clerkUserPattern.test(row.grantedBy) ||
+        !finiteTime(row.grantedAt) || !finiteTime(row.expiresAt) || Date.parse(row.expiresAt) <= Date.parse(row.grantedAt)) return null;
+    if (row.revokedAt === null) {
+      if (row.revokedBy !== null || row.reason !== null) return null;
+    } else if (!finiteTime(row.revokedAt) || Date.parse(row.revokedAt) < Date.parse(row.grantedAt) ||
+        (row.reason === "owner_revoked" ? typeof row.revokedBy !== "string" || !clerkUserPattern.test(row.revokedBy) :
+          row.reason !== "authority_changed" || row.revokedBy !== null)) return null;
+    ids.add(row.id);
+    const { id, role, grantedAt, expiresAt, grantedBy, revokedAt, revokedBy, reason } = row;
+    delegations.push({ id, role, grantedAt, expiresAt, grantedBy, revokedAt, revokedBy, reason });
+  }
+  return delegations;
+}
+
 
 function createPlatformTeamRouter({
   env = process.env, connect = createClient, loadSession,
@@ -101,6 +137,111 @@ function createPlatformTeamRouter({
     requireRecentPlatformOwner, recordAllocationLimit, groqBillingEvidence.recordAllocation);
   router.get("/workspaces/:brandId/groq-billed-cost", groqBillingEvidence.readWorkspaceCost);
 
+  const delegationLimit = rateLimit({
+    windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
+    standardHeaders: true, legacyHeaders: false
+  });
+
+  const inviteDenied = res => res.status(403).json({ error: "platform_invitation_permission_required" });
+  const inviteUnavailable = res => res.status(503).json({ error: "platform_access_unavailable" });
+
+  async function loadInvitationPermissions(req) {
+    const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+    const { data, error } = await db.rpc("read_platform_invitation_permissions", { p_actor: req.auth.userId });
+    if (error) throw error;
+    return data === null ? [] : invitationPermissions(data);
+  }
+
+  async function requireInvitationManager(req, res, next) {
+    if (req.platformTeamRole === "platform_owner") return next();
+    if (req.platformTeamRole !== "cofounder_admin") return inviteDenied(res);
+    try {
+      const permissions = await loadInvitationPermissions(req);
+      if (!permissions) return inviteUnavailable(res);
+      if (!permissions.length) return inviteDenied(res);
+      req.invitationPermissions = permissions;
+      return next();
+    } catch {
+      return inviteUnavailable(res);
+    }
+  }
+
+  router.get("/invitation-permissions", async (req, res) => {
+    if (req.platformTeamRole !== "cofounder_admin") return inviteDenied(res);
+    try {
+      const permissions = await loadInvitationPermissions(req);
+      if (!permissions) return inviteUnavailable(res);
+      return res.json({ permissions });
+    } catch {
+      return inviteUnavailable(res);
+    }
+  });
+
+  router.get("/members/:memberId/invitation-delegations", async (req, res) => {
+    if (req.platformTeamRole !== "platform_owner") return inviteDenied(res);
+    const { memberId } = req.params;
+    const { after } = req.query;
+    if (!clerkUserPattern.test(memberId) || (after !== undefined &&
+        (typeof after !== "string" || !invitationIdPattern.test(after)))) {
+      return res.status(400).json({ error: "invalid_invitation_delegation" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("list_platform_invitation_delegations", {
+        p_actor: req.auth.userId, p_member: memberId, p_after: after ?? null
+      });
+      if (error) return inviteUnavailable(res);
+      if (data === null) return inviteDenied(res);
+      const delegations = invitationDelegationPage(data);
+      if (!delegations) return inviteUnavailable(res);
+      return res.json({ delegations, next: delegations.length === 50 ? delegations.at(-1).id : null });
+    } catch {
+      return inviteUnavailable(res);
+    }
+  });
+
+  router.post("/members/:memberId/invitation-delegations", requireRecentPlatformOwner, delegationLimit, async (req, res) => {
+    const { memberId } = req.params;
+    const { role, expiresAt } = req.body ?? {};
+    if (!clerkUserPattern.test(memberId) || !delegableInvitationRoles.has(role) || typeof expiresAt !== "string" ||
+        !/^20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3}Z$/.test(expiresAt) ||
+        !finiteTime(expiresAt) || new Date(expiresAt).toISOString() !== expiresAt || Date.parse(expiresAt) <= Date.now() ||
+        Object.keys(req.body).some(field => field !== "role" && field !== "expiresAt")) {
+      return res.status(400).json({ error: "invalid_invitation_delegation" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const { data, error } = await db.rpc("grant_platform_invitation_delegation", {
+        p_actor: req.auth.userId, p_member: memberId, p_role: role, p_expires: expiresAt
+      });
+      if (error) return inviteUnavailable(res);
+      if (data === null) return res.status(409).json({ error: "invitation_delegation_unavailable" });
+      if (typeof data !== "string" || !invitationIdPattern.test(data)) return inviteUnavailable(res);
+      return res.status(201).json({ delegationId: data });
+    } catch {
+      return inviteUnavailable(res);
+    }
+  });
+
+  router.delete("/members/:memberId/invitation-delegations/:delegationId", requireRecentPlatformOwner, delegationLimit,
+    async (req, res) => {
+      const { memberId, delegationId } = req.params;
+      if (!clerkUserPattern.test(memberId) || !invitationIdPattern.test(delegationId)) {
+        return res.status(400).json({ error: "invalid_invitation_delegation" });
+      }
+      try {
+        const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+        const { data, error } = await db.rpc("revoke_platform_invitation_delegation", {
+          p_actor: req.auth.userId, p_member: memberId, p_delegation: delegationId
+        });
+        if (error) return inviteUnavailable(res);
+        if (data !== true) return inviteDenied(res);
+        return res.status(204).end();
+      } catch {
+        return inviteUnavailable(res);
+      }
+    });
+
   async function issueInvitation(req, res) {
     const { invitationId } = req.params;
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase() : "";
@@ -110,6 +251,9 @@ function createPlatformTeamRouter({
     }
     if (!invitationId && (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !staffRoles.has(role))) {
       return res.status(400).json({ error: "invalid_invitation_details" });
+    }
+    if (!invitationId && req.invitationPermissions && !req.invitationPermissions.some(permission => permission.role === role)) {
+      return inviteDenied(res);
     }
     const delivery = req.body?.delivery ?? "manual";
     if (!["manual", "email"].includes(delivery)) return res.status(400).json({ error: "invalid_invitation_delivery" });
@@ -142,10 +286,7 @@ function createPlatformTeamRouter({
     }
   }
 
-  router.get("/invitations", async (req, res) => {
-    if (req.platformTeamRole !== "platform_owner") {
-      return res.status(403).json({ error: "platform_owner_required" });
-    }
+  router.get("/invitations", requireInvitationManager, async (req, res) => {
     const { after } = req.query;
     if (after !== undefined && (typeof after !== "string" || !invitationIdPattern.test(after))) {
       return res.status(400).json({ error: "invalid_invitation_cursor" });
@@ -158,7 +299,7 @@ function createPlatformTeamRouter({
       if (error || (data !== null && !Array.isArray(data))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
-      if (data === null) return res.status(403).json({ error: "platform_owner_required" });
+      if (data === null) return inviteDenied(res);
       const emailConfig = platformInvitationEmailConfig(env);
       return res.json({
         invitations: data, next: data.length === 50 ? data.at(-1).invitationId : null,
@@ -168,9 +309,9 @@ function createPlatformTeamRouter({
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
   });
-  router.post("/invitations", requireRecentPlatformOwner, invitationLimit, issueInvitation);
-  router.post("/invitations/:invitationId/resend", requireRecentPlatformOwner, invitationLimit, issueInvitation);
-  router.delete("/invitations/:invitationId", requireRecentPlatformOwner, invitationLimit, async (req, res) => {
+  router.post("/invitations", requireRecentPlatformMfa, requireInvitationManager, invitationLimit, issueInvitation);
+  router.post("/invitations/:invitationId/resend", requireRecentPlatformMfa, requireInvitationManager, invitationLimit, issueInvitation);
+  router.delete("/invitations/:invitationId", requireRecentPlatformMfa, requireInvitationManager, invitationLimit, async (req, res) => {
     const { invitationId } = req.params;
     if (!invitationIdPattern.test(invitationId)) return res.status(400).json({ error: "invalid_invitation_id" });
     try {
