@@ -366,10 +366,11 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
      payment?.invoice_id!==invoice.id||invoice.amount_paid!==paymentTerms.amount_paise)
    throw new Error('scheduled_downgrade_payment_requires_review');
   const {p_id,...verified}=billing.verifyInvoice(paymentTerms,invoice,payment);
-  await billing.result(db.rpc('apply_scheduled_subscription_downgrade',{
+  await billing.result(db.rpc('apply_observed_scheduled_subscription_downgrade',{
    ...verified,p_replacement:intent.id,p_provider:mandate,
    p_provider_paid_at:new Date(invoice.paid_at*1000).toISOString(),
-   p_record_usage:process.env.AI_WALLET_FOUNDATION_ENABLED==='true'
+   p_record_usage:process.env.AI_WALLET_FOUNDATION_ENABLED==='true',
+   p_expected_observed_at:observedAt
   }));
  }catch(error){
   if(error.code==='P0001'||['invoice_requires_review','scheduled_downgrade_payment_requires_review'].includes(error.message)){

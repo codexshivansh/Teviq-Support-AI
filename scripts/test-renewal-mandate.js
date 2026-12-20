@@ -83,14 +83,16 @@ const db={
    if(args.p_close)intent.closed_at=new Date().toISOString();
    return {data:true,error:null};
   }
-  if(name==='apply_scheduled_subscription_downgrade'){
+  if(name==='apply_observed_scheduled_subscription_downgrade'){
    assert.equal(args.p_provider,'sub_downgrade');
    assert.equal(args.p_start,s.paid_until);
    assert.equal(args.p_amount,99900);
+   assert.equal(args.p_expected_observed_at,downgradeObservations.at(-1).p_observed_at);
    s.plan_version=intent.plan_version;
    s.provider_subscription_id=args.p_provider;
    s.paid_until=args.p_end;
    intent.activated_at=new Date().toISOString();
+   return {data:true,error:null};
   }
   if(name==='request_subscription_cancellation'){
    assert.equal(args.p_brand,s.brand_id);

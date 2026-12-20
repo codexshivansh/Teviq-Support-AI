@@ -190,7 +190,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '20261219211607_revalidate_workspace_transfer_email.sql',
   '20261219212247_queue_verified_downgrade_email.sql',
   '20261219213042_snapshot_workspace_transfer_billing_advisory.sql',
-  '20261220012951_bind_team_downgrade_to_consenting_owner.sql'
+  '20261220012951_bind_team_downgrade_to_consenting_owner.sql',
+  '20261220014511_bind_scheduled_downgrade_to_provider_observation.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -1441,6 +1442,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    'select apply_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)',
    [downgradeIntent,provider,'pay_Test124','inv_Test124',amount,'INR',anchor,
     new Date(anchor.getTime()+30*86400000),anchor,true]);
+ const applyObservedDowngrade=async(anchor,observedAt,amount=99900)=>(await db.query(
+   'select apply_observed_scheduled_subscription_downgrade($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) as applied',
+   [downgradeIntent,'sub_downgrade','pay_Test124','inv_Test124',amount,'INR',anchor,
+    new Date(anchor.getTime()+30*86400000),anchor,true,observedAt])).rows[0].applied;
  await expectDowngradeRejection(()=>applyDowngrade(oldPeriod),/requires_review/);
 
  await db.exec(`insert into client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
@@ -1513,7 +1518,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  const graceAllowed=async (channel='instagram')=>(await db.query(
   "select billing_grace_eligible('downgrade',$1) as allowed",[channel])).rows[0].allowed;
  const failureTime=(await db.query("select (clock_timestamp()-interval '1 second')::text as observed")).rows[0].observed;
- const settledObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ const settledObservation=(await db.query("select (clock_timestamp()-interval '500 milliseconds')::text as observed")).rows[0].observed;
  await db.exec('savepoint same_plan_grace');
  await db.query("update billing_subscriptions set provider_status='pending',last_checked_at=clock_timestamp() where id=$1",[downgradeSubscription]);
  assert.equal(await graceAllowed(),false,'a failed scheduler check is not provider grace evidence');
@@ -1568,9 +1573,21 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.query("update ai_usage_cycles set period_end=now()-interval '48 hours' where id=$1",[oldCycle]);
  assert.equal(await graceAllowed(),false,'prepaid credit cannot fund AI at the exact end of grace');
  await db.exec('rollback to savepoint expired_downgrade_grace');
- const newObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ const newObservation=(await db.query("select (clock_timestamp()-interval '300 milliseconds')::text as observed")).rows[0].observed;
  assert.equal(await observeFailure(newObservation,null,'active'),true);
  assert.equal(await graceAllowed(),false,'a recovered state ends prepaid-only grace before payment posting');
+ const cancelledObservation=(await db.query("select (clock_timestamp()-interval '150 milliseconds')::text as observed")).rows[0].observed;
+ assert.equal(await observeFailure(cancelledObservation,null,'cancelled'),true);
+ assert.equal((await db.query('select closed_at from billing_mandate_replacements where id=$1',
+  [downgradeIntent])).rows[0].closed_at,null);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,newObservation),false);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,cancelledObservation),false);
+ const activeObservation=(await db.query("select clock_timestamp()::text as observed")).rows[0].observed;
+ assert.equal(await observeFailure(activeObservation,null,'active'),true);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,newObservation),false);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,null),false);
+ assert.equal((await currentDowngradeSubscription()).plan_version,'growth-test-v1');
+ await expectDowngradeRejection(()=>applyObservedDowngrade(downgradeAnchor,activeObservation,1),/requires_review/);
  await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,1),/requires_review/);
  await expectDowngradeRejection(()=>applyDowngrade(downgradeAnchor,99900,'sub_foreign'),/requires_review/);
  await db.exec('savepoint downgrade_cancel');
@@ -1586,11 +1603,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('rollback to savepoint downgrade_refund');
  await db.exec('savepoint downgrade_client');
  await db.exec('set role authenticated');
- await assert.rejects(applyDowngrade(downgradeAnchor),/permission denied/);
+ await assert.rejects(applyObservedDowngrade(downgradeAnchor,activeObservation),/permission denied/);
  await db.exec('rollback to savepoint downgrade_client');
  await db.exec('set role service_role');
- await applyDowngrade(downgradeAnchor);
- await applyDowngrade(downgradeAnchor);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,activeObservation),true);
+ assert.equal(await applyObservedDowngrade(downgradeAnchor,newObservation),true,'an exact posted payment can be replayed');
  await db.exec('reset role');
  assert.deepEqual((await db.query(`select user_id from workspace_team_members
    where brand_id='downgrade' and status='active' order by user_id`)).rows.map(row=>row.user_id),
