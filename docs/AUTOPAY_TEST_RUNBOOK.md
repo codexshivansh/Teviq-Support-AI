@@ -142,3 +142,67 @@ The first command previews the day without a database write. Use the second comm
 The matcher requires an exact local payment or refund ID, original currency and gross amount. A refund must also reference the verified capture. When both order IDs are present, they must agree. Reconciliation preserves credits, debits, reported fees and fee tax separately. Unallocated, pending and ambiguous rows remain separate from verified matches. An incomplete, unstable or over-limit provider collection does not produce an import. The command prints currency totals and counts, with transaction identifiers, notes and bank references omitted.
 
 For 17 December 2026, Razorpay Test Mode returned a complete empty collection. Preview returned no revision. Recording and replay each returned revision 1 with zero rows. This verifies the connector and durable replay using the real Test Mode endpoint. Nonempty attribution in staging uses controlled evidence. Bank receipt and account settlements require separately verified provider and bank evidence. [Razorpay reconciliation fields](https://razorpay.com/docs/api/settlements/fetch-recon/) · [Razorpay Test and Live behavior](https://razorpay.com/blog/how-to-accept-payments-online/)
+
+## Archived Razorpay transfers and bank statement reconciliation
+
+An authorized finance operator runs this check locally against an approved private archive. Use the Razorpay Settlements export or the individual settlement record to obtain the provider transfer ID, status, destination account alias, transfer reference, original currency, net amount and dates. Use the bank statement to obtain booked credits and debits with the exact transfer reference and a stable, opaque bank entry reference. Preserve both original documents. Source documents may include several transfers or entries. Keep bank account numbers, customer details and credentials out of the manifest. The payment/refund reconciliation report remains the source for payment-level fees and taxes. Use the net amount recorded on the provider transfer for the bank comparison. [Razorpay settlement fields](https://razorpay.com/docs/api/settlements/fetch-with-id) · [Razorpay bank statement reconciliation](https://razorpay.com/blog/how-to-track-your-razorpay-settlement-and-raise-a-support-ticket/)
+
+Use the original source filenames as the opaque `documentRef` values. Store the sources under a controlled local archive directory. Use the archive's approved file aliases if the original filenames contain spaces or private identifiers. Compute SHA-256 for each unchanged source file and include its digest. The manifest's reviewer reference identifies the authorized review in the finance archive. The operator verifies each extracted value against its source before running the comparator.
+
+The manifest takes one reviewed snapshot for a cutoff date. Include every relevant transfer for each merchant and bank destination in scope and every covered statement for that bank period. Use stable aliases for the same merchant, account and bank entry across successive snapshots. Cover the booked dates continuously from the provider processing date through the cutoff, or from creation if the processing date is unavailable. An exact matching credit can comprise several bank entries under the same transfer reference. Credits with distinct reference numbers require the provider's transfer mapping and stay open until those references can be reconciled. Test Mode exports stay in synthetic review.
+
+This abbreviated example uses fictional entries and placeholder source digests. Replace the samples with references and true digests from the approved archive for operator review.
+
+```json
+{
+  "schemaVersion": 1,
+  "mode": "synthetic",
+  "asOf": "2026-11-16",
+  "reviewerRef": "qa-review-1",
+  "transfers": [
+    {
+      "merchantRef": "qa-merchant",
+      "settlementId": "setl_Sample",
+      "bankRef": "qa-bank",
+      "utr": "SampleTransfer123",
+      "currency": "INR",
+      "netMinor": "98750",
+      "status": "processed",
+      "createdOn": "2026-11-13",
+      "processedOn": "2026-11-14",
+      "documentRef": "qa-provider-report.json",
+      "documentSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    }
+  ],
+  "statements": [
+    {
+      "bankRef": "qa-bank",
+      "from": "2026-11-01",
+      "through": "2026-11-16",
+      "documentRef": "qa-bank-report.csv",
+      "documentSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "entries": [
+        {
+          "entryRef": "qa-bank-line-1",
+          "utr": "SampleTransfer123",
+          "direction": "credit",
+          "currency": "INR",
+          "amountMinor": "98750",
+          "postedOn": "2026-11-15"
+        }
+      ]
+    }
+  ]
+}
+```
+
+Set `mode` to `archived_operator_review` for approved provider and bank evidence. On a trusted machine, store both the input and output in the controlled finance archive.
+
+```sh
+umask 077
+node scripts/reconcile-razorpay-bank-evidence.js --archive-dir "$TEVIQ_FINANCE_SOURCE_DIR" \
+  < "$TEVIQ_FINANCE_REVIEW_DIR/settlement-manifest.json" \
+  > "$TEVIQ_FINANCE_REVIEW_DIR/settlement-reconciliation.json"
+```
+
+Exit status 0 means the supplied snapshot reconciled. Status 2 produces a report with open items. Status 1 denotes invalid input or failed archive verification. Reported amounts use the original currency and exact minor units. The report includes the manifest and source digests, coverage and opaque item references. The original transfer reference stays in the approved archive. A duplicate bank line across overlapping exports is counted once; conflicting facts fail the import. Amount differences, duplicate transfer references, wrong bank or currency, missing credits, bank debits and incomplete periods require review. Archive the report and manifest together with the reviewer approval. Re-run a full affected snapshot when a later debit, new statement or corrected provider source arrives. Reports are point-in-time evidence. The local command has no provider or bank network calls, no platform role mutations, and no connection to wallet or accounting posting.
