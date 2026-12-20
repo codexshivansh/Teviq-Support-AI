@@ -686,22 +686,24 @@ async function verifyWalletLedger({ grant, staffSessionId, button }) {
   const path = '/workspaces/' + brand + '/wallet-ledger';
   sql(`update public.platform_team_members set role='platform_owner'
     where user_id='${staff.id}' and verification_reference='${marker}' and role='technical_admin';`);
-  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'platform_owner' });
-  assert.equal((await api(staff, path)).status, 403);
-  assert.equal((await api(owner, path)).status, 403);
+  assert.deepEqual(await (await api(staff, '/me')).json(), { role: 'platform_owner' },
+    'The synthetic participant did not become a Platform Owner before the wallet ledger check.');
+  assert.equal((await api(staff, path)).status, 403, 'The new Platform Owner had wallet access before a peer grant.');
+  assert.equal((await api(owner, path)).status, 403, 'The unassigned Platform Owner had wallet access.');
   const peerGrant = await api(owner, '/workspace-scopes', 'POST', { ...grant, evidenceReference: marker + '-wallet' });
-  assert.equal(peerGrant.status, 201);
+  assert.equal(peerGrant.status, 201, 'The exact workspace peer grant for wallet review was not created.');
   const { scopeId } = await peerGrant.json();
 
   const walletRead = await api(staff, path);
-  assert.equal(walletRead.status, 200);
-  assert.equal(walletRead.headers.get('cache-control'), 'private, no-store');
+  assert.equal(walletRead.status, 200, 'The granted Platform Owner could not read the wallet ledger.');
+  assert.equal(walletRead.headers.get('cache-control'), 'private, no-store', 'The wallet response was cacheable.');
   assert.deepEqual(await walletRead.json(), {
     brandId: brand, currency: 'INR', availableSubpaise: '124360000', reservedSubpaise: '100003',
     depositsSubpaise: '125500000', usageSubpaise: '-250003', refundsSubpaise: '-800000',
     correctionsSubpaise: '10006'
-  });
-  assert.equal((await api(staff, '/workspaces/' + brand + '-other/wallet-ledger')).status, 403);
+  }, 'The wallet ledger did not match the exact isolated fixture totals.');
+  assert.equal((await api(staff, '/workspaces/' + brand + '-other/wallet-ledger')).status, 403,
+    'The wallet grant allowed a read outside the granted workspace.');
 
   const { page } = staff;
   await page.setViewportSize({ width: 320, height: 740 });
@@ -712,17 +714,21 @@ async function verifyWalletLedger({ grant, staffSessionId, button }) {
   for (const displayed of ['₹124.360000', '₹0.100003', '₹125.500000', '−₹0.250003', '−₹0.800000', '₹0.010006']) {
     await panel.getByText(displayed, { exact: true }).waitFor();
   }
-  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth));
+  assert.ok(await panel.evaluate(node => node.scrollWidth <= node.clientWidth), 'The wallet panel overflowed at 320 px.');
   const audit = await api(owner, '/audit');
-  assert.equal(audit.status, 200);
-  assert.ok((await audit.json()).events.some(event => event.action === 'workspace.wallet_ledger.read'
-    && event.scopeId === scopeId && event.actorId === staff.id && event.brandId === brand));
+  assert.equal(audit.status, 200, 'The Platform Owner could not read the wallet audit evidence.');
+  const { events } = await audit.json();
+  assert.ok(events.some(event => event.action === 'workspace.wallet_ledger.read'
+    && event.scopeId === scopeId && event.actorId === staff.id && event.brandId === brand),
+    'The wallet read audit did not record the exact actor, workspace and grant.');
 
-  assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204);
-  assert.equal((await api(staff, path)).status, 403);
+  assert.equal((await api(owner, '/workspace-scopes/' + scopeId, 'DELETE')).status, 204,
+    'The exact wallet grant could not be revoked.');
+  assert.equal((await api(staff, path)).status, 403, 'The original session retained wallet access after grant revocation.');
   await panel.waitFor({ state: 'detached', timeout: 42000 });
   await page.getByText('No workspace grants are active.', { exact: true }).waitFor();
-  assert.equal(await page.evaluate(() => window.Clerk.session.id), staffSessionId);
+  assert.equal(await page.evaluate(() => window.Clerk.session.id), staffSessionId,
+    'The wallet revocation check must use the original Clerk session.');
   sql(`do $$ begin
     if not exists(select from public.ai_credit_accounts where brand_id='${brand}'
         and available_subpaise=124360000 and reserved_subpaise=100003)
@@ -932,24 +938,26 @@ try {
   if (finance) assert.equal((await api(staff, ledgerPath)).status, 403);
   const assistantPath = '/workspaces/' + brand + '/assistant-settings';
   if (assistant) assert.equal((await api(staff, assistantPath)).status, 403);
-  assert.equal((await api(staff, setupPath)).status, 403);
+  assert.equal((await api(staff, setupPath)).status, 403, 'Workspace setup was readable before a grant.');
   const grant = {
     memberId: staff.id, brandId: brand,
     expiresAt: new Date(Date.now() + 3600000).toISOString(), evidenceReference: marker
   };
-  assert.equal((await api(staff, '/workspace-scopes', 'POST', grant)).status, 403);
+  assert.equal((await api(staff, '/workspace-scopes', 'POST', grant)).status, 403,
+    'The assigned staff member could issue their own workspace grant.');
   const grantResponse = await api(owner, '/workspace-scopes', 'POST', grant);
-  assert.equal(grantResponse.status, 201);
+  assert.equal(grantResponse.status, 201, 'The verified Platform Owner could not grant the test workspace.');
   const { scopeId } = await grantResponse.json();
   assert.match(scopeId, /^[0-9a-f-]{36}$/i);
-  if (wallet) assert.equal((await api(staff, '/workspaces/' + brand + '/wallet-ledger')).status, 403);
+  if (wallet) assert.equal((await api(staff, '/workspaces/' + brand + '/wallet-ledger')).status, 403,
+    'The workspace grant incorrectly gave a Technical Admin wallet ledger access.');
   if (fundedUsage) assert.equal((await api(staff, '/workspaces/' + brand + '/funded-usage-review')).status, 403);
   const validateDirectory = account => api(account, '/workspaces/revalidate', 'POST', {
     brandIds: [brand, brand + '-unassigned']
   });
   const currentDirectory = await validateDirectory(staff);
-  assert.equal(currentDirectory.status, 200);
-  assert.equal(currentDirectory.headers.get('cache-control'), 'private, no-store');
+  assert.equal(currentDirectory.status, 200, 'The staff directory did not revalidate the new workspace grant.');
+  assert.equal(currentDirectory.headers.get('cache-control'), 'private, no-store', 'The scoped directory response was cacheable.');
   const { brandIds, grants } = await currentDirectory.json();
   assert.deepEqual(brandIds, [brand]);
   assert.deepEqual(grants.map(row => [row.brandId, Date.parse(row.expiresAt)]), [[brand, Date.parse(grant.expiresAt)]]);
