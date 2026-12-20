@@ -20,6 +20,19 @@ function requireSameMandate(snapshot,current){
  if(!current || current.provider_subscription_id!==snapshot.provider_subscription_id)
   throw new Error('subscription_mandate_changed');
 }
+const observationColumns=['provider_status','last_checked_at','access_started_at','paid_until','cancelled_at'];
+function requireSameObservation(snapshot,current){
+ requireSameMandate(snapshot,current);
+ if(observationColumns.some(column=>(snapshot[column]??null)!==(current[column]??null)))
+  throw new Error('subscription_observation_superseded');
+}
+function matchObservation(query,snapshot){
+ for(const column of observationColumns){
+  const value=snapshot[column];
+  query=value==null?query.is(column,null):query.eq(column,value);
+ }
+ return query;
+}
 function trialAccessEnd(s){
  return Math.min(new Date(s.trial_ends_at).getTime(),new Date(s.access_started_at).getTime()+FULL_TRIAL_MS);
 }
@@ -144,16 +157,21 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  let remote=await readMandate(gateway,s);
  // Fetch a fresh cancellation intent: webhook work must not overwrite a concurrent request.
  let fresh=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
- requireSameMandate(s,fresh);
+ requireSameObservation(s,fresh);
+ if(terminalMandateStatuses.has(fresh.provider_status) && !terminalMandateStatuses.has(remote.status))
+  throw new Error('subscription_terminal_status_conflict');
  // A late mandate must never shorten the promised usable trial. Request
  // cancellation before any trial grant, even when the provider reports auth.
  const late=!fresh.access_started_at && !fresh.paid_until && !fresh.cancel_requested_at &&
   Date.now()>Date.parse(fresh.trial_ends_at)-FULL_TRIAL_MS;
  if(late && ['created','authenticated','pending'].includes(remote.status)){
-  const updated=await result(db.from('billing_subscriptions').update({cancel_requested_at:new Date().toISOString(),retry_required:true})
-   .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id).is('cancel_requested_at',null).select().maybeSingle());
-  fresh=updated||await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
-  requireSameMandate(s,fresh);
+  const updated=await result(matchObservation(db.from('billing_subscriptions')
+   .update({cancel_requested_at:new Date().toISOString(),retry_required:true})
+   .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id),fresh)
+   .is('cancel_requested_at',null).select().maybeSingle());
+  const current=updated||await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+  requireSameObservation(fresh,current);
+  fresh=current;
  }
  if(fresh.cancel_requested_at && !terminalMandateStatuses.has(remote.status)){
   await gateway.cancel(s.provider_subscription_id);
@@ -171,9 +189,9 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   !fresh.access_started_at && !fresh.paid_until;
  if(cancellationConfirmed && !closureNeedsInvoiceCheck)
   patch.cancelled_at=fresh.cancelled_at||new Date().toISOString();
- const patched=await result(db.from('billing_subscriptions').update(patch)
-  .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id).select('*').maybeSingle());
- requireSameMandate(s,patched);
+ const patched=await result(matchObservation(db.from('billing_subscriptions').update(patch)
+  .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id),fresh).select('*').maybeSingle());
+ if(!patched)throw new Error('subscription_observation_superseded');
  // Creating a subscription is only an intent. Do not grant AI usage until the
  // provider confirms the customer's autopay authorization.
  if(remote.status==='authenticated' && !fresh.cancel_requested_at && !fresh.cancelled_at && !fresh.paid_until && !fresh.retry_required && Date.now()+FULL_TRIAL_MS<=Date.parse(fresh.trial_ends_at)){
@@ -262,11 +280,15 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   const closed=await result(db.from('billing_subscriptions')
    .update({cancelled_at:new Date().toISOString()})
    .eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id)
+   .eq('last_checked_at',patched.last_checked_at)
    .eq('provider_status',remote.status).is('cancelled_at',null).select('*').maybeSingle());
   if(closed)return closed;
  }
  const current=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
  requireSameMandate(s,current);
+ if((closureNeedsInvoiceCheck && !current.cancelled_at) ||
+    (requireSettledMandate && current.last_checked_at!==patched.last_checked_at))
+  throw new Error('subscription_observation_superseded');
  if(s.paid_until && observedAt.getTime()>=Date.parse(s.paid_until)){
   await result(db.rpc('record_billing_renewal_observation',{
    p_subscription:s.id,p_provider:s.provider_subscription_id,p_paid_until:s.paid_until,

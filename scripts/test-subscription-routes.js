@@ -1,14 +1,15 @@
 const assert=require('node:assert/strict');const express=require('express');
 const metadata=require('../services/clerkMetadata.service');metadata.getUserPublicMetadata=async()=>({brandId:'client'});
 const service=require('../services/subscriptionBilling.service');
-const state={id:'local',brand_id:'client',owner_user_id:'owner',plan_version:'starter-test-v1',attempt_no:1,provider_subscription_id:'sub_fixture',provider_plan_id:'plan_fixture',provider_status:'authenticated',trial_ends_at:new Date(Date.now()+86400000).toISOString(),amount_paise:99900,features:['widget'],cancel_requested_at:null,cancelled_at:null};
+const state={id:'local',brand_id:'client',owner_user_id:'owner',plan_version:'starter-test-v1',attempt_no:1,provider_subscription_id:'sub_fixture',provider_plan_id:'plan_fixture',provider_status:'authenticated',trial_ends_at:new Date(Date.now()+86400000).toISOString(),amount_paise:99900,features:['widget'],cancel_requested_at:null,cancelled_at:null,last_checked_at:null,access_started_at:null,paid_until:null};
 let failCancel=true,failCreate=false,cancelCount=0,createCount=0,trialGrantCount=0,hasSubscription=true,hasClaim=true,invoiceItems=[],invoiceHistoryComplete=true,paymentDetails={},paymentDetailsById={},appliedStarts=[],rejectPaymentStart=null;
 let rejectRenewalAfterCancel=false,trialStatus='available';
 let rejectFirstChargeTime=false;
 const fundedReconciliationRpcs=[];
 let unpostedRefund=null, quotePaymentPeriod=null, quoteUsageCycle=null, cancelledByProvider=null, cancelReadbackOverride=null;
 const renewalObservations=[];
-const db={from(table){const filters=[];let patch;const query={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},update(v){patch=v;return this;},single(){return this;},maybeSingle(){return this;},limit(){return this;},then(resolve){if(table==='billing_unposted_subscription_refunds'){const matches=unpostedRefund&&filters.every(([k,v])=>unpostedRefund[k]===v);return Promise.resolve({data:matches?unpostedRefund:null,error:null}).then(resolve);}if(table==='ai_usage_cycles'){const matches=quoteUsageCycle&&filters.every(([k,v])=>quoteUsageCycle[k]===v);return Promise.resolve({data:matches?quoteUsageCycle:null,error:null}).then(resolve);}if(table==='billing_subscription_payments'){const matches=quotePaymentPeriod&&filters.every(([k,v])=>quotePaymentPeriod[k]===v);return Promise.resolve({data:matches?quotePaymentPeriod:null,error:null}).then(resolve);}const matches=filters.every(([k,v])=>state[k]===v)&&(table!=='billing_subscriptions'||hasSubscription)&&(table!=='client_workspace_owners'||hasClaim);if(matches&&patch)Object.assign(state,patch);return Promise.resolve({data:matches?{...state}:null,error:null}).then(resolve);}};return query;},rpc:async(name,args)=>{if(name==='workspace_retention_preview'){return {data:args.p_brand==='client'&&args.p_owner==='owner'?{status:'retained',retainUntil:'2027-03-18T00:00:00Z'}:null,error:null};}if(name==='record_billing_renewal_observation'){renewalObservations.push(args);return {data:true,error:null};}if(name==='verified_business_trial_status'){assert.equal(args.p_brand,'client');return {data:args.p_owner===state.owner_user_id?trialStatus:'unavailable',error:null};}if(name==='request_subscription_cancellation'){if(!hasSubscription||state.brand_id!==args.p_brand||state.owner_user_id!==args.p_owner)return {data:null,error:null};state.cancel_requested_at ||= new Date().toISOString();return {data:{...state},error:null};}if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true')fundedReconciliationRpcs.push(name);if(['apply_verified_subscription_payment','apply_subscription_payment_with_usage_cycle'].includes(name)){if(rejectFirstChargeTime){assert.ok(Date.parse(args.p_provider_paid_at)<Date.parse(args.p_start));return {data:null,error:new Error('scheduled_first_charge_time_requires_review')};}if(args.p_start===rejectPaymentStart){if(rejectRenewalAfterCancel){state.renewal_charge_review_required=true;return {data:'renewal_review_required',error:null};}return {data:null,error:new Error('unpaid_period_gap')};}appliedStarts.push(args.p_start);state.paid_until=args.p_end;}if(name==='start_subscription_trial_for_mandate')trialGrantCount++;if(name==='restart_subscription_setup'){state.provider_subscription_id=null;state.provider_status='creating';state.attempt_no=(state.attempt_no||1)+1;state.retry_required=false;state.cancel_requested_at=null;state.cancelled_at=null;state.trial_ends_at=new Date(Math.floor(Date.now()/1000)*1000+78*3600000).toISOString();}return {data:null,error:null};}};
+let beforeStatusWrite;
+const db={from(table){const filters=[];let patch;const query={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},update(v){patch=v;return this;},single(){return this;},maybeSingle(){return this;},limit(){return this;},then(resolve){if(table==='billing_unposted_subscription_refunds'){const matches=unpostedRefund&&filters.every(([k,v])=>unpostedRefund[k]===v);return Promise.resolve({data:matches?unpostedRefund:null,error:null}).then(resolve);}if(table==='ai_usage_cycles'){const matches=quoteUsageCycle&&filters.every(([k,v])=>quoteUsageCycle[k]===v);return Promise.resolve({data:matches?quoteUsageCycle:null,error:null}).then(resolve);}if(table==='billing_subscription_payments'){const matches=quotePaymentPeriod&&filters.every(([k,v])=>quotePaymentPeriod[k]===v);return Promise.resolve({data:matches?quotePaymentPeriod:null,error:null}).then(resolve);}if(table==='billing_subscriptions'&&patch?.last_checked_at)beforeStatusWrite?.();const matches=filters.every(([k,v])=>state[k]===v)&&(table!=='billing_subscriptions'||hasSubscription)&&(table!=='client_workspace_owners'||hasClaim);if(matches&&patch)Object.assign(state,patch);return Promise.resolve({data:matches?{...state}:null,error:null}).then(resolve);}};return query;},rpc:async(name,args)=>{if(name==='workspace_retention_preview'){return {data:args.p_brand==='client'&&args.p_owner==='owner'?{status:'retained',retainUntil:'2027-03-18T00:00:00Z'}:null,error:null};}if(name==='record_billing_renewal_observation'){renewalObservations.push(args);return {data:true,error:null};}if(name==='verified_business_trial_status'){assert.equal(args.p_brand,'client');return {data:args.p_owner===state.owner_user_id?trialStatus:'unavailable',error:null};}if(name==='request_subscription_cancellation'){if(!hasSubscription||state.brand_id!==args.p_brand||state.owner_user_id!==args.p_owner)return {data:null,error:null};state.cancel_requested_at ||= new Date().toISOString();return {data:{...state},error:null};}if(process.env.AI_WALLET_FOUNDATION_ENABLED==='true')fundedReconciliationRpcs.push(name);if(['apply_verified_subscription_payment','apply_subscription_payment_with_usage_cycle'].includes(name)){if(rejectFirstChargeTime){assert.ok(Date.parse(args.p_provider_paid_at)<Date.parse(args.p_start));return {data:null,error:new Error('scheduled_first_charge_time_requires_review')};}if(args.p_start===rejectPaymentStart){if(rejectRenewalAfterCancel){state.renewal_charge_review_required=true;return {data:'renewal_review_required',error:null};}return {data:null,error:new Error('unpaid_period_gap')};}appliedStarts.push(args.p_start);state.paid_until=args.p_end;}if(name==='start_subscription_trial_for_mandate')trialGrantCount++;if(name==='restart_subscription_setup'){state.provider_subscription_id=null;state.provider_status='creating';state.attempt_no=(state.attempt_no||1)+1;state.retry_required=false;state.cancel_requested_at=null;state.cancelled_at=null;state.trial_ends_at=new Date(Math.floor(Date.now()/1000)*1000+78*3600000).toISOString();}return {data:null,error:null};}};
 service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({id:state.provider_subscription_id,plan_id:'plan_fixture',quantity:1,start_at:Date.parse(state.trial_ends_at)/1000,status:cancelledByProvider===state.provider_subscription_id?'cancelled':state.provider_status,...(cancelledByProvider===state.provider_subscription_id?cancelReadbackOverride:null)}),cancel:async()=>{cancelCount++;if(failCancel)throw new Error('offline');cancelledByProvider=state.provider_subscription_id;return {status:'cancelled'};},create:async()=>{createCount++;if(failCreate)throw new Error('ambiguous_timeout');return {id:'sub_replacement',plan_id:'plan_fixture',start_at:Date.parse(state.trial_ends_at)/1000,status:'created'};},recover:async()=>({id:'sub_recovered',plan_id:'plan_fixture',start_at:Date.parse(state.trial_ends_at)/1000}),invoices:async()=>({items:invoiceItems,complete:invoiceHistoryComplete}),payment:async id=>paymentDetailsById[id]||paymentDetails}});
 (async()=>{process.env.NODE_ENV='test';process.env.BILLING_TEST_ENABLED='true';process.env.AI_TRIAL_METERING_ENABLED='true';const app=express();app.set('trust proxy','loopback');app.use(express.json());app.use((req,res,next)=>{req.auth=req.get('x-test-demo')==='true'?{userId:'demo_urban_user',sessionType:'demo',brandId:'urban-demo'}:{userId:req.get('x-test-user')||'owner'};next();});app.use('/subscriptions',require('../routes/subscriptions.routes'));const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));const root=`http://127.0.0.1:${server.address().port}/subscriptions`;try{
  assert.equal((await fetch(root+'/other')).status,403);
@@ -316,6 +317,59 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  assert.equal(observation.p_paid_until,state.paid_until);
  assert.equal(observation.p_status,'halted');
  assert.ok(Date.parse(observation.p_observed_at)>=Date.parse(state.paid_until));
+ const delayedRead=Promise.withResolvers();
+ const readStarted=Promise.withResolvers();
+ const providerStatus=status=>({
+  id:state.provider_subscription_id,plan_id:state.provider_plan_id,quantity:1,
+  start_at:Date.parse(state.provider_start_at||state.trial_ends_at)/1000,status
+ });
+ const newer={...previous,gateway:{...previous.gateway,get:async()=>providerStatus('active')}};
+ const older={...previous,gateway:{...previous.gateway,get:async()=>{
+  const response=providerStatus('halted');
+  readStarted.resolve();
+  await delayedRead.promise;
+  return response;
+ }}};
+ const staleCheck=service.reconcile({...state},older);
+ await readStarted.promise;
+ const applied=await service.reconcile({...state},newer);
+ delayedRead.resolve();
+ await assert.rejects(staleCheck,/subscription_observation_superseded/);
+ assert.equal(state.provider_status,'active');
+ assert.equal(state.last_checked_at,applied.last_checked_at);
+ assert.equal(renewalObservations.at(-1).p_status,'active');
+
+ const ledgerBoundary=new Date(Date.now()+30*86400000).toISOString();
+ beforeStatusWrite=()=>{
+  state.paid_until=ledgerBoundary;
+  beforeStatusWrite=null;
+ };
+ await assert.rejects(service.reconcile({...state},newer),/subscription_observation_superseded/);
+ assert.equal(state.paid_until,ledgerBoundary);
+ assert.equal(state.last_checked_at,applied.last_checked_at);
+
+ const cancelledAt=new Date().toISOString();
+ Object.assign(state,{provider_status:'cancelled',cancel_requested_at:null,cancelled_at:cancelledAt});
+ await assert.rejects(service.reconcile({...state},newer),/subscription_terminal_status_conflict/);
+ assert.equal(state.provider_status,'cancelled');
+ assert.equal(state.cancelled_at,cancelledAt);
+
+ Object.assign(state,{provider_status:'created',paid_until:null,access_started_at:null,cancelled_at:null,trial_ends_at:new Date(Date.now()+77*3600000).toISOString()});
+ const staleClosure={...previous,gateway:{
+  ...previous.gateway,get:async()=>providerStatus('cancelled'),
+  invoices:async()=>{
+   state.last_checked_at=new Date(Date.parse(state.last_checked_at)+1000).toISOString();
+   return {items:[],complete:true};
+  }
+ }};
+ await assert.rejects(service.reconcile({...state},staleClosure),/subscription_observation_superseded/);
+ assert.equal(state.cancelled_at,null,'Only the current observation can confirm an unactivated checkout closure');
+ state.cancelled_at=cancelledAt;
+ await assert.rejects(service.reconcile({...state},staleClosure,{requireSettledMandate:true}),/subscription_observation_superseded/);
+ state.cancelled_at=null;
+ state.provider_status='halted';
+ state.paid_until=observation.p_paid_until;
+ state.access_started_at=new Date(Date.now()-30*86400000).toISOString();
  const link='https://rzp.io/rzp/TestRecovery';
  let remoteRecovery={short_url:link};
  let cancelDuringRead=false;
@@ -343,5 +397,5 @@ service.dependencies=()=>({db,gateway:{keyId:'rzp_test_fixture',get:async()=>({i
  state.subscription_refund_review_required=false;
  cancelDuringRead=true;
  assert.deepEqual(await (await fetch(recoveryUrl)).json(),{checkoutUrl:null});
- console.log('PASS workspace isolation, cancellation retry, paid-invoice review and stale mandate rejection');
+ console.log('PASS workspace isolation, cancellation retry, paid-invoice review and stale mandate or status rejection');
  }finally{server.closeAllConnections();await new Promise(r=>server.close(r));}})().catch(e=>{console.error(e);process.exitCode=1});
