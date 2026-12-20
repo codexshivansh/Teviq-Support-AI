@@ -14,12 +14,14 @@ let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
 const chargeReviewObservations=[];
 let downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
+let workspaceClaim;
 const db={
  from(table){const filters=[];let patch;
   const q={select(){return this;},eq(k,v){filters.push([k,v]);return this;},is(k,v){filters.push([k,v]);return this;},
    update(v){patch=v;return this;},single(){return this;},maybeSingle(){return this;},
    then(resolve){const row=table==='billing_subscriptions'?s:intent;
-    const matches=row&&filters.every(([k,v])=>row[k]===v);
+    const matches=row&&filters.every(([k,v])=>k==='workspace.claim.owner_user_id'?v===workspaceClaim:
+     k==='workspace.is_active'?v===true:row[k]===v);
     if(matches&&patch)Object.assign(row,patch);
     return Promise.resolve({data:matches?{...row}:null,error:null}).then(resolve);}};
   return q;
@@ -335,6 +337,18 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.equal(renewal.publicState(intent).paymentFailed,true);
  assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),'https://rzp.io/rzp/TestRecovery');
  assert.equal(await renewal.downgradeRecoveryLink({...downgrade,userId:'other'},deps),null);
+ const priorTeamFlag=process.env.WORKSPACE_TEAM_STAGING_ENABLED;
+ process.env.WORKSPACE_TEAM_STAGING_ENABLED='true';
+ workspaceClaim='successor';
+ intent.consenting_user_id='successor';
+ const successorDowngrade={...downgrade,userId:'successor'};
+ assert.equal(await renewal.downgradeRecoveryLink(successorDowngrade,deps),'https://rzp.io/rzp/TestRecovery');
+ assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null,'former owner loses recovery even if still the historical payer');
+ intent.consenting_user_id='owner';
+ assert.equal(await renewal.downgradeRecoveryLink(successorDowngrade,deps),null,'successor cannot recover a mandate authorized by someone else');
+ delete intent.consenting_user_id;
+ if(priorTeamFlag===undefined)delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
+ else process.env.WORKSPACE_TEAM_STAGING_ENABLED=priorTeamFlag;
  const previousAmount=s.amount_paise;
  s.amount_paise=123;
  assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null,'changed predecessor terms cannot expose a recovery link');

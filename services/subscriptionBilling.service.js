@@ -100,18 +100,26 @@ function renewalRecoveryEligible(s, now=Date.now()) {
   !s.subscription_refund_review_required && Boolean(s.provider_subscription_id);
 }
 async function renewalRecoveryLink({brandId,userId},{db,gateway}) {
- const transferBilling=require('../config/env').workspaceTransferEnabled(process.env,brandId) &&
-  require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
- const readCurrent=()=>result(transferBilling
-  ? require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'*')
-  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
+ const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
+ const teamMode=isWorkspaceTeamMode();
+ const readCurrent=()=>result(readOwnerSubscription(db,{brandId,userId},'*'));
+ const mandateBelongsToOwner=async subscription=>{
+  if(!teamMode)return true;
+  const replacement=await result(db.from('billing_mandate_replacements')
+   .select('consenting_user_id,downgrade_owner_user_id').eq('subscription_id',subscription.id)
+   .eq('provider_subscription_id',subscription.provider_subscription_id).not('activated_at','is',null).maybeSingle());
+  return (replacement?.consenting_user_id||replacement?.downgrade_owner_user_id||subscription.owner_user_id)===userId;
+ };
  const snapshot=await readCurrent();
- if(!renewalRecoveryEligible(snapshot))return null;
+ if(!renewalRecoveryEligible(snapshot)||!await mandateBelongsToOwner(snapshot))return null;
  const remote=await readMandate(gateway,snapshot);
  if(!['pending','halted'].includes(remote.status))return null;
  const current=await readCurrent();
- if(!renewalRecoveryEligible(current)||current.provider_subscription_id!==snapshot.provider_subscription_id||
-  current.paid_until!==snapshot.paid_until)return null;
+ if(!renewalRecoveryEligible(current)||current.id!==snapshot.id||current.provider_subscription_id!==snapshot.provider_subscription_id||
+  current.provider_plan_id!==snapshot.provider_plan_id||current.paid_until!==snapshot.paid_until||
+  (current.provider_start_at||current.trial_ends_at)!==(snapshot.provider_start_at||snapshot.trial_ends_at)||
+  !await mandateBelongsToOwner(current))return null;
  return verifiedRenewalRecoveryUrl(remote);
 }
 function verifiedRenewalRecoveryUrl(remote){

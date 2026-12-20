@@ -23,7 +23,7 @@ const subscription = {
 };
 const renewal = {
   id: 'replacement', provider_status: 'created', provider_subscription_id: 'sub_replacement',
-  scheduled_start_at: period.period_end, plan_version: 'starter-test-v1'
+  scheduled_start_at: period.period_end, plan_version: 'starter-test-v1', provider_plan_id: 'plan_fixture'
 };
 const recharge = {
   id: '22c5d9b1-8ebb-4a60-b839-27d8d2caeedf', brand_id: 'fixture', owner_user_id: 'payer',
@@ -38,6 +38,8 @@ const rows = {
 let workspaceOwner = 'payer';
 let pendingRead;
 let roleError;
+let activeRecoveryMandate;
+let recoveryReads = 0;
 const capActors = [];
 const cancellationActors = [];
 const reconciliations = [];
@@ -54,13 +56,17 @@ async function read(name, data) {
 const db = {
   from(table) {
     const filters = new Map();
+    let patch;
     return {
       select() { return this; },
       eq(key, value) { filters.set(key, value); return this; },
+      not(key, operator, value) { assert.equal(operator, 'is'); assert.equal(value, null); filters.set(key, 'required'); return this; },
       order() { return this; },
       limit() { return this; },
       is() { return this; },
       maybeSingle() { return this; },
+      single() { return this; },
+      update(value) { patch = value; return this; },
       then(resolve, reject) {
         const ownerFilter = filters.get('workspace.claim.owner_user_id');
         let row = rows[table] ?? null;
@@ -74,6 +80,16 @@ const db = {
           const authorized = filters.get('workspace.claim.owner_user_id') === workspaceOwner
             && filters.get('workspace.is_active') === true;
           row = filters.get('brand_id') === recharge.brand_id && filters.get('id') === recharge.id && authorized ? recharge : null;
+        }
+        if (table === 'billing_mandate_replacements' && filters.get('activated_at') === 'required') {
+          assert.equal(filters.get('subscription_id'), subscription.id);
+          assert.equal(filters.get('provider_subscription_id'), subscription.provider_subscription_id);
+          row = activeRecoveryMandate;
+        }
+        if (table === 'billing_mandate_replacements' && patch) {
+          assert.equal(filters.get('id'), renewal.id);
+          assert.equal(filters.get('provider_status'), renewal.provider_status);
+          Object.assign(renewal, patch);
         }
         return read(table, row).then(resolve, reject);
       }
@@ -118,7 +134,14 @@ billing.dependencies = () => ({
   db,
   gateway: {
     async get(id) {
+      if (id === renewal.provider_subscription_id) {
+        return (await read('replacement_provider_read', {
+          id, plan_id: renewal.provider_plan_id, quantity: 1,
+          start_at: Date.parse(renewal.scheduled_start_at) / 1000, status: 'created'
+        })).data;
+      }
       assert.equal(id, subscription.provider_subscription_id);
+      recoveryReads++;
       const response = await read('provider_invoice', {
         id, plan_id: subscription.provider_plan_id, quantity: 1,
         start_at: Date.parse(subscription.trial_ends_at) / 1000, status: 'pending', short_url: recoveryUrl
@@ -175,6 +198,7 @@ walletRecharge.dependencies = () => ({
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
   const rechargeQuotePath = '/wallet/fixture/quote?netPaise=10000';
+  const recoveryPath = '/subscriptions/fixture/renewal/recovery';
   const saveCaps = (actor, daily) => fetch(url + '/subscriptions/fixture/spending-caps', {
     method: 'PUT', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
     body: JSON.stringify({ dailyCapSubpaise: daily, cycleCapSubpaise: 1234567, businessTimezone: 'Asia/Kolkata' }),
@@ -194,7 +218,7 @@ walletRecharge.dependencies = () => ({
     ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'totalTokens'], '12'],
     [`/wallet/fixture/recharges/${recharge.id}`, 'recharge_provider_order', ['recharge', 'status'], 'order_created'],
     [rechargeQuotePath, 'billing_subscriptions', ['quote', 'totalPaise'], 11800],
-    ['/subscriptions/fixture/renewal/recovery', 'provider_invoice', ['checkoutUrl'], recoveryUrl]
+    [recoveryPath, 'provider_invoice', ['checkoutUrl'], recoveryUrl]
   ];
   try {
     for (const [index, [path, name, fields, expected]] of cases.entries()) {
@@ -230,6 +254,33 @@ walletRecharge.dependencies = () => ({
         assert.equal(fields.reduce((object, key) => object?.[key], await successor.json()), expected, path);
       }
     }
+
+    workspaceOwner = 'successor';
+    const readRecovery = () => fetch(url + recoveryPath, { headers: { 'x-test-user': 'successor' } });
+    const priorRecoveryReads = recoveryReads;
+    const priorPayerLink = await readRecovery();
+    assert.equal(priorPayerLink.status, 200);
+    assert.deepEqual(await priorPayerLink.json(), { checkoutUrl: null });
+    assert.equal(recoveryReads, priorRecoveryReads, 'Do not query a previous payer’s mandate for a successor link.');
+    activeRecoveryMandate = { consenting_user_id: 'successor', downgrade_owner_user_id: 'payer' };
+    const ownLink = await readRecovery();
+    assert.equal(ownLink.status, 200);
+    assert.equal(ownLink.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await ownLink.json(), { checkoutUrl: recoveryUrl });
+
+    pendingRead = { name: 'provider_invoice', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const retiredConsent = readRecovery();
+    try {
+      await Promise.race([pendingRead.entered.promise, retiredConsent.then(response => {
+        throw new Error(`Owner recovery finished with HTTP ${response.status} before provider verification.`);
+      })]);
+      activeRecoveryMandate = { consenting_user_id: 'payer' };
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    assert.deepEqual(await (await retiredConsent).json(), { checkoutUrl: null });
+    console.log('PASS renewal recovery is limited to the current owner who authorized the verified mandate.');
 
     workspaceOwner = 'payer';
     pendingRead = { name: 'read_wallet_summary_snapshot', entered: Promise.withResolvers(), release: Promise.withResolvers() };
@@ -322,6 +373,34 @@ walletRecharge.dependencies = () => ({
     assert.deepEqual(replacementRefreshes, [{ subscriptionId: subscription.id, replacementId: renewal.id }]);
     assert.deepEqual(reconciliations, Array.from({ length: 3 }, () => ({ id: subscription.id, payer: 'payer' })));
     console.log('PASS subscription refresh and cancellation follow the current owner while preserving historical mandate and payer binding.');
+
+    subscription.cancel_requested_at = null;
+    const replacement = await subscriptionAction('successor', 'renewal/refresh');
+    assert.equal(replacement.status, 200);
+    assert.equal(replacement.headers.get('cache-control'), 'private, no-store');
+    assert.equal((await replacement.json()).renewal.providerSubscriptionId, renewal.provider_subscription_id);
+    pendingRead = { name: 'replacement_provider_read', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const revokedReplacement = subscriptionAction('successor', 'renewal/refresh');
+    try {
+      await Promise.race([pendingRead.entered.promise, revokedReplacement.then(response => {
+        throw new Error(`Replacement refresh finished with HTTP ${response.status} before provider verification.`);
+      })]);
+      workspaceOwner = 'payer';
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    const withheld = await revokedReplacement;
+    assert.equal(withheld.status, 403);
+    assert.equal(withheld.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await withheld.json(), { error: 'workspace_access_denied' });
+    workspaceOwner = 'successor';
+    renewal.downgrade_handoff_started_at = period.period_start;
+    renewal.consenting_user_id = 'payer';
+    const priorHandoff = await subscriptionAction('successor', 'renewal/refresh');
+    assert.equal(priorHandoff.status, 403);
+    assert.deepEqual(await priorHandoff.json(), { error: 'workspace_access_denied' });
+    console.log('PASS renewal refresh follows current authority and withholds an in-flight replacement after revocation.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

@@ -274,8 +274,9 @@ function failedDowngradeInvoice(intent,history){
 }
 
 function hasDowngradeRecoveryEvidence(s,intent,userId){
+ const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
  return Boolean(s && intent?.downgrade_plan && intent.downgrade_failed_invoice_id &&
-  (workspaceOwnerRenewalEnabled(s.brand_id)?intent.consenting_user_id||intent.downgrade_owner_user_id:intent.downgrade_owner_user_id)===userId && intent.provider_subscription_id &&
+  (isWorkspaceTeamMode()?intent.consenting_user_id||intent.downgrade_owner_user_id:intent.downgrade_owner_user_id)===userId && intent.provider_subscription_id &&
   ['pending','halted'].includes(intent.provider_status) && closedMandateCanRenew(s) &&
   sameCancellation(s,intent) && !intent.cancel_requested_at &&
   s.provider_subscription_id===intent.old_provider_subscription_id &&
@@ -288,9 +289,7 @@ function hasDowngradeRecoveryEvidence(s,intent,userId){
 
 async function downgradeRecoveryLink({brandId,userId},deps=billing.dependencies()){
  const {db,gateway}=deps;
- const readSubscription=()=>billing.result(workspaceOwnerRenewalEnabled(brandId)
-  ? readWorkspaceOwnerRenewal(db,brandId,userId)
-  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
+ const readSubscription=()=>billing.result(readWorkspaceOwnerRenewal(db,brandId,userId));
  const subscription=await readSubscription();
  if(!subscription)return null;
  const intent=await openIntent(db,subscription.id);
@@ -410,25 +409,32 @@ async function applyFirstSamePlanRenewal(subscription,intent,remote,{db,gateway}
  }));
  return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
-async function refresh({brandId,userId},deps=billing.dependencies()){
- const s=await billing.result(workspaceOwnerRenewalEnabled(brandId)
-  ? readWorkspaceOwnerRenewal(deps.db,brandId,userId)
-  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+async function refresh(owner,deps=billing.dependencies()){
+ const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
+ const {readOwnerSubscription,assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+ const s=await billing.result(readOwnerSubscription(deps.db,owner,'*'));
+ await assertCurrentBillingOwner(deps.db,owner);
  if(!s)throw new Error('renewal_not_ready');
- return reconcileReplacement(s,deps);
+ const replacement=await reconcileReplacement(s,deps,{refreshActor:isWorkspaceTeamMode()?owner.userId:null});
+ await assertCurrentBillingOwner(deps.db,owner);
+ return replacement;
 }
 async function refreshProviderReplacement({subscriptionId,replacementId},deps=billing.dependencies()){
  if(!subscriptionId||!replacementId)throw new Error('renewal_provider_binding_required');
  const s=await billing.result(deps.db.from('billing_subscriptions').select('*')
   .eq('id',subscriptionId).maybeSingle());
  if(!s)return null;
- return reconcileReplacement(s,deps,replacementId);
+ return reconcileReplacement(s,deps,{expectedReplacementId:replacementId});
 }
-async function reconcileReplacement(s,deps,expectedReplacementId){
+async function reconcileReplacement(s,deps,{expectedReplacementId,refreshActor}={}){
  const {db,gateway}=deps;
  let intent=await openIntent(db,s.id);
  if(!intent||(expectedReplacementId&&intent.id!==expectedReplacementId))return null;
- if(intent.downgrade_handoff_started_at&&!intent.downgrade_create_claimed_at)return advanceActiveDowngrade(s,intent,deps);
+ if(intent.downgrade_handoff_started_at&&!intent.downgrade_create_claimed_at){
+  if(refreshActor&&(intent.consenting_user_id||intent.downgrade_owner_user_id||s.owner_user_id)!==refreshActor)
+   throw new Error('workspace_access_denied');
+  return advanceActiveDowngrade(s,intent,deps);
+ }
  if(s.cancel_requested_at&&!intent.cancel_requested_at&&!sameCancellation(s,intent)){
   await billing.result(db.rpc('request_subscription_cancellation',{p_brand:s.brand_id,p_owner:s.owner_user_id}));
   intent=await openIntent(db,s.id);

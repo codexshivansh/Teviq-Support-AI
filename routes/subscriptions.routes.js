@@ -102,7 +102,10 @@ router.post('/:brandId/renewal',async(req,res)=>{try{
 router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
  const intent=await renewal.refresh({brandId:req.params.brandId,userId:req.auth.userId},service.dependencies());
  res.json({renewal:renewal.publicState(intent)});
-}catch{res.status(503).json({message:'Renewal verification is pending; do not start another mandate.'});}});
+}catch(error){
+ if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+ return res.status(503).json({message:'Renewal verification is pending; do not start another mandate.'});
+}});
 router.get('/:brandId/plan-change-quote',ownerBillingRead(async({db},owner,req)=>{
   const s=await service.result(readOwnerSubscription(db,owner,'*'));
   if(!s)return null;
