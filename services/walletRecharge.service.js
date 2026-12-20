@@ -2,6 +2,7 @@ const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createBillingGateway}=require('./billingGateway.service');
 const {fullProcessedRefundArgs}=require('./razorpayRefundEvidence.service');
+const {configuredWalletRechargeTaxBps}=require('./walletPricing.service');
 
 const STAGING_SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
@@ -18,9 +19,8 @@ function enabledForBrand(brandId,env=process.env){
  return enabled(env) && brandId===env.WALLET_RECHARGE_TEST_BRAND;
 }
 function quote(netPaise){
- const configuredTax=process.env.WALLET_RECHARGE_TAX_BPS;
- if(!/^(?:[0-9]{1,4}|10000)$/.test(configuredTax||''))throw new Error('wallet_tax_unconfigured');
- const taxBps=Number(configuredTax);
+ const taxBps=configuredWalletRechargeTaxBps();
+ if(taxBps===null)throw new Error('wallet_tax_unconfigured');
  if(!Number.isSafeInteger(netPaise)||netPaise<10000)throw new Error('minimum_recharge_100_rupees');
  const taxPaiseBig=(BigInt(netPaise)*BigInt(taxBps)+5000n)/10000n;
  const totalPaiseBig=BigInt(netPaise)+taxPaiseBig;

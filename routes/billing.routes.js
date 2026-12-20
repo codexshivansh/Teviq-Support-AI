@@ -2,6 +2,8 @@ const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { createBillingGateway } = require('../services/billingGateway.service');
+const { creditOfferEnabled, creditOfferPreview, quoteCreditRecharge } = require('../services/creditBillingCatalog.service');
+const { configuredWalletRechargeTaxBps } = require('../services/walletPricing.service');
 const router = express.Router();
 // Off by default. Only use against an isolated test database with migration 0038.
 router.use((req, res, next) => {
@@ -10,6 +12,29 @@ router.use((req, res, next) => {
   next();
 });
 router.get('/plans', (req, res) => res.json({ mode: 'test', plans: require('../services/billingCatalog.service').plans }));
+router.get('/credit-offer', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const offer = creditOfferPreview(process.env);
+  return offer ? res.json(offer) : res.status(503).json({ error: 'credit_offer_unavailable' });
+});
+router.get('/credit-offer/recharge-quote', (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (!creditOfferEnabled(process.env)) return res.status(503).json({ error: 'credit_offer_unavailable' });
+
+  const taxBps = configuredWalletRechargeTaxBps();
+  if (taxBps === null) return res.status(503).json({ error: 'recharge_tax_unavailable' });
+
+  const { credits } = req.query;
+  if (typeof credits !== 'string' || !/^[1-9][0-9]*$/.test(credits)) {
+    return res.status(400).json({ error: 'invalid_credit_quantity' });
+  }
+  try {
+    return res.json(quoteCreditRecharge(Number(credits), taxBps));
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return res.status(400).json({ error: error.message });
+  }
+});
 const requireBillingOwner = requireWorkspacePermission('billing.owner');
 router.post('/:brandId/orders', requireBillingOwner, (req, res) => res.status(410).json({ message: 'Use subscription checkout for new purchases.' }));
 router.post('/:brandId/orders/:orderId/reconcile', requireBillingOwner, async (req, res) => {

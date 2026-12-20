@@ -14,4 +14,10 @@ function configuredIndianWalletRate(env = process.env) {
   return amount === INR_PREPAID_RATE_SUBPAISE_PER_MILLION ? amount : null;
 }
 
-module.exports = { SUBPAISE_PER_PAISE, INR_PREPAID_RATE_SUBPAISE_PER_MILLION, configuredIndianWalletRate };
+function configuredWalletRechargeTaxBps(env = process.env) {
+  const raw = env.WALLET_RECHARGE_TAX_BPS;
+  return typeof raw === 'string' && /^(?:\d{1,4}|10000)$/.test(raw) ? Number(raw) : null;
+}
+
+module.exports = { SUBPAISE_PER_PAISE, INR_PREPAID_PRICE_PAISE_PER_MILLION,
+  INR_PREPAID_RATE_SUBPAISE_PER_MILLION, configuredIndianWalletRate, configuredWalletRechargeTaxBps };

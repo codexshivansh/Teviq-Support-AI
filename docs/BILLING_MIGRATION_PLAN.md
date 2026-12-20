@@ -1,0 +1,10 @@
+# Credit Billing Migration Plan
+
+Run `node scripts/check-staging-credit-migration.js --ca-file <isolated-supabase-root-certificate>` from `backend`. The PostgreSQL transaction requires the exact isolated project, verifies TLS and returns aggregate counts without customer or provider IDs.
+
+The first staging inventory found 14 legacy subscription records across Starter, Standard and Growth. Ten had future paid-through dates and three had a currently active paid cycle bound to a payment. These are different evidence signals. One legacy wallet account had an available balance, accounting totals matched the ledger, no wallet account held reserved subpaise and one usage reservation remained unsettled. No manual recharge intent was open. These figures are from isolated staging and must be refreshed for each migration rehearsal.
+
+1. Inventory contract versions, paid coverage, signed payment receipts, old mandates, owner evidence, unsettled usage and legacy balances by workspace. Flag divergent evidence for review. Obtain approval for affected customer contracts before any commercial migration.
+2. Rehearse additive schemas and versioned offer activation with fixtures. Keep existing provider and accounting records intact. Plan conversions using exact source references and preserved value. Treat a source amount that cannot be represented losslessly as an explicit remainder or review item. Deduplicate each conversion by workspace and legacy entry or balance snapshot.
+3. Change funding mode only within the workspace's accounting transaction at the approved boundary. Fence new old-model reservations and in-flight payment or refund activity with the existing workspace locks. Keep reconciling those records under their original terms. Separate reversible feature disablement from financial recovery.
+4. Reconcile the preflight inventory and each migrated workspace after rehearsal. Roll back the feature by switching offer exposure off and stopping new new-model orders. Preserve signed obligations and settle or reverse through auditable movements. Reconcile before admitting any operation on the previous funding path again.
