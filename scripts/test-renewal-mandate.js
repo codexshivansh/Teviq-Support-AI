@@ -9,7 +9,7 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
  review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
-let downgradeAmountPaid=99900,closeActiveHandoff=false;
+let downgradeAmountPaid=99900,downgradePaidCount=0,closeActiveHandoff=false;
 let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
 const chargeReviewObservations=[];
@@ -141,7 +141,7 @@ const gateway={
    expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
   } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000,
-   paid_count:firstRenewal?.paidCount,
+   paid_count:intent.downgrade_plan?downgradePaidCount:firstRenewal?.paidCount,
    expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,short_url:downgradeShortUrl,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
@@ -334,6 +334,10 @@ billing.reconcile=async (row,_deps,options)=>{
  await renewal.refresh(downgrade,deps);
  assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'ambiguous recurring invoice evidence cannot grant grace');
  reactivationInvoices=[dueInvoice];
+ downgradePaidCount=1;
+ await renewal.refresh(downgrade,deps);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'a recorded charge cannot prove the first payment failed');
+ downgradePaidCount=0;
  await renewal.refresh(downgrade,deps);
  assert.equal(downgradeObservations.at(-1).p_failed_invoice,dueInvoice.id);
  assert.equal(renewal.publicState(intent).paymentFailed,true);
@@ -365,10 +369,52 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.equal(await renewal.downgradeRecoveryLink(downgrade,deps),null);
  intent.cancel_requested_at=null;
  assert.equal(s.plan_version,'standard-test-v1');
+ const beforeEvidence=s.paid_until;
+ const reviewCount=chargeReviewObservations.length;
+ downgradePaidCount=1;
+ remoteStatus='cancelled';
+ reactivationInvoices=[];
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ assert.equal(intent.closed_at,null,'a reported charge must be reconciled before the replacement closes');
+
  remoteStatus='active';
+ downgradePaidCount=0;
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ reactivationInvoices=[dueInvoice];
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ downgradePaidCount=1;
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'a newer active observation clears grace proof');
  reactivationInvoices=[{id:'inv_downgrade',subscription_id:'sub_downgrade',status:'paid',
   amount:99900,amount_paid:99900,currency:'INR',payment_id:'pay_downgrade',order_id:'order_downgrade',
   paid_at:dueAnchor,billing_start:dueAnchor,billing_end:dueAnchor+30*86400}];
+ downgradePaidCount=0;
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ assert.equal(s.paid_until,beforeEvidence);
+ assert.equal(s.plan_version,'standard-test-v1');
+ assert.equal(intent.activated_at,null);
+ assert.equal(s.renewal_charge_review_required,false);
+ assert.equal(chargeReviewObservations.length,reviewCount,'ordinary provider ordering must never create a finance hold');
+
+ const beforeSettlement={...s};
+ const pendingReplacement={...intent};
+ downgradePaidCount=1;
+ assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
+ assert.equal(s.plan_version,'starter-test-v1');
+ assert.equal(chargeReviewObservations.length,reviewCount,'normal reconciliation needs no operator intervention');
+
+ Object.assign(s,beforeSettlement);
+ intent=pendingReplacement;
+ const paidInvoice=reactivationInvoices[0];
+ reactivationInvoices=[{...paidInvoice,paid_at:dueAnchor-1}];
+ await assert.rejects(renewal.refresh(downgrade,deps),/scheduled_downgrade_payment_requires_review/);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ assert.equal(s.paid_until,beforeEvidence);
+ assert.equal(s.renewal_charge_review_required,true);
+ assert.equal(chargeReviewObservations.pop().p_invoice,paidInvoice.id);
+ s.renewal_charge_review_required=false;
+ reactivationInvoices=[paidInvoice];
  downgradeAmountPaid=99899;
  await assert.rejects(renewal.refresh(downgrade,deps),/invoice_requires_review/);
  assert.equal(s.provider_subscription_id,'sub_old');
@@ -376,10 +422,7 @@ billing.reconcile=async (row,_deps,options)=>{
  assert.deepEqual(chargeReviewObservations.map(({p_source,p_reason,p_invoice,p_payment})=>[p_source,p_reason,p_invoice,p_payment]),
   [['subscription_reactivation','payment_requires_review','inv_UnpaidReactivation',null],
    ['scheduled_downgrade','invoice_requires_review','inv_downgrade','pay_downgrade']]);
- assert.equal(downgradeObservations.at(-1).p_failed_invoice,null,'a newer active observation clears grace proof');
  s.renewal_charge_review_required=false;downgradeAmountPaid=99900;
- assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
- assert.equal(s.plan_version,'starter-test-v1');
 
  intent=null;remoteStatus='created';reactivationInvoices=[];
  Object.assign(s,{provider_subscription_id:'sub_old',provider_status:'active',cancel_requested_at:null,cancelled_at:null,
