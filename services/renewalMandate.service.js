@@ -58,13 +58,6 @@ function sameCancellation(subscription,intent){
  return (subscription.cancel_requested_at||null)===(intent.previous_cancel_requested_at||null) &&
   (subscription.cancelled_at||null)===(intent.previous_cancelled_at||null);
 }
-function workspaceOwnerRenewalEnabled(brandId){
- return require('../config/env').workspaceTransferEnabled(process.env,brandId) &&
-  require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode();
-}
-function readWorkspaceOwnerRenewal(db,brandId,userId){
- return require('./subscriptionOwnerRead.service').readOwnerSubscription(db,{brandId,userId},'*');
-}
 async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.dependencies()){
  const reactivation=consentVersion===REACTIVATION_CONSENT;
  if(reactivation&&!reactivationEnabled())throw new Error('reactivation_unavailable');
@@ -75,10 +68,12 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  if(targetPlanId!==undefined&&!reactivation&&!downgrade)throw new Error('renewal_plan_change_unavailable');
  if(!reactivation&&!downgrade&&consentVersion!==CONSENT)throw new Error('renewal_consent_required');
  const {db,gateway}=deps;
- const workspaceOwnerFlow=workspaceOwnerRenewalEnabled(brandId);
- let s=await billing.result(workspaceOwnerFlow
-  ? readWorkspaceOwnerRenewal(db,brandId,userId)
-  : db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
+ const {readOwnerSubscription,assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+ const workspaceOwnerFlow=isWorkspaceTeamMode();
+ const owner={brandId,userId};
+ let s=await billing.result(readOwnerSubscription(db,owner,'*'));
+ await assertCurrentBillingOwner(db,owner);
  if(!s)throw new Error('renewal_not_ready');
  const downgradeTarget=downgrade?plans.find(plan=>plan.id===targetPlanId&&plan.amount_paise<s.amount_paise&&plan.currency===s.currency):null;
  if(downgrade&&!downgradeTarget)throw new Error('invalid_downgrade_plan');
@@ -86,7 +81,7 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  if(existing){
   if(existing.cancel_requested_at)throw new Error('renewal_cancellation_pending');
   if(workspaceOwnerFlow
-   ? (existing.consenting_user_id||s.owner_user_id)!==userId
+   ? (existing.consenting_user_id||existing.downgrade_owner_user_id||s.owner_user_id)!==userId
    : existing.downgrade_plan&&existing.downgrade_owner_user_id!==userId)throw new Error('renewal_not_ready');
   if(targetPlanId!==undefined&&targetPlanId!==existing.plan_version)throw new Error('reactivation_plan_already_selected');
   if(activeHandoff!==Boolean(existing.downgrade_handoff_started_at)||downgrade!==Boolean(existing.downgrade_plan)||reactivation!==Boolean(existing.reactivation_checkout_expires_at))throw new Error('renewal_checkout_pending');
@@ -131,9 +126,14 @@ async function start({brandId,userId,consentVersion,targetPlanId},deps=billing.d
  if(changingReactivationPlan&&!target)throw new Error('invalid_reactivation_plan');
  const plan=target?{...target,provider_plan_id:await billing.verifiedProviderPlan(target,gateway)}:null;
  if(workspaceOwnerFlow){
-  await billing.result(db.rpc('create_workspace_owner_renewal_intent',{
-   ...args,p_brand:brandId,p_actor:userId,p_plan:plan
-  }));
+  try{
+   await billing.result(db.rpc('create_workspace_owner_renewal_intent',{
+    ...args,p_brand:brandId,p_actor:userId,p_plan:plan
+   }));
+  }catch(error){
+   await assertCurrentBillingOwner(db,owner);
+   throw error;
+  }
  }else if(downgrade){
   await billing.result(db.rpc('create_scheduled_subscription_downgrade',{...args,p_owner:userId,p_plan:plan}));
  }else if(changingReactivationPlan){
@@ -289,7 +289,8 @@ function hasDowngradeRecoveryEvidence(s,intent,userId){
 
 async function downgradeRecoveryLink({brandId,userId},deps=billing.dependencies()){
  const {db,gateway}=deps;
- const readSubscription=()=>billing.result(readWorkspaceOwnerRenewal(db,brandId,userId));
+ const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
+ const readSubscription=()=>billing.result(readOwnerSubscription(db,{brandId,userId},'*'));
  const subscription=await readSubscription();
  if(!subscription)return null;
  const intent=await openIntent(db,subscription.id);

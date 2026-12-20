@@ -44,6 +44,8 @@ const capActors = [];
 const cancellationActors = [];
 const reconciliations = [];
 const replacementRefreshes = [];
+const renewalClaims = [];
+const renewalCreates = [];
 
 async function read(name, data) {
   if (pendingRead?.name === name) {
@@ -88,7 +90,11 @@ const db = {
         }
         if (table === 'billing_mandate_replacements' && patch) {
           assert.equal(filters.get('id'), renewal.id);
-          assert.equal(filters.get('provider_status'), renewal.provider_status);
+          if (Object.hasOwn(patch, 'provider_subscription_id')) {
+            assert.equal(renewal.provider_subscription_id, null);
+          } else {
+            assert.equal(filters.get('provider_status'), renewal.provider_status);
+          }
           Object.assign(renewal, patch);
         }
         return read(table, row).then(resolve, reject);
@@ -125,6 +131,26 @@ const db = {
       subscription.cancel_requested_at ||= period.period_start;
       return { data: { ...subscription }, error: null };
     }
+    if (name === 'create_workspace_owner_renewal_intent') {
+      await read(name);
+      if (args.p_brand !== subscription.brand_id || args.p_actor !== workspaceOwner) {
+        return { data: null, error: new Error('renewal_not_ready') };
+      }
+      assert.equal(args.p_id, subscription.id);
+      assert.equal(args.p_provider, subscription.provider_subscription_id);
+      assert.equal(args.p_status, 'completed');
+      assert.equal(args.p_plan, null);
+      assert.equal(rows.billing_mandate_replacements, null);
+      renewalClaims.push(args.p_actor);
+      Object.assign(renewal, {
+        id: args.p_replacement, subscription_id: args.p_id, old_provider_subscription_id: args.p_provider,
+        provider_subscription_id: null, provider_status: 'creating', consenting_user_id: args.p_actor,
+        previous_cancel_requested_at: args.p_cancel_requested_at, previous_cancelled_at: args.p_cancelled_at,
+        scheduled_start_at: args.p_paid_until
+      });
+      rows.billing_mandate_replacements = renewal;
+      return { data: null, error: null };
+    }
     throw new Error('Unexpected database operation: ' + name);
   }
 };
@@ -133,6 +159,15 @@ const recoveryUrl = 'https://rzp.io/rzp/fixture123';
 billing.dependencies = () => ({
   db,
   gateway: {
+    keyId: 'rzp_test_fixture',
+    async createRenewal(intent) {
+      assert.equal(intent.id, renewal.id);
+      renewalCreates.push(intent.consenting_user_id);
+      return (await read('create_provider_renewal', {
+        id: 'sub_successor', plan_id: intent.provider_plan_id,
+        start_at: Date.parse(intent.scheduled_start_at) / 1000, status: 'created'
+      })).data;
+    },
     async get(id) {
       if (id === renewal.provider_subscription_id) {
         return (await read('replacement_provider_read', {
@@ -144,7 +179,8 @@ billing.dependencies = () => ({
       recoveryReads++;
       const response = await read('provider_invoice', {
         id, plan_id: subscription.provider_plan_id, quantity: 1,
-        start_at: Date.parse(subscription.trial_ends_at) / 1000, status: 'pending', short_url: recoveryUrl
+        start_at: Date.parse(subscription.trial_ends_at) / 1000,
+        status: subscription.provider_status === 'completed' ? 'completed' : 'pending', short_url: recoveryUrl
       });
       return response.data;
     }
@@ -207,6 +243,10 @@ walletRecharge.dependencies = () => ({
   const subscriptionAction = (actor, action) => fetch(url + '/subscriptions/fixture/' + action, {
     method: 'POST', headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.64' },
     signal: AbortSignal.timeout(5000)
+  });
+  const startRenewal = actor => fetch(url + '/subscriptions/fixture/renewal', {
+    method: 'POST', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
+    body: JSON.stringify({ consentVersion: renewalMandate.CONSENT }), signal: AbortSignal.timeout(5000)
   });
 
   const cases = [
@@ -401,6 +441,52 @@ walletRecharge.dependencies = () => ({
     assert.equal(priorHandoff.status, 403);
     assert.deepEqual(await priorHandoff.json(), { error: 'workspace_access_denied' });
     console.log('PASS renewal refresh follows current authority and withholds an in-flight replacement after revocation.');
+
+    subscription.provider_status = 'completed';
+    subscription.trial_ends_at = new Date(Math.floor((now - day) / 1000) * 1000).toISOString();
+    subscription.paid_until = new Date(Math.floor((now + 5 * day) / 1000) * 1000).toISOString();
+    delete renewal.downgrade_handoff_started_at;
+    rows.billing_mandate_replacements = null;
+    const formerOwnerStart = await startRenewal('payer');
+    assert.equal(formerOwnerStart.status, 403);
+    assert.deepEqual(renewalClaims, []);
+    assert.deepEqual(renewalCreates, []);
+
+    for (const checkpoint of ['create_workspace_owner_renewal_intent', 'create_provider_renewal']) {
+      workspaceOwner = 'successor';
+      const pause = { name: checkpoint, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      pendingRead = pause;
+      const start = startRenewal('successor');
+      try {
+        await Promise.race([pause.entered.promise, start.then(response => {
+          throw new Error(`Renewal start finished with HTTP ${response.status} before ${checkpoint}.`);
+        })]);
+        workspaceOwner = 'payer';
+      } finally {
+        pendingRead = null;
+        pause.release.resolve();
+      }
+      const denied = await start;
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await denied.json(), { error: 'workspace_access_denied' });
+      const expectedActors = checkpoint === 'create_provider_renewal' ? ['successor'] : [];
+      assert.deepEqual(renewalClaims, expectedActors);
+      assert.deepEqual(renewalCreates, expectedActors);
+    }
+    const consentMismatch = await startRenewal('payer');
+    assert.equal(consentMismatch.status, 409);
+    assert.equal(Object.hasOwn(await consentMismatch.json(), 'renewal'), false);
+    workspaceOwner = 'successor';
+    const reopened = await startRenewal('successor');
+    assert.equal(reopened.status, 200);
+    const checkout = await reopened.json();
+    assert.equal(checkout.keyId, 'rzp_test_fixture');
+    assert.equal(checkout.renewal.providerSubscriptionId, 'sub_successor');
+    assert.equal(subscription.owner_user_id, 'payer');
+    assert.deepEqual(renewalClaims, ['successor']);
+    assert.deepEqual(renewalCreates, ['successor']);
+    console.log('PASS successor renewal start, atomic authority, private denial after in-flight revocation and one provider create.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
