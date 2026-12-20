@@ -100,9 +100,22 @@ async function main() {
     query('truncate public.knowledge_chunks', env);
 
     query("select public.create_client_workspace('user_RehearsalFirst','original-workspace','Original','Software','English',null)", env);
-    assert.equal(query(workspaceTransaction(true), first), 'existing-provisioner');
+    query("select public.create_client_workspace('system:official-teviq-staging','operator-conflict','Fixture','Software','English',null)", env);
+    assert.equal(query(workspaceTransaction(true), first), 'operator-provisioner-conflict');
     assert.equal(query("select count(*) from public.brands where id='teviq'", env), '0');
-    query("delete from public.brands where id='original-workspace'", env);
+    query("delete from public.brands where id='operator-conflict'", env);
+    assert.equal(query(workspaceTransaction(true), first), 'teviq');
+    assert.equal(query(`select brand_id, provisioned_by_user_id from public.client_workspace_owners
+      where owner_user_id='user_RehearsalFirst' order by brand_id`, env),
+      'original-workspace|user_RehearsalFirst\nteviq|system:official-teviq-staging');
+    query(`do $$
+      begin
+        perform public.create_client_workspace('user_RehearsalFirst','second-self-service','Second','Software','English',null);
+        raise exception 'Self-service provisioning limit was bypassed';
+      exception when unique_violation then null;
+      end $$;`, env);
+    assert.equal(query("select count(*) from public.brands where id='second-self-service'", env), '0');
+    query("delete from public.brands where id='teviq'", env);
     const workspaces = await Promise.allSettled([attempt(workspaceTransaction(true), first), attempt(workspaceTransaction(true), second)]);
     const workspaceResults = workspaces.map(result => {
       if (result.status === 'rejected') throw result.reason;

@@ -118,7 +118,8 @@ async function verifyOfficialWorkspaceGuards() {
       assert.equal(options.env.PGSSLMODE, "verify-full");
       assert.equal(options.env.PGSSLROOTCERT, __filename);
       assert.equal(options.env.TEVIQ_BOOTSTRAP_OWNER, ownerId);
-      assert.match(options.input, /create_client_workspace\(:'owner_id', 'teviq'/);
+      assert.match(options.input, /insert into public\.brands/);
+      assert.match(options.input, /select :'owner_id', id, 'system:official-teviq-staging' from created_workspace/);
       assert.doesNotMatch(options.input, /platform_team_members|insert into public\.ai_trial_limits/);
       assert.ok(!options.input.includes(primaryEmail));
       calls.push(options.input.trimEnd().split("\n").at(-1));
@@ -134,7 +135,7 @@ async function verifyOfficialWorkspaceGuards() {
     run: skipDatabase }), /enroll MFA/);
   const outcome = value => ({ ...input, run: () => ({ status: 0, stdout: value }) });
   await assert.rejects(provisionOfficialWorkspace(outcome("workspace-conflict")), /different ownership or is inactive/);
-  await assert.rejects(provisionOfficialWorkspace(outcome("existing-provisioner")), /already provisioned a workspace/);
+  await assert.rejects(provisionOfficialWorkspace(outcome("operator-provisioner-conflict")), /reserved official staging provisioner/);
   await assert.rejects(provisionOfficialWorkspace(outcome("orphaned-workspace-data")), /preexisting data/);
   assert.equal(await provisionOfficialWorkspace(outcome("already-provisioned")), "already-provisioned");
 }

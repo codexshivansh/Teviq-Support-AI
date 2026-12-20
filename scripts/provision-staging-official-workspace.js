@@ -11,24 +11,38 @@ begin isolation level read committed;
 set local lock_timeout = '5s';
 set local statement_timeout = '10s';
 select pg_advisory_xact_lock(hashtextextended('teviq:official-workspace-provision', 0)) as acquired \\gset
-select case
-  when exists (
-    select 1 from public.brands as brand join public.client_workspace_owners as claim on claim.brand_id = brand.id
-    where brand.id = 'teviq' and brand.is_active and claim.owner_user_id = :'owner_id'
-  ) then 'already-provisioned'
-  when exists (select 1 from public.brands where id = 'teviq') then 'workspace-conflict'
-  when exists (select 1 from public.client_workspace_owners where provisioned_by_user_id = :'owner_id')
-    then 'existing-provisioner'
-  when exists (select 1 from public.knowledge_chunks where brand_id = 'teviq')
-    or exists (select 1 from public.knowledge_documents where brand_id = 'teviq')
-    or exists (select 1 from public.structured_knowledge where brand_id = 'teviq')
-    or exists (select 1 from public.chat_logs where brand_id = 'teviq')
-    or exists (select 1 from public.conversation_states where brand_id = 'teviq')
-    or exists (select 1 from public.conversation_handoffs where brand_id = 'teviq')
-    or exists (select 1 from public.ai_trial_limits where brand_id = 'teviq')
-    then 'orphaned-workspace-data'
-  else public.create_client_workspace(:'owner_id', 'teviq', 'Teviq', 'Software', 'English', null)
-end;
+-- Record the server-side operator as the provisioner. The approved owner keeps
+-- their independent self-service provisioning history and its uniqueness check.
+with eligibility as materialized (
+  select case
+    when exists (
+      select 1 from public.brands as brand join public.client_workspace_owners as claim on claim.brand_id = brand.id
+      where brand.id = 'teviq' and brand.is_active and claim.owner_user_id = :'owner_id'
+    ) then 'already-provisioned'
+    when exists (select 1 from public.brands where id = 'teviq') then 'workspace-conflict'
+    when exists (
+      select 1 from public.client_workspace_owners where provisioned_by_user_id = 'system:official-teviq-staging'
+    ) then 'operator-provisioner-conflict'
+    when exists (select 1 from public.knowledge_chunks where brand_id = 'teviq')
+      or exists (select 1 from public.knowledge_documents where brand_id = 'teviq')
+      or exists (select 1 from public.structured_knowledge where brand_id = 'teviq')
+      or exists (select 1 from public.chat_logs where brand_id = 'teviq')
+      or exists (select 1 from public.conversation_states where brand_id = 'teviq')
+      or exists (select 1 from public.conversation_handoffs where brand_id = 'teviq')
+      or exists (select 1 from public.ai_trial_limits where brand_id = 'teviq')
+      then 'orphaned-workspace-data'
+    else 'create'
+  end as outcome
+), created_workspace as (
+  insert into public.brands (id, brand_name, brand_category, support_language, is_active)
+  select 'teviq', 'Teviq', 'Software', 'English', true from eligibility where outcome = 'create'
+  returning id
+), created_claim as (
+  insert into public.client_workspace_owners (owner_user_id, brand_id, provisioned_by_user_id)
+  select :'owner_id', id, 'system:official-teviq-staging' from created_workspace
+  returning brand_id
+)
+select coalesce((select brand_id from created_claim), (select outcome from eligibility));
 ${apply ? 'commit' : 'rollback'};
 `;
 }
@@ -40,7 +54,7 @@ async function provisionOfficialWorkspace({ env, ownerId, primaryEmail, approval
   const outcome = await runVerifiedStagingOwnerTransaction({ env, ownerId, primaryEmail, caFile,
     input: workspaceTransaction(apply), preflight, run });
   if (outcome === 'workspace-conflict') throw new Error('The official workspace already exists with different ownership or is inactive. Review its history before proceeding.');
-  if (outcome === 'existing-provisioner') throw new Error('The approved account already provisioned a workspace. Review the existing claim before provisioning the official workspace.');
+  if (outcome === 'operator-provisioner-conflict') throw new Error('The reserved official staging provisioner already has another workspace claim. Review that claim before proceeding.');
   if (outcome === 'orphaned-workspace-data') throw new Error('The reserved official workspace has preexisting data. Verify its ownership before provisioning.');
   if (outcome === 'already-provisioned') return outcome;
   if (outcome !== 'teviq') throw new Error('Unexpected database result. Rerun the read-only ownership check before proceeding.');
