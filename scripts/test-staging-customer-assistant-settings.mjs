@@ -62,20 +62,25 @@ assert.equal(instance.id, 'ins_3FpCZAHvYPBc3Gjm4EY0qltvale');
 assert.equal(instance.environment_type, 'development');
 
 function sql(statement) {
-  const result = spawnSync('psql', ['-X', '-w', '-Atq', '-v', 'ON_ERROR_STOP=1'], {
+  const result = spawnSync('psql', ['-X', '-w', '-Atq', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose'], {
     input: "begin; set local statement_timeout='12s';\n" + statement + '\ncommit;',
     env: { ...process.env, PGHOST: db.hostname, PGPORT: db.port || '5432',
       PGUSER: decodeURIComponent(db.username), PGPASSWORD: decodeURIComponent(db.password), PGDATABASE: db.pathname.slice(1),
       PGSSLMODE:'require', PGCONNECT_TIMEOUT:'10' },
     encoding:'utf8', timeout:24000
   });
-  if (result.status !== 0) throw Error('Isolated customer assistant fixture failed: ' +
-    'check the isolated database connection and fixture schema.');
+  if (result.status !== 0) {
+    const state = /ERROR:\s+([0-9A-Z]{5}):/.exec(result.stderr || '')?.[1];
+    const constraint = /(?:constraint|CONSTRAINT NAME:)\s+"?([a-z][a-z0-9_]+)\b/.exec(result.stderr || '')?.[1];
+    const diagnosis = [state, constraint].filter(Boolean).join(' ');
+    throw Error('Isolated customer assistant fixture failed' + (diagnosis ? ' (' + diagnosis + ').' : '.'));
+  }
   return result.stdout.trim();
 }
 
 const tag = randomUUID();
 const brand = 'qa-customer-assistant-hosted-' + tag;
+const billingActor = brand + '-billing';
 const subscription = randomUUID();
 const replacement = randomUUID();
 const downgradeCycle = randomUUID();
@@ -375,7 +380,7 @@ async function verifyBillingOwnerRevocation() {
     assert.equal(String(caps.daily_cap_subpaise), '0');
     assert.equal(String(caps.cycle_cap_subpaise), '1234567');
     sql(`do $$ begin
-      if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${owner.id}')
+      if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${billingActor}')
         or (select count(*) from public.ai_credit_ledger where brand_id='${brand}' and amount_subpaise=125000000) <> 1
         or (select count(*) from public.ai_spending_policy_audit where brand_id='${brand}') <> 1
         or not exists (select 1 from public.ai_spending_policy_audit where brand_id='${brand}' and actor_user_id='${admin.id}'
@@ -437,7 +442,7 @@ async function verifyBillingRetentionOwner() {
   assert.equal(await admin.page.evaluate(() => window.Clerk.session.id), admin.sid);
   sql(`do $$ begin
     if not exists (select from public.billing_subscriptions where id='${subscription}'
-      and brand_id='${brand}' and owner_user_id='${owner.id}' and paid_until is null)
+      and brand_id='${brand}' and owner_user_id='${billingActor}' and paid_until is null)
     or exists (select from public.billing_subscription_payments where subscription_id='${subscription}')
     then raise exception 'Reading retention changed the original payer or payment history'; end if;
   end $$;`);
@@ -1540,7 +1545,7 @@ async function verifyCustomerWorkspace() {
     ` : ''}
     insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
-    values ('${subscription}','${brand}','${billingOwnerRevocation || billingRetentionOwner ? owner.id : brand + '-billing'}','starter-test-v1','fixture',
+    values ('${subscription}','${brand}','${billingActor}','starter-test-v1','fixture',
       99900,'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
     ${billingRetentionOwner ? `
       update public.billing_subscriptions set provider_status='completed', access_started_at=now()-interval '5 days',

@@ -918,6 +918,8 @@ The fixture's authorization cutoff is 16 January 2027 at 18:30 UTC, three days b
 
 The billing dashboard sends the paid-through date the owner reviewed when consenting to a lower plan. The backend checks the date before and after predecessor reconciliation, and the existing intent transaction checks the same timestamp under lock. When the date changes, the dashboard refreshes it and requires fresh consent before opening Razorpay. Controlled HTTP and browser tests verified the stale-date conflict, absence of a provider create and acceptance of the updated consent. A fresh Razorpay observation showing a collected cycle now also hides the failed-invoice recovery link.
 
+Render `039ff41` and canonical Preview `dpl_GwzDAEVBNzZdaB2jLBTmMXRDmrtt` at dashboard `d2bcc47` passed the signed-in billing-owner, retention-owner and downgrade-seat scenarios. These cases verify scoped access, private receipts, payer and wallet continuity, and effective seat changes with synthetic billing evidence. The first billing-owner fixture collided with the existing legacy payer uniqueness constraint. A unique synthetic historical payer let both targeted owner cases run without changing the existing payer or any verified payment. The browser harness removed synthetic workspaces and revoked all temporary sessions.
+
 ### Current owner at renewal setup
 
 In Team mode renewal setup now resolves the current workspace claim for every eligible workspace. The service-only transaction rechecks the same actor while claiming the replacement under the subscription lock. Existing checkouts remain bound to the recorded consenting actor, and the route rechecks ownership before returning the checkout. Historical billing payer attribution and the transfer pilot scope are preserved.
