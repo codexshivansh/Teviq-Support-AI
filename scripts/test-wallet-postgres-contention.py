@@ -582,6 +582,10 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         cap_denied, state = reserve_quantity('instagram',351)
         assert state == 'daily_spending_cap'
         assert sql(f"select count(*) from ai_usage_events where id='{cap_denied}'") == '0'
+        assert sql("select set_ai_spending_caps('quantity-checkout',null,0,'Asia/Kolkata')") == ''
+        cap_denied, state = reserve_quantity('instagram',351)
+        assert state == 'cycle_spending_cap'
+        assert sql(f"select count(*) from ai_usage_events where id='{cap_denied}'") == '0'
         assert sql("select set_ai_spending_caps('quantity-checkout',null,null,'Asia/Kolkata')") == ''
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:

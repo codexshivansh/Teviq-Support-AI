@@ -148,12 +148,17 @@ router.get('/:brandId/spending-caps',ownerBillingRead(async({db},owner)=>{
   const subscription=await service.result(readOwnerSubscription(db,owner,'id'));
   if(!subscription)return null;
   const policy=await service.result(db.from('ai_spending_policies')
-   .select('daily_cap_subpaise,cycle_cap_subpaise,business_timezone,updated_at')
+   .select('daily_cap_subpaise::text,cycle_cap_subpaise::text,business_timezone,updated_at')
    .eq('brand_id',owner.brandId).maybeSingle());
-  return {spendingCaps:policy||{daily_cap_subpaise:null,
-   cycle_cap_subpaise:null,business_timezone:'Asia/Kolkata',updated_at:null}};
+  if(!policy)return {spendingCaps:{daily_cap_subpaise:null,cycle_cap_subpaise:null,
+   business_timezone:'Asia/Kolkata',updated_at:null}};
+  const {daily_cap_subpaise,cycle_cap_subpaise}=policy;
+  const exactCap=value=>value!==null&&Number.isSafeInteger(Number(value))?Number(value):value;
+  return {spendingCaps:{...policy,daily_cap_subpaise:exactCap(daily_cap_subpaise),
+   cycle_cap_subpaise:exactCap(cycle_cap_subpaise)}};
 },'Could not load spending caps.'));
 router.put('/:brandId/spending-caps',async(req,res)=>{
+ res.set('Cache-Control',isWorkspaceTeamMode()?'private, no-store':'no-store');
  const body=req.body||{};
  const validCap=value=>value===null||(Number.isSafeInteger(value)&&value>=0);
  let validTimezone=false;

@@ -467,6 +467,16 @@ walletRecharge.dependencies = () => ({
     });
     assert.equal(subscription.owner_user_id, 'payer');
     assert.deepEqual(capActors, ['payer', 'successor']);
+    rows.ai_spending_policies = { ...rows.ai_spending_policies, daily_cap_subpaise: '0',
+      cycle_cap_subpaise: '9223372036854775807' };
+    const exactPolicy = await fetch(url + '/subscriptions/fixture/spending-caps', {
+      headers: { 'x-test-user': 'successor', 'x-forwarded-for': '192.0.2.85' },
+      signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(exactPolicy.status, 200);
+    assert.deepEqual((await exactPolicy.json()).spendingCaps, { brand_id: 'fixture',
+      daily_cap_subpaise: 0, cycle_cap_subpaise: '9223372036854775807',
+      business_timezone: 'Asia/Kolkata', updated_at: period.period_start });
     console.log('PASS spending caps follow the current workspace owner outside the transfer scope and conceal a revoked response.');
 
     for (const [action, pause, expectedReconciliations] of [
