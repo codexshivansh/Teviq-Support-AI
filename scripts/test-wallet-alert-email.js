@@ -8,7 +8,7 @@ const express = require('express');
 const { Webhook } = require('standardwebhooks');
 const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
 const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
-const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT } =
+const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG } =
   require('../services/walletAlertEmail.service');
 
 const env = {
@@ -43,7 +43,7 @@ const verifiedUser = {
   emailAddresses: [{ id: 'primary', emailAddress: 'owner@example.com', verification: { status: 'verified' } }]
 };
 
-function harness({ user = verifiedUser, preparation = 'prepared', notification = alert } = {}) {
+function harness({ user = verifiedUser, preparation = 'prepared_tagged', notification = alert } = {}) {
   let claimed = false;
   const calls = [];
   const worker = createEmailWorker({
@@ -55,7 +55,7 @@ function harness({ user = verifiedUser, preparation = 'prepared', notification =
         claimed = true;
         return { data: [notification] };
       }
-      return { data: name === 'prepare_wallet_alert_delivery' ? preparation : true };
+      return { data: name === 'prepare_tagged_wallet_alert_delivery' ? preparation : true };
     } },
     clerk: { users: { getUser: async () => user } },
     config,
@@ -145,9 +145,18 @@ async function verifyDeliveryWebhook() {
     assert.equal(await post({ payload: { ...tagged, data: { ...tagged.data, tags: { [MEMBER_EMAIL_EVENT_TAG]: 'invalid' } } } }), 400);
     databaseResult = { data: 'ignored' };
     assert.equal(await post({ payload: tagged }), 200);
+    const walletTagged = { ...event, data: { ...event.data, to: ['bounced+previous-wallet@resend.dev'],
+      tags: { [WALLET_ALERT_EVENT_TAG]: alert.alert_id } } };
+    assert.equal(await post({ payload: walletTagged }), 200);
+    assert.deepEqual(calls.at(-1), ['record_tagged_wallet_alert_delivery', {
+      p_webhook_id: eventId, p_email_id: emailId, p_type: 'delivered', p_occurred_at: createdAt,
+      p_alert: alert.alert_id, p_recipient: 'bounced+previous-wallet@resend.dev'
+    }]);
+    assert.equal(await post({ payload: { ...walletTagged, data: { ...walletTagged.data,
+      tags: { [WALLET_ALERT_EVENT_TAG]: 'invalid' } } } }), 400);
     webhookEnv.NODE_ENV = 'production';
     assert.equal(await post(), 503);
-    assert.equal(calls.length, used + 3);
+    assert.equal(calls.length, used + 4);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
@@ -158,14 +167,18 @@ async function verifyDeliveryEvidence() {
   try {
     await db.exec(`
       create role anon; create role authenticated; create role service_role;
-      create table public.brands (id text primary key);
+      create table public.brands (id text primary key, is_active boolean not null default true);
       create table public.billing_subscriptions (brand_id text, owner_user_id text);
+      create table public.client_workspace_owners (brand_id text, owner_user_id text);
       create table public.ai_usage_cycles (id uuid primary key, included_used bigint, included_allowance bigint,
         period_start timestamptz, period_end timestamptz, brand_id text);
       create table public.ai_credit_accounts (brand_id text, available_subpaise bigint, reserved_subpaise bigint);
     `);
     for (const name of ['20261208062215_record_wallet_usage_alerts.sql', '20261208063257_wallet_alert_email_outbox.sql',
-      '20261217202834_record_wallet_alert_delivery_evidence.sql']) {
+      '20261217202834_record_wallet_alert_delivery_evidence.sql',
+      '20261217215904_fence_low_prepaid_email_after_recovery.sql',
+      '20261218203000_bind_wallet_alerts_to_current_owner.sql',
+      '20261220040135_bind_wallet_alert_provider_receipts.sql']) {
       await db.exec(readFileSync(join(__dirname, '../supabase/migrations', name), 'utf8'));
     }
     await db.exec("insert into public.brands values ('first'), ('second')");
@@ -196,6 +209,64 @@ async function verifyDeliveryEvidence() {
     assert.equal(await record('msg_complaint', 'complained', '2026-12-17T20:01:00Z'), 'recorded');
     assert.equal((await review('first')).alerts[0].delivery_status, 'complained');
 
+    const cycle = randomUUID();
+    await db.exec(`insert into public.billing_subscriptions values ('first','exact-owner');
+      insert into public.client_workspace_owners values ('first','exact-owner');`);
+    await db.query(`insert into public.ai_usage_cycles (id,included_used,included_allowance,period_start,period_end,brand_id)
+      values ($1,0,1000000,now(),now()+interval '30 days','first')`,[cycle]);
+    const claim = async lease => (await db.query('select * from public.claim_wallet_alert_email($1,$2)', ['first',lease])).rows;
+    const enqueue = async percent => (await db.query(`insert into public.ai_wallet_usage_alerts
+      (brand_id,cycle_id,kind,threshold_percent) values ('first',$1,'included_usage',$2) returning id`,[cycle,percent])).rows[0].id;
+    const selection = async alertId => (await review('first')).alerts.find(entry => entry.id === alertId);
+    const taggedReceipt = async (alertId,recipient,providerId,kind)=> (await db.query(
+      'select public.record_tagged_wallet_alert_delivery($1,$2,$3,$4,$5,clock_timestamp()) as outcome',
+      [alertId,recipient,'msg_'+randomUUID(),providerId,kind])).rows[0].outcome;
+    const prepare = async (alertId,lease,recipient=config.to)=> (await db.query(
+      'select public.prepare_tagged_wallet_alert_delivery($1,$2,$3,$4,$5,$6) as outcome',
+      [alertId,lease,'exact-owner','a'.repeat(64),'b'.repeat(64),recipient])).rows[0].outcome;
+    const finish = async (alertId,lease,status,providerId) => (await db.query(
+      'select public.finish_wallet_alert_email($1,$2,$3,$4,$5) as saved',
+      [alertId,lease,status,providerId || null,providerId ? null : 'provider_uncertain'])).rows[0].saved;
+
+    const legacy = await enqueue(50);
+    const legacyLease = randomUUID();
+    assert.equal((await claim(legacyLease))[0].alert_id,legacy);
+    assert.equal((await db.query('select public.prepare_wallet_alert_delivery($1,$2,$3,$4) as result',
+      [legacy,legacyLease,'exact-owner','b'.repeat(64)])).rows[0].result,'prepared');
+    assert.equal(await prepare(legacy,legacyLease),'prepared_legacy');
+    assert.equal(await taggedReceipt(legacy, config.to, randomUUID(), 'delivered'),'ignored');
+    assert.equal(await finish(legacy,legacyLease,'accepted',randomUUID()),true);
+
+    const tagged = await enqueue(80);
+    const taggedLease = randomUUID();
+    assert.equal((await claim(taggedLease))[0].alert_id,tagged);
+    assert.equal(await prepare(tagged,taggedLease),'prepared_tagged');
+    assert.equal(await prepare(tagged,taggedLease,'bounced+other@resend.dev'),'unavailable');
+    const taggedProvider = randomUUID();
+    assert.equal(await taggedReceipt(tagged,'bounced+other@resend.dev',taggedProvider,'delivered'),'ignored');
+    assert.equal(await taggedReceipt(tagged,config.to,taggedProvider,'delayed'),'recorded');
+    assert.equal(await taggedReceipt(tagged,config.to,taggedProvider,'bounced'),'recorded');
+    assert.deepEqual(await claim(randomUUID()),[]);
+    assert.equal((await selection(tagged)).status,'queued','Receipt recovery must wait for the current lease');
+    assert.equal(await finish(tagged,taggedLease,'queued'),true);
+    assert.deepEqual(await claim(randomUUID()),[]);
+    const recovered = await selection(tagged);
+    assert.equal(recovered.status,'accepted');
+    assert.equal(recovered.delivery_status,'bounced');
+    assert.equal(recovered.attempt_count,1);
+
+    const conflict = await enqueue(95);
+    const conflictLease = randomUUID();
+    assert.equal((await claim(conflictLease))[0].alert_id,conflict);
+    assert.equal(await prepare(conflict,conflictLease),'prepared_tagged');
+    assert.equal(await taggedReceipt(conflict,config.to,randomUUID(),'delivered'),'recorded');
+    assert.equal(await taggedReceipt(conflict,config.to,randomUUID(),'bounced'),'recorded');
+    assert.equal(await finish(conflict,conflictLease,'queued'),true);
+    assert.deepEqual(await claim(randomUUID()),[]);
+    assert.equal((await selection(conflict)).status,'needs_review');
+    assert.equal((await selection(conflict)).last_error,'provider_receipt_conflict');
+    assert.equal((await selection(conflict)).attempt_count,1);
+
     const { rows } = await db.query(`select
       has_function_privilege('service_role','public.wallet_alert_delivery_review(text)','execute') as service,
       has_function_privilege('authenticated','public.wallet_alert_delivery_review(text)','execute') as tenant,
@@ -213,10 +284,18 @@ async function main() {
   assert.equal(allowed.calls.filter(call => call.name === 'send').length, 1);
   const sent = allowed.calls.find(call => call.name === 'send');
   assert.deepEqual(sent.body.to, [config.to]);
+  assert.deepEqual(sent.body.tags, [{ name: WALLET_ALERT_EVENT_TAG, value: alert.alert_id }]);
   assert.match(sent.body.text, /90%/);
   assert.doesNotMatch(JSON.stringify(allowed.calls), /owner@example.com/);
-  assert.match(allowed.calls.find(call => call.name === 'prepare_wallet_alert_delivery').args.p_fingerprint, /^[0-9a-f]{64}$/);
+  const preparationCall = allowed.calls.find(call => call.name === 'prepare_tagged_wallet_alert_delivery');
+  assert.equal(preparationCall.args.p_recipient, config.to);
+  assert.match(preparationCall.args.p_fingerprint, /^[0-9a-f]{64}$/);
+  assert.match(preparationCall.args.p_legacy_fingerprint, /^[0-9a-f]{64}$/);
+  assert.notEqual(preparationCall.args.p_fingerprint, preparationCall.args.p_legacy_fingerprint);
   assert.equal(allowed.calls.find(call => call.name === 'finish_wallet_alert_email').args.p_status, 'accepted');
+  const legacy = harness({ preparation: 'prepared_legacy' });
+  await legacy.worker.drain();
+  assert.equal(legacy.calls.find(call => call.name === 'send').body.tags, undefined);
 
   for (const options of [
     { user: { ...verifiedUser, primaryEmailAddressId: 'unknown' } },

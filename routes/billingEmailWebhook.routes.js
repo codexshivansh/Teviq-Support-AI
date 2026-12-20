@@ -1,7 +1,7 @@
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { Webhook } = require('standardwebhooks');
-const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, TEST_RECIPIENT } =
+const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT } =
   require('../services/walletAlertEmail.service');
 
 const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
@@ -43,15 +43,22 @@ function createBillingEmailWebhook({ env = process.env, getDb = () => createClie
         !Array.isArray(payload.to) || payload.to.length !== 1 || typeof payload.to[0] !== 'string' ||
         !TEST_RECIPIENT.test(payload.to[0])) return res.sendStatus(200);
     let recorder;
-    let membershipScope = {};
+    let scope = {};
     if (payload.subject === ALERT_SUBJECT) {
-      recorder = 'record_wallet_alert_delivery_event';
+      const alertTag = payload.tags?.[WALLET_ALERT_EVENT_TAG];
+      if (alertTag !== undefined) {
+        if (typeof alertTag !== 'string' || !EMAIL_ID.test(alertTag)) return res.sendStatus(400);
+        recorder = 'record_tagged_wallet_alert_delivery';
+        scope = { p_alert: alertTag, p_recipient: payload.to[0] };
+      } else {
+        recorder = 'record_wallet_alert_delivery_event';
+      }
     } else if (payload.subject === MEMBER_EMAIL_SUBJECT) {
       const eventTag = payload.tags?.[MEMBER_EMAIL_EVENT_TAG];
       if (eventTag !== undefined) {
         if (typeof eventTag !== 'string' || !EMAIL_ID.test(eventTag)) return res.sendStatus(400);
         recorder = 'record_tagged_workspace_member_email_delivery';
-        membershipScope = { p_outbox_event: eventTag, p_recipient: payload.to[0] };
+        scope = { p_outbox_event: eventTag, p_recipient: payload.to[0] };
       } else if (payload.to[0] === env.WORKSPACE_MEMBER_EMAIL_STAGING_TO) {
         recorder = 'record_workspace_member_email_delivery_event';
       }
@@ -63,7 +70,7 @@ function createBillingEmailWebhook({ env = process.env, getDb = () => createClie
     try {
       const { data, error } = await getDb().rpc(recorder, {
         p_webhook_id: eventId, p_email_id: payload.email_id, p_type: type, p_occurred_at: event.created_at,
-        ...membershipScope
+        ...scope
       });
       if (error) return res.sendStatus(503);
       if (data === 'conflict') return res.sendStatus(409);

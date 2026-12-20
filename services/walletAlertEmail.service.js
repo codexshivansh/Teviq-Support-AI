@@ -9,6 +9,7 @@ const TEST_RECIPIENT = /^(?:(?:delivered|bounced|complained)(?:\+[a-z0-9-]{1,40}
 const ALERT_FROM_ADDRESS = 'onboarding@resend.dev';
 const ALERT_FROM = `Teviq Staging <${ALERT_FROM_ADDRESS}>`;
 const ALERT_SUBJECT = 'Teviq staging · AI usage alert';
+const WALLET_ALERT_EVENT_TAG = 'teviq_wallet_alert';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const INCLUDED_THRESHOLDS = new Set([50, 80, 90, 95, 100]);
 const FUNDING_MESSAGES = {
@@ -116,20 +117,25 @@ function createEmailWorker({ db, clerk, config, send = sendTestEmail, now = Date
       return finish({ status: 'needs_review', error: 'recipient_unverified' });
     }
 
-    const fingerprint = createHmac('sha256', config.key)
-      .update(JSON.stringify([user.id, email.id, email.emailAddress, body])).digest('hex');
-    const preparation = await rpc('prepare_wallet_alert_delivery', {
-      ...target, p_owner: user.id, p_fingerprint: fingerprint
+    const taggedBody = { ...body, tags: [{ name: WALLET_ALERT_EVENT_TAG, value: alert.alert_id }] };
+    const fingerprint = message => createHmac('sha256', config.key)
+      .update(JSON.stringify([user.id, email.id, email.emailAddress, message])).digest('hex');
+    const preparation = await rpc('prepare_tagged_wallet_alert_delivery', {
+      ...target, p_owner: user.id, p_fingerprint: fingerprint(taggedBody),
+      p_legacy_fingerprint: fingerprint(body), p_recipient: config.to
     });
     if (preparation === 'skipped' || preparation === 'deferred') return;
     if (preparation === 'needs_review') return report('[wallet-alert-email] Delivery requires review');
-    if (preparation !== 'prepared') return finish({ status: 'needs_review', error: 'recipient_or_payload_changed' });
+    if (!['prepared_tagged', 'prepared_legacy'].includes(preparation)) {
+      return finish({ status: 'needs_review', error: 'recipient_or_payload_changed' });
+    }
     const deadline = Date.parse(alert.expires_at);
     if (!Number.isFinite(deadline) || deadline <= now()) {
       return finish({ status: 'needs_review', error: 'send_window_expired' });
     }
 
-    return finish(await send({ key: config.key, alertId: alert.alert_id, body }));
+    return finish(await send({ key: config.key, alertId: alert.alert_id,
+      body: preparation === 'prepared_tagged' ? taggedBody : body }));
   }
 
   async function drain() {
@@ -166,4 +172,4 @@ function startWalletAlertEmailWorker() {
 }
 
 module.exports = { stagingConfig, isIsolatedEmailStaging, sendTestEmail, createEmailWorker, startWalletAlertEmailWorker,
-  ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, TEST_RECIPIENT };
+  ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT };
