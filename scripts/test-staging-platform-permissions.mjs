@@ -1194,9 +1194,9 @@ try {
       await button(portfolioPanel, 'Refresh finance summary').click();
       await verifyPortfolioDisplay(false);
     }
-    const audit = sql(`select count(*) from public.platform_team_subscription_portfolio_audit
-      where actor_user_id='${staff.id}' and actor_role='cofounder_admin' and scope_ids=array['${scopeId}'::uuid];`);
-    assert.match(audit, /[1-9][0-9]*/, 'Portfolio reads must audit the exact scope used.');
+    const audit = sql(`select exists (select from public.platform_team_subscription_portfolio_audit
+      where actor_user_id='${staff.id}' and actor_role='cofounder_admin' and scope_ids=array['${scopeId}'::uuid]);`);
+    assert.ok(audit.split('\n').some(line => line.trim() === 't'), 'Portfolio reads must audit the exact scope used.');
     console.log('PASS scoped INR portfolio totals, toggled finance access, grant revocation and exact audit.');
   }
   if (assistant) {
