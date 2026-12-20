@@ -26,8 +26,9 @@ const staffRemoval = process.argv.includes('--staff-removal');
 const retryDispatch = process.argv.includes('--retry-dispatch');
 const staffInvitation = process.argv.includes('--staff-invitation');
 const invitationDelegation = process.argv.includes('--invitation-delegation');
+const walletRefundDelegation = process.argv.includes('--wallet-refund-delegation');
 const localAssets = process.argv.includes('--local-assets');
-assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch, staffInvitation, invitationDelegation].filter(Boolean).length <= 1,
+assert.ok([finance, wallet, fundedUsage, scopeExpiry, supportActivity, assistant, transferAudit, authoritySeparation, staffRemoval, retryDispatch, staffInvitation, invitationDelegation, walletRefundDelegation].filter(Boolean).length <= 1,
   'Choose one additional permission scenario.');
 const scenario = {
   role: 'technical_admin', permission: 'inbox_review', label: 'Inbox diagnostics',
@@ -58,6 +59,7 @@ assert.ok(!retryDispatch || browserFlow, 'Verify queued retry revocation in the 
 assert.ok(!(staffInvitation || invitationDelegation) || browserFlow, 'Verify staff invitations in the signed-in browser.');
 assert.ok(!billingReviewRevocation || (transferAudit && browserFlow), 'The billing review check requires the hosted browser ownership transfer.');
 assert.ok(!legacyRenewalReview || billingReviewRevocation, 'The legacy review check requires the signed-in Billing Review.');
+assert.ok(!walletRefundDelegation || browserFlow, 'Verify wallet refund delegation in the signed-in browser.');
 const dashboardBuild = resolve(dashboard, 'dist');
 if (localAssets) {
   assert.match(readFileSync(resolve(dashboardBuild, 'index.html'), 'utf8'), /\/assets\/[^"']+\.js/,
@@ -128,6 +130,95 @@ const accounts = [];
 let owner, staff, seeded = false;
 let delegatedClerkUserId;
 let delegatedRecipient;
+const refundBrand = 'teviq-billing-qa-e6904ffba856';
+const hostedRefundId = randomUUID();
+const hostedRefundPayment = 'pay_RefundFixture' + tag;
+let refundScopeId;
+
+function cleanupWalletRefundDelegation() {
+  if (!refundScopeId) return;
+  sql(`
+    delete from public.platform_wallet_refund_activity where recharge_id='${hostedRefundId}' and actor_user_id='${staff.id}';
+    delete from public.platform_wallet_refund_delegations where scope_id='${refundScopeId}' and granted_by='${owner.id}';
+    delete from public.platform_team_workspace_access_audit where scope_id='${refundScopeId}' and brand_id='${refundBrand}';
+    delete from public.platform_team_workspace_scopes where id='${refundScopeId}' and user_id='${staff.id}' and brand_id='${refundBrand}';
+    delete from public.ai_wallet_recharges where id='${hostedRefundId}' and provider_payment_id='${hostedRefundPayment}';
+    update public.platform_team_members set role='${staffRole}' where user_id='${staff.id}' and verification_reference='${marker}';`);
+  refundScopeId = undefined;
+}
+
+async function verifyWalletRefundDelegation() {
+  const { page: ownerPage } = owner;
+  const { page: staffPage } = staff;
+  const button = (scope, name) => scope.getByRole('button', { name, exact: true });
+  const path = '/workspaces/' + refundBrand;
+  const accessPath = path + '/wallet-refund-access';
+  const lookup = reference => path + '/wallet-refunds/lookup?reference=' + reference;
+  const reconcile = path + '/wallet-refunds/' + hostedRefundId + '/reconcile';
+  assert.equal((await fetch(backend + '/api/platform-team' + accessPath)).status, 401);
+  assert.equal((await api(staff, accessPath)).status, 403);
+  const scoped = await api(owner, '/workspace-scopes', 'POST', {
+    memberId: staff.id, brandId: refundBrand,
+    expiresAt: new Date(Date.now() + 3600000).toISOString(), evidenceReference: marker
+  });
+  assert.equal(scoped.status, 201);
+  const { scopeId } = await scoped.json();
+  assert.match(scopeId, /^[0-9a-f-]{36}$/i);
+  refundScopeId = scopeId;
+  // Synthetic replay only. Do not call Razorpay, change the shared balance or create credits.
+  sql(`
+    update public.platform_team_members set role='cofounder_admin'
+      where user_id='${staff.id}' and verification_reference='${marker}';
+    insert into public.ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,total_paise,
+      provider_order_id,provider_payment_id,status,paid_at,refund_reversed_at)
+    values ('${hostedRefundId}','${refundBrand}','${marker}',10000,1800,11800,
+      'order_RefundFixture${tag}','${hostedRefundPayment}','paid',now(),now());`);
+  const permission = '/workspace-scopes/' + refundScopeId + '/wallet-refund-delegation';
+  assert.equal((await api(staff, permission, 'PUT', { allowed: true })).status, 403);
+  assert.equal((await api(staff, lookup(hostedRefundPayment))).status, 403);
+  const viewport = staffPage.viewportSize();
+  await staffPage.setViewportSize({ width: 320, height: viewport.height });
+  for (const page of [ownerPage, staffPage]) {
+    await page.goto(origin + '/platform/team');
+    await page.getByRole('heading', { name: 'Platform team', exact: true }).waitFor();
+  }
+  await button(ownerPage.getByRole('listitem').filter({ hasText: refundBrand }), 'Manage permissions').click();
+  await button(ownerPage, 'Grant wallet refund permission').click();
+  await button(ownerPage, 'Revoke wallet refund permission').waitFor();
+  await button(staffPage, 'View setup status').click();
+  const panel = staffPage.getByRole('region', { name: 'Wallet refund reconciliation' });
+  await panel.waitFor({ timeout: 15000 });
+  assert.ok(await panel.evaluate(region => region.scrollWidth <= region.clientWidth + 1));
+  const before = await api(staff, accessPath);
+  assert.equal(before.status, 200);
+  assert.equal(before.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await api(staff, lookup(randomUUID()))).status, 404);
+  assert.equal((await api(staff, '/workspaces/' + brand + '/wallet-refund-access')).status, 404);
+  await panel.getByLabel('Recharge or payment ID', { exact: true }).fill(hostedRefundPayment);
+  await button(panel, 'Find wallet recharge').click();
+  await panel.getByText('Original payment ₹118.00', { exact: true }).waitFor();
+  await panel.getByText('Wallet refund reconciled.', { exact: true }).waitFor();
+  assert.equal(await button(panel, 'Reconcile processed refund').count(), 0);
+  assert.deepEqual(await (await api(staff, reconcile, 'POST', {})).json(), { status: 'already_reversed' });
+  const sessionId = await staffPage.evaluate(() => window.Clerk.session.id);
+  await button(ownerPage, 'Revoke wallet refund permission').click();
+  await button(ownerPage, 'Grant wallet refund permission').waitFor();
+  assert.equal((await api(staff, reconcile, 'POST', {})).status, 403);
+  assert.equal((await api(staff, lookup(hostedRefundPayment))).status, 403);
+  await panel.waitFor({ state: 'detached', timeout: 45000 });
+  assert.equal(await staffPage.evaluate(() => window.Clerk.session.id), sessionId);
+  sql(`do $$ begin
+    if (select count(*) from public.platform_wallet_refund_activity
+          where recharge_id='${hostedRefundId}' and actor_user_id='${staff.id}' and action='evidence_read')<>2
+      or exists(select 1 from public.platform_wallet_refund_activity where recharge_id='${hostedRefundId}' and action<>'evidence_read')
+      or not exists(select 1 from public.platform_wallet_refund_delegations
+         where scope_id='${refundScopeId}' and granted_by='${owner.id}' and revoked_by='${owner.id}' and revoked_reason='owner_revoked')
+    then raise exception 'Unexpected scoped refund replay audit'; end if;
+  end $$;`);
+  await staffPage.setViewportSize(viewport);
+  cleanupWalletRefundDelegation();
+  console.log('Verified exact wallet refund delegation, replay, audit and same-session revocation at 320 px');
+}
 
 async function verifyStaffInvitation() {
   const { page: ownerPage } = owner;
@@ -1219,6 +1310,7 @@ try {
   seeded = true;
   if (staffInvitation) await verifyStaffInvitation();
   if (invitationDelegation) await verifyStaffInvitationDelegation();
+  if (walletRefundDelegation) await verifyWalletRefundDelegation();
   assert.deepEqual(await (await api(owner, '/me')).json(), { role: 'platform_owner' });
   assert.deepEqual(await (await api(staff, '/me')).json(), { role: staffRole });
   const mfaPath = '/members/' + staff.id + '/mfa';
@@ -1555,6 +1647,7 @@ try {
 } finally {
   try {
     if (seeded) {
+      cleanupWalletRefundDelegation();
       sql(`${finance ? `delete from public.platform_team_subscription_portfolio_audit
         where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
         ${finance || billingReviewRevocation ? `delete from public.groq_billing_evidence_reads

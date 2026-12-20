@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund } = require('../services/walletRefundReview.service');
+const { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund, reverseScopedFullRefund } = require('../services/walletRefundReview.service');
 
 const refund = { id: 'rfnd_fixture', status: 'processed', payment_id: 'pay_fixture', amount: 100, currency: 'INR' };
 const event = { event: 'refund.processed', payload: { refund: { entity: refund } } };
@@ -207,6 +207,51 @@ const db = {
     'reverse_wallet_recharge_refund_as_platform_owner', 'recover_wallet_recharge_refund_as_platform_owner',
     'recover_wallet_recharge_refund_as_platform_owner'
   ]);
+  const delegate = { brandId: recordedRecharge.brand_id, rechargeId: recordedRecharge.id, operatorUserId: "user_QaDelegate" };
+  const grantId = "00000000-0000-4000-8000-000000000022";
+  let permittedTarget = null;
+  let scopeDisappeared = false;
+  let gatewayReads = 0;
+  const delegationCalls = [];
+  const delegateDb = { async rpc(name, args) {
+    delegationCalls.push(name);
+    assert.equal(args.p_actor, delegate.operatorUserId);
+    assert.equal(args.p_brand, delegate.brandId);
+    if (name === "read_scoped_wallet_refund_target") return { data: permittedTarget };
+    assert.equal(name, "recover_scoped_wallet_recharge_refund");
+    assert.equal(args.p_delegation, grantId);
+    assert.equal(args.p_recharge, recordedRecharge.id);
+    if (!args.p_refund_ids) return { data: "incomplete_processed_refunds" };
+    assert.deepEqual(args.p_refund_ids, [firstPart.id, secondPart.id]);
+    assert.deepEqual(args.p_refund_paise, [100, 11700]);
+    return { data: scopeDisappeared ? "wallet_refund_permission_required" : "reversed" };
+  } };
+  const delegateGateway = {
+    payment: async id => { gatewayReads++; return gateway.payment(id); },
+    order: gateway.order,
+    refundsForPayment: async () => [firstPart, secondPart]
+  };
+  const reconcileScoped = () => reverseScopedFullRefund(delegate, { db: delegateDb, gateway: delegateGateway });
+  assert.deepEqual(await reconcileScoped(), { status: "wallet_refund_permission_required" });
+  assert.equal(gatewayReads, 0);
+  permittedTarget = {
+    brandId: delegate.brandId, rechargeId: delegate.rechargeId, providerOrderId: "order_fixture", providerPaymentId: "pay_fixture",
+    totalPaise: "11800", currency: "INR", delegationId: grantId, refundReversed: true
+  };
+  assert.deepEqual(await reconcileScoped(), { status: "already_reversed", delegationId: grantId });
+  assert.equal(gatewayReads, 0);
+  permittedTarget.refundReversed = false;
+  scopeDisappeared = true;
+  assert.deepEqual(await reconcileScoped(), { status: "wallet_refund_permission_required", delegationId: grantId });
+  assert.deepEqual(delegationCalls.slice(-3), [
+    "read_scoped_wallet_refund_target", "recover_scoped_wallet_recharge_refund", "recover_scoped_wallet_recharge_refund"
+  ]);
+  scopeDisappeared = false;
+  assert.deepEqual(await reconcileScoped(), { status: "reversed", delegationId: grantId });
+  permittedTarget.brandId = "foreign-target";
+  await assert.rejects(reconcileScoped(), /invalid_scoped_wallet_refund_target/);
+  assert.equal(gatewayReads, 2);
+
   process.env.WALLET_RECHARGE_TEST_BRAND='another';
   assert.equal(await reverse(),'not_found');
   assert.equal(reversals,2);

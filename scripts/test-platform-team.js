@@ -100,6 +100,11 @@ async function main() {
   app.use(express.json());
   let httpRole = "support_staff";
   let age = 0;
+  const refundId = "19dfe492-4554-465f-85fb-e2c5c711b8ce";
+  const refundGrantId = "20dfe492-4554-465f-85fb-e2c5c711b8ce";
+  const refundExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+  let refundAllowed = false;
+  let refundTargetMissing = false;
   let addressStatus = "verified";
   let retryStatus = "queued";
   let mfaReads = 0;
@@ -223,6 +228,21 @@ async function main() {
         return { data: workspaceCostAllowed && args.p_brand === "assigned" ? { ...workspaceCost, foreign: "fixture-secret" } : null };
       }
 
+      if (name === "read_platform_wallet_refund_delegation") return { data: {
+        eligible: true, delegationId: null, expiresAt: refundExpiresAt, grantedAt: null, grantedBy: null,
+        originalProviderReference: "fixture-private"
+      } };
+      if (name === "set_platform_wallet_refund_delegation") {
+        refundAllowed = args.p_allowed;
+        return { data: true };
+      }
+      if (name === "read_scoped_wallet_refund_target") return { data: !refundAllowed ? null :
+        refundTargetMissing ? { status: "not_found" } : {
+          delegationId: refundGrantId, expiresAt: refundExpiresAt, rechargeId: refundId, brandId: "assigned",
+          totalPaise: "11800", currency: "INR", refundReversed: true, reviewRequired: false,
+          providerPaymentId: "pay_PrivateFixture", providerOrderId: "order_PrivateFixture"
+        }
+      };
       if (name === "read_platform_subscription_portfolio") return { data: portfolioResponse };
       if (name === "read_platform_subscription_financial_summary") {
         return { data: args.p_brand_id === "assigned" ? {
@@ -315,6 +335,60 @@ async function main() {
   await once(server, "listening");
   try {
     const base = `http://127.0.0.1:${server.address().port}`;
+    const originalWalletEnv = { ...env };
+    Object.assign(env, { NODE_ENV: "staging", SUPABASE_URL: "https://eqhuiejxacgjmgrbubgw.supabase.co",
+      ISOLATED_TEST_SUPABASE_URL: "https://eqhuiejxacgjmgrbubgw.supabase.co",
+      PRODUCTION_SUPABASE_URL: "https://apiqffvbwumuwgiutexr.supabase.co", BILLING_TEST_ENABLED: "true",
+      WALLET_RECHARGE_TEST_ENABLED: "true", WALLET_RECHARGE_TEST_BRAND: "assigned",
+      RAZORPAY_KEY_ID: "rzp_test_fixture", RAZORPAY_KEY_SECRET: "fixture" });
+    const refundBase = `${base}/workspaces/assigned`;
+    const refundScopeId = "66cbceaa-d106-466c-9172-eb3f8bd93843";
+    const refundGrant = `${base}/workspace-scopes/${refundScopeId}/wallet-refund-delegation`;
+    const setRefundGrant = allowed => fetch(refundGrant, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ allowed })
+    });
+    const refundLookup = `${refundBase}/wallet-refunds/lookup?reference=${refundId}`;
+    const reconcile = body => fetch(`${refundBase}/wallet-refunds/${refundId}/reconcile`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body ?? {})
+    });
+    assert.equal((await fetch(refundGrant)).status, 403);
+    assert.equal((await fetch(refundLookup)).status, 403);
+    httpRole = "cofounder_admin";
+    assert.equal((await setRefundGrant(true)).status, 403);
+    assert.equal((await fetch(refundLookup)).status, 403);
+    httpRole = "platform_owner";
+    assert.deepEqual(await (await fetch(refundGrant)).json(), {
+      eligible: true, granted: false, expiresAt: refundExpiresAt, grantedBy: null, grantedAt: null
+    });
+    age = 20;
+    assert.equal((await setRefundGrant(true)).status, 403);
+    age = 0;
+    assert.equal((await setRefundGrant(true)).status, 204);
+    assert.deepEqual(actorLookups.at(-1), { name: "set_platform_wallet_refund_delegation",
+      args: { p_actor: "actor", p_scope: refundScopeId, p_brand: "assigned", p_allowed: true } });
+    httpRole = "cofounder_admin";
+    const refund = await fetch(refundLookup);
+    assert.equal(refund.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await refund.json(), { rechargeId: refundId, totalPaise: "11800", currency: "INR",
+      refundReversed: true, reviewRequired: false, expiresAt: refundExpiresAt });
+    assert.equal((await fetch(refundLookup.replace("/assigned/", "/foreign/"))).status, 404);
+    refundTargetMissing = true;
+    assert.equal((await fetch(refundLookup)).status, 404);
+    refundTargetMissing = false;
+    assert.equal((await reconcile({ actor: "spoofed" })).status, 400);
+    age = 20;
+    assert.equal((await reconcile()).status, 403);
+    age = 0;
+    assert.deepEqual(await (await reconcile()).json(), { status: "already_reversed" });
+    assert.deepEqual(actorLookups.at(-1), { name: "read_scoped_wallet_refund_target",
+      args: { p_actor: "actor", p_brand: "assigned", p_reference: null, p_delegation: refundGrantId } });
+    httpRole = "platform_owner";
+    assert.equal((await setRefundGrant(false)).status, 204);
+    httpRole = "cofounder_admin";
+    assert.equal((await reconcile()).status, 403);
+    for (const key of Object.keys(env)) if (!(key in originalWalletEnv)) delete env[key];
+    Object.assign(env, originalWalletEnv);
+    httpRole = "support_staff";
     const retry = (brand = "assigned", event = "11", confirmed = true) =>
       fetch(`${base}/workspaces/${brand}/delivery-review/${event}/retry`, {
         method: "POST", headers: { "Content-Type": "application/json" },

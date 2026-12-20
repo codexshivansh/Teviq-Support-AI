@@ -16,6 +16,7 @@ const scenarios = new Map([
   ['platform:restrictions', ['platform-permissions']],
   ['platform:support-activity', ['platform-permissions', '--activity']],
   ['platform:subscription-ledger', ['platform-permissions', '--finance']],
+  ['platform:wallet-refund-delegation', ['platform-permissions', '--wallet-refund-delegation']],
   ['platform:wallet-ledger', ['platform-permissions', '--wallet-ledger']],
   ['platform:funded-usage', ['platform-permissions', '--funded-usage']],
   ['platform:scope-expiry', ['platform-permissions', '--scope-expiry']],

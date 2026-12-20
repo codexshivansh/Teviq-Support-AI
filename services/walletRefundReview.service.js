@@ -90,6 +90,17 @@ function verifyPaidOrder(row, payment, order) {
   }
 }
 
+async function readVerifiedWalletRefundPayment(recharge, gateway) {
+  const [payment, order] = await Promise.all([
+    gateway.payment(recharge.provider_payment_id), gateway.order(recharge.provider_order_id)
+  ]);
+  if (payment?.id !== recharge.provider_payment_id || payment.order_id !== recharge.provider_order_id) {
+    throw new Error('wallet_recharge_adjustment_payment_mismatch');
+  }
+  verifyPaidOrder(recharge, payment, order);
+  return { payment, order };
+}
+
 async function reverseFullRefund({ rechargeId, operatorUserId, refundId, requirePlatformOwner = false },
   { db, gateway = paymentGateway() }) {
   if (requirePlatformOwner && !operatorUserId) return 'platform_owner_required';
@@ -103,13 +114,7 @@ async function reverseFullRefund({ rechargeId, operatorUserId, refundId, require
   if (recharge.status !== 'paid' || !PAYMENT_ID.test(recharge.provider_payment_id || '')) return 'review_required';
   if (recharge.refund_reversed_at) return 'already_reversed';
 
-  const [payment, order] = await Promise.all([
-    gateway.payment(recharge.provider_payment_id), gateway.order(recharge.provider_order_id)
-  ]);
-  if (payment?.id !== recharge.provider_payment_id || payment.order_id !== recharge.provider_order_id) {
-    throw new Error('wallet_recharge_adjustment_payment_mismatch');
-  }
-  verifyPaidOrder(recharge, payment, order);
+  const { payment, order } = await readVerifiedWalletRefundPayment(recharge, gateway);
 
   if (refundId) {
     // An operator can supply the reference when signed delivery was missed.
@@ -147,4 +152,46 @@ async function reverseFullRefund({ rechargeId, operatorUserId, refundId, require
   return result(db.rpc(recoverRpc, { ...evidence, ...refunds }));
 }
 
-module.exports = { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund };
+async function readScopedWalletRefund({ operatorUserId, brandId, reference = null, delegationId = null }, db) {
+  return result(db.rpc('read_scoped_wallet_refund_target', {
+    p_actor: operatorUserId, p_brand: brandId, p_reference: reference, p_delegation: delegationId
+  }));
+}
+
+async function reverseScopedFullRefund({ operatorUserId, brandId, rechargeId }, { db, gateway, env = process.env }) {
+  if (!wallet.enabledForBrand(brandId, env)) return { status: 'wallet_recharge_unavailable' };
+  const target = await readScopedWalletRefund({ operatorUserId, brandId, reference: rechargeId }, db);
+  if (!target) return { status: 'wallet_refund_permission_required' };
+  if (target.status === 'not_found') return target;
+  if (!target.delegationId || target.rechargeId !== rechargeId || target.brandId !== brandId ||
+      target.currency !== 'INR' || !PAYMENT_ID.test(target.providerPaymentId || '') ||
+      !ORDER_ID.test(target.providerOrderId || '') || typeof target.totalPaise !== 'string' ||
+      !/^[1-9][0-9]{0,17}$/.test(target.totalPaise)) throw new Error('invalid_scoped_wallet_refund_target');
+  const delegationId = target.delegationId;
+  if (target.refundReversed === true) return { status: 'already_reversed', delegationId };
+
+  gateway ??= createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });
+  const { payment, order } = await readVerifiedWalletRefundPayment({
+    id: target.rechargeId, total_paise: target.totalPaise, currency: target.currency,
+    provider_order_id: target.providerOrderId, provider_payment_id: target.providerPaymentId
+  }, gateway);
+  if (!Number.isSafeInteger(payment.amount) || String(payment.amount) !== target.totalPaise) {
+    throw new Error('wallet_recharge_adjustment_payment_mismatch');
+  }
+  if (payment.status !== 'refunded' || payment.refund_status !== 'full' || payment.amount_refunded !== payment.amount) {
+    return { status: 'provider_refund_not_full', delegationId };
+  }
+
+  const evidence = { p_actor: operatorUserId, p_brand: brandId, p_delegation: delegationId,
+    p_recharge: target.rechargeId, p_order: order.id, p_payment: payment.id, p_currency: payment.currency, p_gross: payment.amount };
+  const rpc = 'recover_scoped_wallet_recharge_refund';
+  const held = await result(db.rpc(rpc, { ...evidence, p_refund_ids: null, p_refund_paise: null }));
+  if (held !== 'incomplete_processed_refunds') return { status: held, delegationId };
+
+  const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
+  if (!refunds) return { status: held, delegationId };
+  return { status: await result(db.rpc(rpc, { ...evidence, ...refunds })), delegationId };
+}
+
+module.exports = { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund,
+  readScopedWalletRefund, reverseScopedFullRefund };
