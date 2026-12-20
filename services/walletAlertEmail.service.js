@@ -9,9 +9,18 @@ const TEST_RECIPIENT = /^(?:(?:delivered|bounced|complained)(?:\+[a-z0-9-]{1,40}
 const ALERT_FROM_ADDRESS = 'onboarding@resend.dev';
 const ALERT_FROM = `Teviq Staging <${ALERT_FROM_ADDRESS}>`;
 const ALERT_SUBJECT = 'Teviq staging · AI usage alert';
+const CREDIT_ALERT_SUBJECT = 'Teviq staging · Credit billing update';
 const WALLET_ALERT_EVENT_TAG = 'teviq_wallet_alert';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const INCLUDED_THRESHOLDS = new Set([50, 80, 90, 95, 100]);
+const CREDIT_INCLUDED_THRESHOLDS = new Set([75, 90, 100]);
+const CREDIT_MESSAGES = {
+  credit_daily_cap: 'An AI request reached your daily spending limit for purchased credits.',
+  credit_cycle_cap: 'An AI request reached your billing-cycle spending limit for purchased credits.',
+  credit_shortfall: 'An AI request needed more credits than were available.',
+  credit_exhausted: 'Your available AI credits are exhausted.',
+  credit_recharge_paid: 'Your manual recharge payment was verified and credits were added.'
+};
 const FUNDING_MESSAGES = {
   low_prepaid: 'Your prepaid balance fell below ₹100.',
   daily_spending_cap: 'An AI request exceeded your remaining daily prepaid limit.',
@@ -36,14 +45,17 @@ function stagingConfig(env) {
 }
 
 function emailBody(alert, to) {
-  const message = alert.kind === 'included_usage' && INCLUDED_THRESHOLDS.has(alert.threshold_percent)
+  const creditMessage = alert.kind === 'credit_included_usage' && CREDIT_INCLUDED_THRESHOLDS.has(alert.threshold_percent)
+    ? `You used ${alert.threshold_percent}% of your included credits in this period.`
+    : Object.hasOwn(CREDIT_MESSAGES, alert.kind) && CREDIT_MESSAGES[alert.kind];
+  const message = creditMessage || (alert.kind === 'included_usage' && INCLUDED_THRESHOLDS.has(alert.threshold_percent)
     ? `You reached ${alert.threshold_percent}% of the included tokens in your current cycle.`
-    : Object.hasOwn(FUNDING_MESSAGES, alert.kind) && FUNDING_MESSAGES[alert.kind];
+    : Object.hasOwn(FUNDING_MESSAGES, alert.kind) && FUNDING_MESSAGES[alert.kind]);
   if (!message) return null;
   return {
     from: ALERT_FROM,
     to: [to],
-    subject: ALERT_SUBJECT,
+    subject: creditMessage ? CREDIT_ALERT_SUBJECT : ALERT_SUBJECT,
     text: `${message}\n\nOpen staging billing to see current status and available actions.\n${STAGING_BILLING}`
   };
 }
@@ -172,4 +184,4 @@ function startWalletAlertEmailWorker() {
 }
 
 module.exports = { stagingConfig, isIsolatedEmailStaging, sendTestEmail, createEmailWorker, startWalletAlertEmailWorker,
-  ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT };
+  ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, CREDIT_ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT };

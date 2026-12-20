@@ -1,7 +1,7 @@
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { Webhook } = require('standardwebhooks');
-const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT } =
+const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, CREDIT_ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG, TEST_RECIPIENT } =
   require('../services/walletAlertEmail.service');
 
 const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
@@ -45,13 +45,13 @@ function createBillingEmailWebhook({ env = process.env, getDb = () => createClie
         !TEST_RECIPIENT.test(payload.to[0])) return res.sendStatus(200);
     let recorder;
     let scope = {};
-    if (payload.subject === ALERT_SUBJECT) {
+    if ([ALERT_SUBJECT, CREDIT_ALERT_SUBJECT].includes(payload.subject)) {
       const alertTag = payload.tags?.[WALLET_ALERT_EVENT_TAG];
       if (alertTag !== undefined) {
         if (typeof alertTag !== 'string' || !EMAIL_ID.test(alertTag)) return res.sendStatus(400);
         recorder = 'record_tagged_wallet_alert_delivery';
         scope = { p_alert: alertTag, p_recipient: payload.to[0] };
-      } else {
+      } else if (payload.subject === ALERT_SUBJECT) {
         recorder = 'record_wallet_alert_delivery_event';
       }
     } else if (payload.subject === MEMBER_EMAIL_SUBJECT) {

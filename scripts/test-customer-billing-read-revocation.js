@@ -140,6 +140,14 @@ const db = {
       assert.equal(args.p_before_id,'manual_refund:fixture-2');
       return read(name,{entries:[{id:'manual_refund:fixture-1',occurredAt}]});
     }
+    if (name === 'read_customer_credit_notifications') {
+      assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner});
+      return read(name,{usage:true,payments:true,events:[]});
+    }
+    if (name === 'update_customer_credit_notifications') {
+      assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner,p_usage:false,p_payments:true});
+      return read(name,{usage:false,payments:true,events:[]});
+    }
     if (name === 'update_workspace_owner_spending_caps') {
       await read(name);
       if (args.p_brand !== 'fixture' || args.p_actor !== workspaceOwner) return { data: null, error: null };
@@ -406,7 +414,8 @@ walletRecharge.dependencies = () => ({
       ['/credit-balance', 'read_customer_credit_balance', 'balance', 'totalAvailableCredits', '1.251'],
       ['/credit-usage?from=2026-12-06&to=2026-12-07', 'read_customer_credit_usage', 'usage', 'consumedCredits', '0.159'],
       ['/credit-spending', 'read_customer_credit_spending', 'spending', 'period', null],
-      ['/credit-history', 'read_customer_credit_billing_history', null, 'entries', undefined]
+      ['/credit-history', 'read_customer_credit_billing_history', null, 'entries', undefined],
+      ['/credit-notifications', 'read_customer_credit_notifications', 'notifications', 'usage', true]
     ];
     const creditRead = (path, actor, workspace='fixture') => fetch(url + '/wallet/' + workspace + path, {
       headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.84' }, signal: AbortSignal.timeout(5000)
@@ -452,6 +461,28 @@ walletRecharge.dependencies = () => ({
       assert.equal((await creditRead('/credit-usage?from=2026-12-06&from=2026-12-07&to=2026-12-07','successor')).status,400);
       assert.equal((await creditRead('/credit-history?cursor=malformed','successor')).status,400);
       assert.equal((await creditRead('/credit-history?cursor=malformed&cursor=duplicate','successor')).status,400);
+      const saveNotifications=(actor,payload)=>fetch(url+'/wallet/fixture/credit-notifications',{
+        method:'PUT',headers:{'x-test-user':actor,'x-forwarded-for':'192.0.2.86','content-type':'application/json'},
+        body:JSON.stringify(payload),signal:AbortSignal.timeout(5000)
+      });
+      assert.equal((await saveNotifications('successor',{usage:'false',payments:true})).status,400);
+      const preferences={usage:false,payments:true};
+      const savedNotifications=await saveNotifications('successor',preferences);
+      assert.equal(savedNotifications.status,200);
+      assert.equal(savedNotifications.headers.get('cache-control'),'private, no-store');
+      assert.deepEqual((await savedNotifications.json()).notifications,{...preferences,events:[]});
+      pendingRead={name:'update_customer_credit_notifications',entered:Promise.withResolvers(),release:Promise.withResolvers()};
+      const changedOwner=saveNotifications('successor',preferences);
+      try {
+        await Promise.race([pendingRead.entered.promise,changedOwner.then(response=>{
+          throw new Error('Preference request ended before ownership changed: '+response.status);
+        })]);
+        workspaceOwner='payer';
+      } finally {
+        pendingRead.release.resolve();
+        pendingRead=null;
+      }
+      assert.equal((await changedOwner).status,403);
     } finally {
       Object.assign(process.env,{NODE_ENV:'test',SUPABASE_URL:restoreDatabase});
       delete process.env.CREDIT_BILLING_OFFER_TEST_ENABLED;

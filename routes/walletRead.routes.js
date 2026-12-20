@@ -79,4 +79,19 @@ router.get('/:brandId/credit-history/invoices/:invoiceId',requireCreditRead,requ
   return res.status(503).json({message:'Could not verify this invoice. Try again shortly.'});
  }
 });
+function creditNotificationRoute(operation){
+ return async(req,res)=>{
+  try{return res.json({notifications:await operation({
+   brandId:req.params.brandId,userId:req.auth.userId,usage:req.body?.usage,payments:req.body?.payments
+  })});}
+  catch(error){
+   if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+   if(error.message==='subscription_not_found')return res.sendStatus(404);
+   if(error.message==='invalid_credit_notification_preferences')return res.sendStatus(400);
+   return res.status(503).json({message:'Credit notifications are unavailable.'});
+  }
+ };
+}
+router.get('/:brandId/credit-notifications',requireCreditRead,requireBillingOwner,creditNotificationRoute(wallet.creditNotifications));
+router.put('/:brandId/credit-notifications',requireCreditRead,requireBillingOwner,creditNotificationRoute(wallet.updateCreditNotifications));
 module.exports=router;

@@ -8,7 +8,7 @@ const express = require('express');
 const { Webhook } = require('standardwebhooks');
 const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
 const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
-const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG } =
+const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT, CREDIT_ALERT_SUBJECT, WALLET_ALERT_EVENT_TAG } =
   require('../services/walletAlertEmail.service');
 
 const env = {
@@ -154,6 +154,12 @@ async function verifyDeliveryWebhook() {
     }]);
     assert.equal(await post({ payload: { ...walletTagged, data: { ...walletTagged.data,
       tags: { [WALLET_ALERT_EVENT_TAG]: 'invalid' } } } }), 400);
+    const creditTagged = { ...walletTagged, data: { ...walletTagged.data, subject: CREDIT_ALERT_SUBJECT } };
+    assert.equal(await post({ payload: creditTagged }), 200);
+    assert.equal(calls.at(-1)[0], 'record_tagged_wallet_alert_delivery');
+    const deliveries = calls.length;
+    assert.equal(await post({ payload: { ...event, data: { ...event.data, subject: CREDIT_ALERT_SUBJECT } } }), 200);
+    assert.equal(calls.length, deliveries, 'new credit confirmations require the durable alert tag');
     for (const [kind, subject] of [
       ['workspace', 'Teviq Staging · Workspace invitation'],
       ['platform', 'Teviq Staging · Platform staff invitation']
@@ -170,7 +176,7 @@ async function verifyDeliveryWebhook() {
     }
     webhookEnv.NODE_ENV = 'production';
     assert.equal(await post(), 503);
-    assert.equal(calls.length, used + 6);
+    assert.equal(calls.length, used + 7);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }
@@ -310,6 +316,25 @@ async function main() {
   const legacy = harness({ preparation: 'prepared_legacy' });
   await legacy.worker.drain();
   assert.equal(legacy.calls.find(call => call.name === 'send').body.tags, undefined);
+
+  for (const [kind,threshold,copy] of [
+    ['credit_included_usage',75,/75% of your included credits/],
+    ['credit_included_usage',90,/90% of your included credits/],
+    ['credit_included_usage',100,/100% of your included credits/],
+    ['credit_exhausted',null,/AI credits are exhausted/],
+    ['credit_daily_cap',null,/daily spending limit for purchased credits/],
+    ['credit_cycle_cap',null,/billing-cycle spending limit for purchased credits/],
+    ['credit_shortfall',null,/needed more credits/],
+    ['credit_recharge_paid',null,/recharge payment was verified and credits were added/]
+  ]) {
+    const notices = harness({ notification: { ...alert, kind, threshold_percent: threshold } });
+    await notices.worker.drain();
+    const message = notices.calls.find(call => call.name === 'send').body;
+    assert.equal(message.subject,CREDIT_ALERT_SUBJECT);
+    assert.match(message.text,copy);
+    assert.doesNotMatch(JSON.stringify(message),/token|owner@example\.com/i);
+    assert.deepEqual(message.tags,[{name:WALLET_ALERT_EVENT_TAG,value:alert.alert_id}]);
+  }
 
   for (const options of [
     { user: { ...verifiedUser, primaryEmailAddressId: 'unknown' } },

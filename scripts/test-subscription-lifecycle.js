@@ -1998,6 +1998,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261220210000_read_credit_cycle_spending.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220220000_read_credit_billing_history.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-cycle-spending.sql','utf8'));
+ for(const name of ['20261217202834_record_wallet_alert_delivery_evidence.sql',
+   '20261220040135_bind_wallet_alert_provider_receipts.sql','20261220223000_credit_wallet_notifications.sql']) {
+   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ }
+ await db.exec(fs.readFileSync('scripts/test-credit-notifications.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
@@ -2007,6 +2012,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
  console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
  console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
+ console.log('PASS credit notifications preserve threshold, exhaustion, opt-out and verified recharge evidence');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

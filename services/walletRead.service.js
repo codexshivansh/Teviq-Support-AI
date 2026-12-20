@@ -79,4 +79,12 @@ async function creditBillingHistory({brandId,userId,cursor},deps=dependencies())
  return {entries,next:snapshot.entries.length>25
   ? Buffer.from(JSON.stringify([last.occurredAt,last.id])).toString('base64url') : null};
 }
-module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending,creditBillingHistory};
+async function creditNotifications(target,deps=dependencies()){
+ return readOwnerCredits(target,'read_customer_credit_notifications',{},deps);
+}
+async function updateCreditNotifications({brandId,userId,usage,payments},deps=dependencies()){
+ if(typeof usage!=='boolean'||typeof payments!=='boolean')throw new Error('invalid_credit_notification_preferences');
+ return readOwnerCredits({brandId,userId},'update_customer_credit_notifications',{p_usage:usage,p_payments:payments},deps);
+}
+module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending,creditBillingHistory,
+ creditNotifications,updateCreditNotifications};
