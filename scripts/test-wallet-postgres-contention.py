@@ -1,5 +1,6 @@
 """Exercise funded wallet reservations on disposable, real PostgreSQL connections."""
 import concurrent.futures
+import json
 import subprocess
 import tempfile
 import threading
@@ -464,6 +465,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             values(gen_random_uuid(),'quantity-checkout','credit-subscription-inr-v1','quantity-owner',now()+interval '1 day');""")
         for name in ('20261208013724_record_verified_wallet_refunds.sql',
                      '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
+                     '20261217210314_close_uncredited_manual_wallet_refunds.sql',
+                     '20261217211248_fence_uncredited_refund_payment_evidence.sql',
                      '20261218205000_reserve_workspace_owner_recharge.sql',
                      '20261220173500_bind_manual_recharge_credit_units.sql'):
             migration(name)
@@ -508,6 +511,18 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         earlier_lot = buy_units('EarlierLot')
         migration('20261220175000_reserve_and_settle_purchased_credit_units.sql')
         newer_lot = buy_units('NewerLot')
+        sql("""alter table billing_subscriptions add column currency text not null default 'INR';
+          alter table billing_subscription_payments add column provider_paid_at timestamptz,
+            add column created_at timestamptz not null default now(),add column amount_paise integer default 99900;""")
+        migration('20261220180000_project_customer_credit_balance_and_usage.sql')
+
+        def customer_balance(brand='quantity-checkout', actor='quantity-owner'):
+            return sql(f"select read_customer_credit_balance('{brand}','{actor}')")
+
+        def customer_usage(brand='quantity-checkout', actor='quantity-owner', days=7):
+            return sql("select read_customer_credit_usage("
+                       f"'{brand}','{actor}',(now() at time zone 'Asia/Kolkata')::date-{days - 1},"
+                       "(now() at time zone 'Asia/Kolkata')::date)")
 
         def lot_balance(identity):
             return sql(f"select available_units||':'||held_units from ai_purchased_credit_lots where recharge_id='{identity}'")
@@ -551,6 +566,17 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                    f"where reservation_id='{concurrent_hold}'") == '2:0'
         assert sql(f"select returned_credit_units from ai_usage_funding_corrections "
                    f"where source_reservation_id='{earlier_hold}'") == '150'
+        overview = json.loads(customer_balance())
+        assert overview['mode'] == 'paid'
+        assert overview['totalAvailableCredits'] == '1000.35'
+        assert overview['includedCredits']['used'] == '0.65'
+        assert overview['purchasedCredits']['available'] == '1000'
+        assert any(row['kind'] == 'subscription' and row['amount_paise'] == '99900' for row in overview['billingHistory'])
+        assert any(row['kind'] == 'recharge' and row['status'] == 'refunded' for row in overview['billingHistory'])
+        assert customer_balance(actor='owner-b') == customer_usage(actor='owner-b') == ''
+        assert customer_balance(brand='a',actor='owner-a') == ''
+        assert sql("select has_function_privilege('authenticated','read_customer_credit_balance(text,text)','execute')") == 'f'
+        assert sql("select has_function_privilege('authenticated','read_customer_credit_usage(text,text,date,date)','execute')") == 'f'
 
         assert sql("select set_ai_spending_caps('quantity-checkout',1,1,'Asia/Kolkata')") == ''
         cap_denied, state = reserve_quantity('instagram',351)
@@ -573,6 +599,13 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                            f"'{earlier_lot}','quantity-checkout','order_EarlierLot','pay_EarlierLot','INR',11741,"
                            "'quantity-operator')")
         assert sql(reverse_earlier) == 'insufficient_available_credit'
+        during_review = json.loads(customer_balance())
+        assert during_review['totalAvailableCredits'] == '0'
+        assert during_review['reservedCredits'] == '600'
+        assert during_review['purchasedCredits'] == {
+            'available':'0','reserved':'599.65','onHold':'400.35','retained':'0'
+        }
+        assert json.loads(customer_usage())['pendingRequests'] == 1
         assert sql(f"select settle_funded_ai_usage('{winning_hold}',400,1,401)") == 'settled'
         assert sql(f"select settle_funded_ai_usage('{winning_hold}',400,1,401)") == 'already_settled'
         assert lot_balance(earlier_lot) == '499949:0'
@@ -586,6 +619,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select count(*) from ai_credit_ledger where brand_id='quantity-checkout'") == '0'
         assert sql("select has_table_privilege('authenticated','ai_purchased_credit_lots','select')") == 'f'
         assert sql("select has_table_privilege('service_role','ai_purchased_credit_usage_movements','update')") == 'f'
+        usage = json.loads(customer_usage())
+        assert usage['consumedCredits'] == '1.051'
+        assert usage['includedCredits'] == '1' and usage['purchasedCredits'] == '0.051'
+        assert usage['completedRequests'] == 3 and usage['pendingRequests'] == 0
+        assert usage['daily'][0]['credits'] == '1.051'
+        assert 'tokens' not in customer_usage().lower() and 'pay_' not in customer_balance()
         print('PASS purchased-credit FIFO, 12 concurrent funding attempts, settlement, correction, caps and spent or held refund fencing')
 
         sql("""insert into brands(id) values('quantity-grace');
@@ -606,6 +645,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
           from billing_subscriptions where brand_id='quantity-grace';""")
         grace_lot = buy_units('GraceLot', 'quantity-grace')
         assert sql("select billing_automated_channel_access('quantity-grace','instagram',199)") == 'allowed'
+        assert json.loads(customer_balance(brand='quantity-grace'))['mode'] == 'grace'
+        assert json.loads(customer_usage(brand='quantity-grace'))['completedRequests'] == 0
         grace_hold, state = reserve_quantity('instagram',100,'quantity-grace')
         assert state == 'allowed'
         assert sql(f"select included_reserved||':'||purchased_units_reserved from ai_wallet_reservations "
@@ -619,6 +660,13 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert state == 'paid_access_inactive'
         assert sql(f"select count(*) from ai_usage_events where id='{expired_hold}'") == '0'
         assert lot_balance(grace_lot) == '499993:0'
+        expired_overview = json.loads(customer_balance(brand='quantity-grace'))
+        assert expired_overview['totalAvailableCredits'] == '0'
+        assert expired_overview['purchasedCredits']['retained'] == '499.993'
         print('PASS grace funds service using purchased units only and preserves leftovers at expiry')
+    except subprocess.CalledProcessError as error:
+        if error.stderr:
+            print(error.stderr)
+        raise
     finally:
         command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')

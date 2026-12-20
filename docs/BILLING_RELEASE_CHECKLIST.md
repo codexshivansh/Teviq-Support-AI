@@ -1,6 +1,6 @@
 # Credit Billing Release Checklist
 
-**Production status: NO-GO.** The offer preview and quantity order are confined to separate staging controls. The quantity order flag remains off while balance views, trial terms, provider mapping and hosted sandbox verification are pending. Full acceptance and founder authorization are required before a release.
+**Production status: NO-GO.** The offer preview and quantity order are confined to separate staging controls. The quantity order flag remains off while trial terms, provider mapping and hosted sandbox verification are pending. Balance views have local evidence. Full acceptance and founder authorization are required before a release.
 
 - Confirm added credit price, trial allowance, paid credit validity, refund and rollover rules, and affected customer terms. Approve any new production mandate activation separately.
 - Prove idempotent payment-bound renewal and recharge, integer credit accounting and tenant isolation. Verify ambiguous provider results, refund and dispute races, old mandate handling, spending caps and unfunded AI prevention in isolated staging.

@@ -8,6 +8,8 @@ The first staging inventory found 14 legacy subscription records across Starter,
 
 `20261220175000` initializes purchased lots only from the new payment journal. It leaves legacy subpaise balances and completed reservations intact. The cutover rehearsal must compare lot quantities, review holds, per-lot allocations and usage movements before enabling order intake. `20261220175500` adds the paid allowance for `credit-subscription-inr-v1` through the verified invoice path. Both migrations have local test evidence and remain unapplied to hosted staging.
 
+`20261220180000` adds read-only customer projections for the single plan. Schema verification, workspace-owner read tests and balance reconciliation were run locally. Hosted staging has yet to receive this migration.
+
 1. Inventory contract versions, paid coverage, signed payment receipts, old mandates, owner evidence, unsettled usage and legacy balances by workspace. Flag divergent evidence for review. Obtain approval for affected customer contracts before any commercial migration.
 2. Rehearse additive schemas and versioned offer activation with fixtures. Keep existing provider and accounting records intact. Plan conversions using exact source references and preserved value. Treat a source amount that cannot be represented losslessly as an explicit remainder or review item. Deduplicate each conversion by workspace and legacy entry or balance snapshot.
 3. Change funding mode only within the workspace's accounting transaction at the approved boundary. Fence new old-model reservations and in-flight payment or refund activity with the existing workspace locks. Keep reconciling those records under their original terms. Separate reversible feature disablement from financial recovery.

@@ -29,4 +29,27 @@ router.get('/:brandId/analytics',requireBillingOwner,async(req,res)=>{
   return res.status(503).json({message:'Usage analytics are unavailable. Try a shorter range.'});
  }
 });
+const requireCreditRead=(req,res,next)=>{
+ res.set('Cache-Control','private, no-store');
+ if(!wallet.creditReadEnabled())return res.status(503).json({message:'Credit details are unavailable.'});
+ next();
+};
+router.get('/:brandId/credit-balance',requireCreditRead,requireBillingOwner,async(req,res)=>{
+ try{return res.json({balance:await wallet.creditBalance({brandId:req.params.brandId,userId:req.auth.userId})});}
+ catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  if(error.message==='subscription_not_found')return res.sendStatus(404);
+  return res.status(503).json({message:'Could not load credit balance.'});
+ }
+});
+router.get('/:brandId/credit-usage',requireCreditRead,requireBillingOwner,async(req,res)=>{
+ try{return res.json({usage:await wallet.creditUsage({brandId:req.params.brandId,userId:req.auth.userId,
+  from:req.query.from,to:req.query.to})});}
+ catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  if(error.message==='subscription_not_found')return res.sendStatus(404);
+  if(error.message==='invalid_date_range')return res.status(400).json({message:'Choose a valid range of up to 93 days.'});
+  return res.status(503).json({message:'Credit usage is unavailable.'});
+ }
+});
 module.exports=router;
