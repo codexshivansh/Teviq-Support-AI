@@ -4,8 +4,7 @@ const { join } = require("node:path");
 const { parse } = require("dotenv");
 const { isBillingTestDatabaseConfigured } = require("../config/env");
 
-function stagingConnection() {
-  const env = parse(readFileSync(join(__dirname, "../.env.staging")));
+function stagingConnection(env = parse(readFileSync(join(__dirname, "../.env.staging")))) {
   const project = "eqhuiejxacgjmgrbubgw";
   if (!isBillingTestDatabaseConfigured(env) || new URL(env.SUPABASE_URL).origin !== `https://${project}.supabase.co`) {
     throw new Error("The isolated Teviq staging project is required.");

@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { checkStagingOwnerReadiness } = require("./check-staging-owner-readiness");
+const { provisionStagingOwner } = require("./provision-staging-platform-owner");
 
 const ownerId = "user_OwnerReadinessFixture";
 const primaryEmail = "owner@example.invalid";
@@ -54,6 +55,51 @@ const run = (provider, options = {}) => checkStagingOwnerReadiness({
   env, ownerId, primaryEmail, request: provider.request, ...options
 });
 
+async function verifyProvisioningGuards() {
+  const calls = [];
+  const input = {
+    env: { ...env, DATABASE_URL: "postgresql://postgres:fixture@db.eqhuiejxacgjmgrbubgw.supabase.co/postgres" },
+    ownerId, primaryEmail, verifiedBy: "verified-operator", approvalRef: "TEVIQ-G2-01-fixture",
+    caFile: __filename,
+    preflight: async ({ ownerId: subject, primaryEmail: email }) => {
+      assert.equal(subject, ownerId);
+      assert.equal(email, primaryEmail);
+      calls.push("preflight");
+      return { mfaEnrolled: true };
+    },
+    run: (command, args, options) => {
+      assert.equal(command, "psql");
+      assert.ok(args.includes("ON_ERROR_STOP=1"));
+      assert.equal(options.env.PGSSLROOTCERT, __filename);
+      assert.equal(options.env.PGSSLMODE, "verify-full");
+      assert.equal(options.env.TEVIQ_BOOTSTRAP_OWNER, ownerId);
+      assert.equal(options.env.TEVIQ_BOOTSTRAP_VERIFIER, "verified-operator");
+      assert.equal(options.env.TEVIQ_BOOTSTRAP_APPROVAL, "TEVIQ-G2-01-fixture");
+      assert.ok(!options.input.includes(primaryEmail));
+      assert.ok(!options.input.includes(ownerId));
+      calls.push(options.input.trimEnd().split("\n").at(-1));
+      return { status: 0, stdout: "inserted\n" };
+    }
+  };
+  assert.equal(await provisionStagingOwner(input), "rehearsal-rolled-back");
+  assert.equal(await provisionStagingOwner({ ...input, apply: true }), "provisioned");
+  assert.deepEqual(calls, ["preflight", "rollback;", "preflight", "commit;"]);
+  const mustNotWrite = () => assert.fail("Must reject before running psql.");
+  await assert.rejects(provisionStagingOwner({ ...input, approvalRef: "", run: mustNotWrite }), /ownership evidence/);
+  await assert.rejects(provisionStagingOwner({ ...input, caFile: "", run: mustNotWrite }), /root certificate/);
+  await assert.rejects(provisionStagingOwner({ ...input, env: { ...input.env,
+    DATABASE_URL: "postgresql://postgres:fixture@db.differentproject.supabase.co/postgres"
+  }, run: mustNotWrite }), /isolated staging project/);
+  await assert.rejects(provisionStagingOwner({ ...input, preflight: async () => ({ mfaEnrolled: false }),
+    run: mustNotWrite }), /enroll MFA/);
+  await assert.rejects(provisionStagingOwner({ ...input, run: () => ({ status: 2,
+    stdout: "inserted\n", stderr: "internal credential detail" }) }), /could not be confirmed/);
+  await assert.rejects(provisionStagingOwner({ ...input, run: () => ({ status: 0,
+    stdout: "platform-membership-exists\n" }) }), /protected transfer process/);
+  assert.equal(await provisionStagingOwner({ ...input, run: () => ({ status: 0,
+    stdout: "already-provisioned\n" }) }), "already-provisioned");
+}
+
 async function main() {
   const ready = fixture({ workspace: [{ id: "teviq" }], claim: [{ owner_user_id: ownerId }],
     membership: [{ role: "platform_owner", status: "active" }] });
@@ -83,6 +129,8 @@ async function main() {
   const wrongEnvironment = fixture();
   await assert.rejects(run(wrongEnvironment, { env: { ...env, CLERK_SECRET_KEY: "sk_live_Fixture" } }), /isolated Supabase/);
   assert.deepEqual(wrongEnvironment.requests, []);
+  await verifyProvisioningGuards();
+  console.log("PASS staging owner provisioning guards, rehearsal, exact retry and approved apply.");
   console.log("PASS staging owner readiness validates exact verified primary email, MFA, workspace claim and isolation through read-only calls.");
 }
 
