@@ -294,12 +294,59 @@ async function verifyBillingOwnerRevocation() {
   assert.deepEqual(initialBalance, { availableSubpaise: '125000000', reservedSubpaise: '0' });
 
   const { page } = owner;
+  const walletUrl = backend + '/api/wallet/' + brand;
+  const stubRecharge = {
+    id: 'controlled-recharge', orderId: 'order_controlled', netPaise: 10000, taxPaise: 1800,
+    totalPaise: 11800, taxBps: 1800, currency: 'INR'
+  };
+  const checkoutReads = [];
+  const providerCalls = [];
+  await page.addInitScript(() => {
+    window.checkoutActivity = { opened: 0, closed: 0 };
+    window.Razorpay = class {
+      constructor(options) { window.qaCheckoutOptions = options; }
+      open() { window.checkoutActivity.opened++; }
+      close() {
+        window.checkoutActivity.closed++;
+        window.qaCheckoutOptions.modal.ondismiss();
+      }
+    };
+  });
+  await page.route(url => /(^|\.)razorpay\.com$/.test(url.hostname), route => {
+    providerCalls.push(route.request().method());
+    return route.abort();
+  });
+  await page.route(walletUrl + '/summary', async route => {
+    const response = await route.fetch();
+    if (!response.ok()) return route.fulfill({ response });
+    const data = await response.json();
+    return route.fulfill({ response, json: { wallet: { ...data.wallet, manualRechargeAvailable: true } } });
+  });
+  await page.route(url => url.href.startsWith(walletUrl + '/quote?') ||
+    url.href === walletUrl + '/recharges' || url.href.startsWith(walletUrl + '/recharges/'), route => {
+    const path = new URL(route.request().url());
+    const method = route.request().method();
+    const headers = { 'access-control-allow-origin': origin };
+    if (method === 'OPTIONS') return route.fulfill({ status: 204, headers: {
+      ...headers, 'access-control-allow-methods': 'GET, POST', 'access-control-allow-headers': 'authorization, content-type'
+    } });
+    if (method === 'GET' && path.pathname.endsWith('/quote')) return route.fulfill({ headers, json: { quote: stubRecharge } });
+    if (method === 'POST' && path.pathname.endsWith('/recharges')) {
+      checkoutReads.push('create');
+      return route.fulfill({ headers, json: { recharge: stubRecharge, keyId: 'rzp_test_controlled' } });
+    }
+    checkoutReads.push('unexpected');
+    return route.abort();
+  });
   await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
   await page.goto(origin + '/billing');
   const balanceOn = browserPage => browserPage.getByText('Available prepaid credit', { exact: true })
     .locator('..').getByText('₹125.000000', { exact: true });
   const balance = balanceOn(page);
   await balance.waitFor();
+  await page.getByRole('button', { name: 'Get total', exact: true }).click();
+  await page.getByRole('button', { name: 'Continue to Razorpay test checkout', exact: true }).click();
+  await page.waitForFunction(() => window.checkoutActivity?.opened === 1);
   const heldDirectory = Promise.withResolvers();
   await page.route(backend + '/api/workspace-team', async route => {
     await heldDirectory.promise;
@@ -325,6 +372,8 @@ async function verifyBillingOwnerRevocation() {
     await page.getByRole('button', { name: 'Check billing access again', exact: true }).waitFor();
     assert.equal(await balance.count(), 0);
     assert.equal(await page.evaluate(() => window.Clerk.session.id), owner.sid);
+    await page.evaluate(() => window.qaCheckoutOptions.handler());
+    assert.deepEqual(await page.evaluate(() => window.checkoutActivity), { opened: 1, closed: 1 });
 
     for (const suffix of ['', '/payments', '/spending-caps', '/renewal', '/renewal/recovery',
       '/plan-change-quote?targetPlanId=standard-test-v1']) {
@@ -377,9 +426,14 @@ async function verifyBillingOwnerRevocation() {
     assert.equal(capResponse.headers()['cache-control'], 'private, no-store');
     await admin.page.getByRole('status').filter({ hasText: 'Spending limits saved.' }).waitFor();
     const caps = (await (await billing(admin, '/spending-caps')).json()).spendingCaps;
+    assert.deepEqual(checkoutReads, ['create']);
+    assert.deepEqual(providerCalls, []);
     assert.equal(String(caps.daily_cap_subpaise), '0');
     assert.equal(String(caps.cycle_cap_subpaise), '1234567');
     sql(`do $$ begin
+      if exists (select 1 from public.ai_wallet_recharges where brand_id='${brand}') then
+        raise exception 'The controlled checkout created a real recharge';
+      end if;
       if not exists (select 1 from public.billing_subscriptions where id='${subscription}' and owner_user_id='${billingActor}')
         or (select count(*) from public.ai_credit_ledger where brand_id='${brand}' and amount_subpaise=125000000) <> 1
         or (select count(*) from public.ai_spending_policy_audit where brand_id='${brand}') <> 1
@@ -391,7 +445,7 @@ async function verifyBillingOwnerRevocation() {
   } finally {
     heldDirectory.resolve();
   }
-  console.log('PASS hosted owner billing concealment, successor spending caps and audit, exact wallet continuity and original payer attribution.');
+  console.log('PASS hosted owner billing concealment, controlled wallet checkout close, successor spending caps and audit, exact wallet continuity and original payer attribution.');
 }
 
 async function verifyBillingRetentionOwner() {
