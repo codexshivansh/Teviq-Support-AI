@@ -4,6 +4,7 @@ const {requireWorkspacePermission}=require('../middleware/workspacePermission.mi
 const requireBillingOwner=requireWorkspacePermission('billing.owner');
 const wallet=require('../services/walletRead.service');
 const analytics=require('../services/walletAnalytics.service');
+const {readCreditInvoice}=require('../services/creditInvoiceRead.service');
 router.use((req,res,next)=>{
  if(!wallet.enabled())return res.status(503).json({message:'Wallet summary is unavailable.'});
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
@@ -58,6 +59,24 @@ router.get('/:brandId/credit-spending',requireCreditRead,requireBillingOwner,asy
   if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
   if(error.message==='subscription_not_found')return res.sendStatus(404);
   return res.status(503).json({message:'Billing spending is unavailable.'});
+ }
+});
+router.get('/:brandId/credit-history',requireCreditRead,requireBillingOwner,async(req,res)=>{
+ try{return res.json(await wallet.creditBillingHistory({brandId:req.params.brandId,userId:req.auth.userId,cursor:req.query.cursor}));}
+ catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  if(error.message==='subscription_not_found')return res.sendStatus(404);
+  if(error.message==='invalid_history_cursor')return res.status(400).json({error:'invalid_history_cursor'});
+  return res.status(503).json({message:'Credit billing history is unavailable.'});
+ }
+});
+router.get('/:brandId/credit-history/invoices/:invoiceId',requireCreditRead,requireBillingOwner,async(req,res)=>{
+ try{return res.json(await readCreditInvoice({brandId:req.params.brandId,userId:req.auth.userId},req.params.invoiceId));}
+ catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  if(error.message==='invalid_invoice'||error.message==='invoice_not_available')return res.sendStatus(404);
+  if(error.message==='invoice_details_changed')return res.status(409).json({error:'invoice_details_changed'});
+  return res.status(503).json({message:'Could not verify this invoice. Try again shortly.'});
  }
 });
 module.exports=router;

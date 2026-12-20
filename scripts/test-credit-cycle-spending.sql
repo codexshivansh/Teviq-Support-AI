@@ -21,6 +21,8 @@ declare
   previous_payment text := 'pay_Previous'||tag;
   provider text := 'sub_Spending'||tag;
   report jsonb;
+  first_page jsonb;
+  second_page jsonb;
 begin
   if has_function_privilege('anon','public.read_customer_credit_spending(text,text)','execute')
     or has_function_privilege('authenticated','public.read_customer_credit_spending(text,text)','execute') then
@@ -110,6 +112,40 @@ begin
     or public.read_customer_credit_spending(brand,foreign_owner_id) is not null
     or public.read_customer_credit_spending(brand,owner_id||'Admin') is not null then
     raise exception 'Paid credit spending does not reconcile to verified, owner-scoped records: %',report;
+  end if;
+  reset role;
+
+  if has_function_privilege('anon','public.read_customer_credit_billing_history(text,text,timestamptz,text)','execute')
+    or has_function_privilege('authenticated','public.read_customer_credit_billing_history(text,text,timestamptz,text)','execute') then
+    raise exception 'Credit history RPC must be service-only';
+  end if;
+  set local role service_role;
+  report := public.read_customer_credit_billing_history(brand,owner_id,null,null)->'entries';
+  if jsonb_array_length(report)<>13
+    or not report @> jsonb_build_array(jsonb_build_object('kind','subscription','status','paid',
+      'invoiceId','inv_Cycle'||tag,'amountMinor','99900'))
+    or not report @> '[{"kind":"manual_recharge","status":"paid","credits":"500","amountMinor":"11800","taxMinor":"1800"},
+      {"kind":"manual_recharge","status":"pending","amountMinor":"10300"},{"kind":"auto_recharge","status":"paid","amountMinor":"11800"},
+      {"kind":"uncredited_recharge_refund","status":"refunded","amountMinor":"10500"},
+      {"kind":"auto_recharge_refund","status":"refunded","amountMinor":"250"}]'::jsonb
+    or public.read_customer_credit_billing_history(brand,foreign_owner_id,null,null) is not null
+    or public.read_customer_credit_billing_history(brand,owner_id||'Admin',null,null) is not null then
+    raise exception 'Owner billing history omitted, duplicated or misclassified scoped records: %',report;
+  end if;
+  reset role;
+
+  insert into public.ai_wallet_refund_events(provider_refund_id,recharge_id,provider_payment_id,amount_paise,currency,recorded_at)
+    select 'rfnd_Page'||n||tag,current_recharge,'pay_Manual'||tag,1,'INR',cycle_start+interval '2.000001 hours'
+    from generate_series(1,26) n;
+  set local role service_role;
+  first_page := public.read_customer_credit_billing_history(brand,owner_id,null,null)->'entries';
+  second_page := public.read_customer_credit_billing_history(brand,owner_id,
+    (first_page->24->>'occurredAt')::timestamptz,first_page->24->>'id')->'entries';
+  if jsonb_array_length(first_page)<>26 or jsonb_array_length(second_page)<>14
+    or first_page->25->>'id' is distinct from second_page->0->>'id'
+    or exists (select from jsonb_array_elements(first_page-25) a
+      join jsonb_array_elements(second_page) b on a->>'id'=b->>'id') then
+    raise exception 'Credit billing history pagination lost rows at a same-timestamp boundary';
   end if;
   reset role;
 

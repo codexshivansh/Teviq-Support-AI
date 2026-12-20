@@ -1996,6 +1996,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  }
  await db.exec(fs.readFileSync('scripts/test-credit-conversation-analytics.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220210000_read_credit_cycle_spending.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220220000_read_credit_billing_history.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-cycle-spending.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
@@ -2005,6 +2006,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS isolated credit trial eligibility, immutable allowance, exact schedule and replay-safe allocation');
  console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
  console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
+ console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

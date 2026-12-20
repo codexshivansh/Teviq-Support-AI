@@ -55,4 +55,28 @@ async function creditUsage({brandId,userId,from,to},deps=dependencies()){
 async function creditSpending(target,deps=dependencies()){
  return readOwnerCredits(target,'read_customer_credit_spending',{},deps);
 }
-module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending};
+function readHistoryCursor(cursor){
+ if(cursor===undefined)return {p_before_at:null,p_before_id:null};
+ if(typeof cursor!=='string'||!/^[-_A-Za-z0-9]{1,384}$/.test(cursor))throw new Error('invalid_history_cursor');
+ try{
+  const [time,id,...extra]=JSON.parse(Buffer.from(cursor,'base64url').toString('utf8'));
+  if(extra.length||typeof time!=='string'||typeof id!=='string'||
+   !/^[1-9]\d{3}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/.test(time)||
+   !Number.isFinite(Date.parse(time))||!/^[-_A-Za-z0-9:]{1,192}$/.test(id))throw new Error('invalid_history_cursor');
+  return {p_before_at:time,p_before_id:id};
+ }catch{throw new Error('invalid_history_cursor');}
+}
+async function creditBillingHistory({brandId,userId,cursor},deps=dependencies()){
+ const params=readHistoryCursor(cursor);
+ let snapshot;
+ try{snapshot=await readOwnerCredits({brandId,userId},'read_customer_credit_billing_history',params,deps);}
+ catch(error){
+  if(params.p_before_at&&['22007','22008'].includes(error.code))throw new Error('invalid_history_cursor');
+  throw error;
+ }
+ const entries=snapshot.entries.slice(0,25);
+ const last=entries.at(-1);
+ return {entries,next:snapshot.entries.length>25
+  ? Buffer.from(JSON.stringify([last.occurredAt,last.id])).toString('base64url') : null};
+}
+module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending,creditBillingHistory};
