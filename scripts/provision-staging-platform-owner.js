@@ -1,10 +1,8 @@
-const { spawnSync } = require('node:child_process');
-const { readFileSync, statSync } = require('node:fs');
-const { join, resolve } = require('node:path');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const { parseArgs } = require('node:util');
 const { parse } = require('dotenv');
-const { checkStagingOwnerReadiness } = require('./check-staging-owner-readiness');
-const { stagingConnection } = require('./test-staging-team-sql');
+const { requireApprovalReference, runVerifiedStagingOwnerTransaction } = require('./lib/staging-owner-operator');
 
 function bootstrapTransaction(apply) {
   return `
@@ -38,36 +36,14 @@ ${apply ? 'commit' : 'rollback'};
 }
 
 async function provisionStagingOwner({ env, ownerId, primaryEmail, verifiedBy, approvalRef, caFile, apply = false,
-  preflight = checkStagingOwnerReadiness, run = spawnSync }) {
-  const auditReference = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,159}$/;
-  if (!auditReference.test(verifiedBy || '') || !auditReference.test(approvalRef || '')) {
-    throw new Error('Supply the approved verifier and private ownership evidence reference.');
-  }
+  preflight, run }) {
+  requireApprovalReference(verifiedBy);
+  requireApprovalReference(approvalRef);
   if (typeof apply !== 'boolean') throw new Error('Invalid provisioning mode.');
-  if (!caFile || !statSync(caFile, { throwIfNoEntry: false })?.isFile()) {
-    throw new Error('Supply the isolated Supabase server root certificate file.');
-  }
-  const connection = stagingConnection(env);
-  const identity = await preflight({ env, ownerId, primaryEmail });
-  if (!identity.mfaEnrolled) throw new Error('The approved Clerk subject must enroll MFA before provisioning.');
-  const result = run('psql', ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1'], {
-    input: bootstrapTransaction(apply),
-    encoding: 'utf8',
-    timeout: 30000,
-    env: {
-      ...connection,
-      PGSSLMODE: 'verify-full',
-      PGSSLROOTCERT: resolve(caFile),
-      TEVIQ_BOOTSTRAP_OWNER: ownerId,
-      TEVIQ_BOOTSTRAP_VERIFIER: verifiedBy,
-      TEVIQ_BOOTSTRAP_APPROVAL: approvalRef
-    }
+  const outcome = await runVerifiedStagingOwnerTransaction({
+    env, ownerId, primaryEmail, caFile, input: bootstrapTransaction(apply), preflight, run,
+    parameters: { TEVIQ_BOOTSTRAP_VERIFIER: verifiedBy, TEVIQ_BOOTSTRAP_APPROVAL: approvalRef }
   });
-  if (result.error?.code === 'ENOENT') throw new Error('Install psql on the operator workstation.');
-  if (result.status !== 0) {
-    throw new Error('Isolated database operation could not be confirmed. Check connectivity and the root certificate, then retry with the same approval record.');
-  }
-  const outcome = result.stdout?.trim();
   if (outcome === 'platform-membership-exists') {
     throw new Error('Platform membership already exists. Use the protected transfer process or obtain an operator review.');
   }

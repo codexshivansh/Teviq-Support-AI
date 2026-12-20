@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { checkStagingOwnerReadiness } = require("./check-staging-owner-readiness");
 const { provisionStagingOwner } = require("./provision-staging-platform-owner");
+const { provisionOfficialWorkspace } = require("./provision-staging-official-workspace");
 
 const ownerId = "user_OwnerReadinessFixture";
 const primaryEmail = "owner@example.invalid";
@@ -85,7 +86,7 @@ async function verifyProvisioningGuards() {
   assert.equal(await provisionStagingOwner({ ...input, apply: true }), "provisioned");
   assert.deepEqual(calls, ["preflight", "rollback;", "preflight", "commit;"]);
   const mustNotWrite = () => assert.fail("Must reject before running psql.");
-  await assert.rejects(provisionStagingOwner({ ...input, approvalRef: "", run: mustNotWrite }), /ownership evidence/);
+  await assert.rejects(provisionStagingOwner({ ...input, approvalRef: "", run: mustNotWrite }), /ownership approval reference/);
   await assert.rejects(provisionStagingOwner({ ...input, caFile: "", run: mustNotWrite }), /root certificate/);
   await assert.rejects(provisionStagingOwner({ ...input, env: { ...input.env,
     DATABASE_URL: "postgresql://postgres:fixture@db.differentproject.supabase.co/postgres"
@@ -98,6 +99,44 @@ async function verifyProvisioningGuards() {
     stdout: "platform-membership-exists\n" }) }), /protected transfer process/);
   assert.equal(await provisionStagingOwner({ ...input, run: () => ({ status: 0,
     stdout: "already-provisioned\n" }) }), "already-provisioned");
+}
+
+async function verifyOfficialWorkspaceGuards() {
+  const calls = [];
+  const input = {
+    env: { ...env, DATABASE_URL: "postgresql://postgres:fixture@db.eqhuiejxacgjmgrbubgw.supabase.co/postgres" },
+    ownerId, primaryEmail, approvalRef: "TEVIQ-G2-02-fixture", caFile: __filename,
+    preflight: async ({ ownerId: subject, primaryEmail: email }) => {
+      assert.equal(subject, ownerId);
+      assert.equal(email, primaryEmail);
+      calls.push("preflight");
+      return { mfaEnrolled: true };
+    },
+    run: (command, args, options) => {
+      assert.equal(command, "psql");
+      assert.ok(args.includes("ON_ERROR_STOP=1"));
+      assert.equal(options.env.PGSSLMODE, "verify-full");
+      assert.equal(options.env.PGSSLROOTCERT, __filename);
+      assert.equal(options.env.TEVIQ_BOOTSTRAP_OWNER, ownerId);
+      assert.match(options.input, /create_client_workspace\(:'owner_id', 'teviq'/);
+      assert.doesNotMatch(options.input, /platform_team_members|insert into public\.ai_trial_limits/);
+      assert.ok(!options.input.includes(primaryEmail));
+      calls.push(options.input.trimEnd().split("\n").at(-1));
+      return { status: 0, stdout: "teviq\n" };
+    }
+  };
+  assert.equal(await provisionOfficialWorkspace(input), "rehearsal-rolled-back");
+  assert.equal(await provisionOfficialWorkspace({ ...input, apply: true }), "provisioned");
+  assert.deepEqual(calls, ["preflight", "rollback;", "preflight", "commit;"]);
+  const skipDatabase = () => assert.fail("The operator must reject the input before running psql.");
+  await assert.rejects(provisionOfficialWorkspace({ ...input, approvalRef: "", run: skipDatabase }), /ownership approval reference/);
+  await assert.rejects(provisionOfficialWorkspace({ ...input, preflight: async () => ({ mfaEnrolled: false }),
+    run: skipDatabase }), /enroll MFA/);
+  const outcome = value => ({ ...input, run: () => ({ status: 0, stdout: value }) });
+  await assert.rejects(provisionOfficialWorkspace(outcome("workspace-conflict")), /different ownership or is inactive/);
+  await assert.rejects(provisionOfficialWorkspace(outcome("existing-provisioner")), /already provisioned a workspace/);
+  await assert.rejects(provisionOfficialWorkspace(outcome("orphaned-workspace-data")), /preexisting data/);
+  assert.equal(await provisionOfficialWorkspace(outcome("already-provisioned")), "already-provisioned");
 }
 
 async function main() {
@@ -130,7 +169,8 @@ async function main() {
   await assert.rejects(run(wrongEnvironment, { env: { ...env, CLERK_SECRET_KEY: "sk_live_Fixture" } }), /isolated Supabase/);
   assert.deepEqual(wrongEnvironment.requests, []);
   await verifyProvisioningGuards();
-  console.log("PASS staging owner provisioning guards, rehearsal, exact retry and approved apply.");
+  await verifyOfficialWorkspaceGuards();
+  console.log("PASS staging Platform Owner and official Workspace Owner guards, rehearsal, exact retry and approved apply.");
   console.log("PASS staging owner readiness validates exact verified primary email, MFA, workspace claim and isolation through read-only calls.");
 }
 

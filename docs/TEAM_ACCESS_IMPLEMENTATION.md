@@ -410,6 +410,26 @@ node scripts/provision-staging-platform-owner.js \
 
 The default command reports `rehearsal-rolled-back` after testing the insert and rolling back. Its output omits the Clerk subject, email and verification record. The procedure uses the existing Platform membership table and its RLS permissions. Verification provenance is stored with the role assignment. Staging currently has zero Platform memberships. A disposable PostgreSQL instance verified rollback, competing first-owner claims, rejection of conflicting approval records and existing membership history, exact replay and write denial for client and service roles. The Team suite and all 56 isolated Team SQL fixtures passed. Run the [disposable PostgreSQL regression](../scripts/test-platform-owner-bootstrap-postgres.js) with `node scripts/test-platform-owner-bootstrap-postgres.js`. Real-owner approval and hosted MFA remain open.
 
+## Official Teviq workspace provisioning in staging
+
+Normal customer onboarding assigns a generated slug. The official Team FAQ loader uses the reserved `teviq` ID. Record the founder-approved **workspace** owner, exact Clerk Development subject, verified primary email and private approval reference before creating that ID. The Platform Owner is a separate authorization decision. Obtain the server root certificate under SSL Configuration in the isolated project’s Database Settings. [Staging Database Settings](https://supabase.com/dashboard/project/eqhuiejxacgjmgrbubgw/database/settings) · [Supabase certificate setup](https://supabase.com/docs/guides/database/psql#connecting-with-ssl)
+
+Have the approved internal workspace owner enroll MFA and run the read-only readiness check. Rehearse from the backend checkout with the approved record.
+
+```sh
+node scripts/provision-staging-official-workspace.js \
+  --owner-user-id "$APPROVED_TEVIQ_WORKSPACE_OWNER_ID" \
+  --primary-email "$APPROVED_TEVIQ_WORKSPACE_OWNER_EMAIL" \
+  --approval-ref "$TEVIQ_WORKSPACE_OWNER_APPROVAL_REFERENCE" \
+  --ca-file "$TEVIQ_STAGING_DB_CA"
+```
+
+The rehearsal uses the existing atomic workspace creation procedure with display name Teviq, category Software and support language English. It verifies the exact Clerk identity and MFA enrollment, requires certificate-verified PostgreSQL, and rolls back by default. It serializes claims for `teviq`, preserves existing or inactive workspaces, and stops for unrelated orphaned records or an existing provisioner claim. A retry after successful provisioning returns the existing claim only for the current approved owner. Platform permissions, billing and AI access have their own workflows.
+
+After a successful rehearsal and the recorded workspace approval, repeat the command with `--apply`. Rerun the read-only readiness check and verify `owner-matches`. In Brave, verify the owner's access to the official staging Knowledge page and confirm a separate account lacks workspace access. Then preview, publish and verify the owned Team FAQ batch using the scoped staging command below. Store the approval reference, matched workspace and verification evidence in the private release record.
+
+Disposable PostgreSQL verified competing initial ownership claims, protection of an existing provisioner, orphaned knowledge, an inactive workspace and exact replay. The rolled-back isolated staging check verified the approved fixture had Workspace Owner access, an unrelated account had no workspace role, all three AI channels were gated and no Platform role was added. The Team suite passed. The actual workspace still requires the approved Clerk owner and founder ownership record.
+
 ## Team access help and support draft
 
 Release this copy alongside verified Team access. Stage and test retrieval in the official Teviq workspace after its owner and workspace ID are verified. Keep revised prices and flexible channel copy in the Goal 3 release. The access policy statements below are draft copy for review.

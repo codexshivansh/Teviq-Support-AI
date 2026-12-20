@@ -3,6 +3,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { join } = require('node:path');
 const { bootstrapTransaction } = require('./provision-staging-platform-owner');
+const { workspaceTransaction } = require('./provision-staging-official-workspace');
 
 const psqlOptions = ['-X', '-w', '-qAt', '-v', 'ON_ERROR_STOP=1'];
 
@@ -19,7 +20,7 @@ function query(input, env) {
   return result.stdout.trim();
 }
 
-function attempt(env) {
+function attempt(input, env) {
   return new Promise((resolve, reject) => {
     const child = spawn('psql', psqlOptions, { env, stdio: ['pipe', 'pipe', 'pipe'], timeout: 20000 });
     let output = '';
@@ -32,7 +33,7 @@ function attempt(env) {
       if (code === 0) resolve(output.trim());
       else reject(new Error(`Local psql stopped (${signal || code}): ${error}`));
     });
-    child.stdin.end(bootstrapTransaction(true));
+    child.stdin.end(input);
   });
 }
 
@@ -66,7 +67,7 @@ async function main() {
     assert.equal(query("select count(*) from public.platform_team_members where status = 'removed'", env), '1');
     query('truncate public.platform_team_members', env);
 
-    const attempts = await Promise.allSettled([attempt(first), attempt(second)]);
+    const attempts = await Promise.allSettled([attempt(bootstrapTransaction(true), first), attempt(bootstrapTransaction(true), second)]);
     const results = attempts.map(result => {
       if (result.status === 'rejected') throw result.reason;
       return result.value;
@@ -81,6 +82,42 @@ async function main() {
     assert.equal(query(`select count(*) from (values ('anon'), ('authenticated'), ('service_role')) roles(name)
       where has_table_privilege(roles.name, 'public.platform_team_members', 'INSERT')`, env), '0');
     console.log('PASS PostgreSQL first-owner rollback, prior membership guard, concurrent claims, exact retry and role restrictions.');
+    const ownSchema = readFileSync(join(__dirname, '../supabase/migrations/0042_atomic_workspace_ownership.sql'), 'utf8');
+    const ownEnd = ownSchema.indexOf('-- The older billing fallback');
+    assert.ok(ownEnd > 0, 'Expected the initial workspace creation migration.');
+    const brandSchema = readFileSync(join(__dirname, '../supabase/brands.schema.sql'), 'utf8');
+    const claimSchema = readFileSync(join(__dirname, '../supabase/migrations/20261218201000_workspace_owner_claim_identity.sql'), 'utf8');
+    query([brandSchema, ownSchema.slice(0, ownEnd), claimSchema, ...[
+      'knowledge_chunks', 'knowledge_documents', 'structured_knowledge', 'chat_logs', 'conversation_states',
+      'conversation_handoffs', 'ai_trial_limits', 'billing_subscriptions'
+    ].map(table => `create table public.${table} (brand_id text);`)].join('\n'), env);
+    assert.equal(query(workspaceTransaction(false), first), 'teviq');
+    assert.equal(query('select count(*) from public.brands', env), '0');
+    assert.equal(query('select count(*) from public.client_workspace_owners', env), '0');
+    query("insert into public.knowledge_chunks values ('teviq')", env);
+    assert.equal(query(workspaceTransaction(true), first), 'orphaned-workspace-data');
+    assert.equal(query('select count(*) from public.knowledge_chunks', env), '1');
+    query('truncate public.knowledge_chunks', env);
+
+    query("select public.create_client_workspace('user_RehearsalFirst','original-workspace','Original','Software','English',null)", env);
+    assert.equal(query(workspaceTransaction(true), first), 'existing-provisioner');
+    assert.equal(query("select count(*) from public.brands where id='teviq'", env), '0');
+    query("delete from public.brands where id='original-workspace'", env);
+    const workspaces = await Promise.allSettled([attempt(workspaceTransaction(true), first), attempt(workspaceTransaction(true), second)]);
+    const workspaceResults = workspaces.map(result => {
+      if (result.status === 'rejected') throw result.reason;
+      return result.value;
+    });
+    assert.deepEqual([...workspaceResults].sort(), ['teviq', 'workspace-conflict']);
+    const [winner, other] = workspaceResults[0] === 'teviq' ? [first, second] : [second, first];
+    assert.equal(query(workspaceTransaction(true), winner), 'already-provisioned');
+    assert.equal(query(workspaceTransaction(true), other), 'workspace-conflict');
+    assert.equal(query("select owner_user_id from public.client_workspace_owners where brand_id='teviq'", env), winner.TEVIQ_BOOTSTRAP_OWNER);
+    assert.equal(query('select (select count(*) from public.ai_trial_limits) + (select count(*) from public.billing_subscriptions)', env), '0');
+    assert.equal(query('select count(*) from public.platform_team_members', env), '1');
+    query("update public.brands set is_active=false where id='teviq'", env);
+    assert.equal(query(workspaceTransaction(true), winner), 'workspace-conflict');
+    console.log('PASS PostgreSQL official workspace rollback, exact owner replay, concurrent creation, orphaned data and existing workspace protection.');
   } finally {
     if (running) localCommand('pg_ctl', ['-D', data, '-m', 'fast', '-w', 'stop']);
     rmSync(directory, { recursive: true, force: true });
