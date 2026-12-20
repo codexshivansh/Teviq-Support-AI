@@ -179,11 +179,18 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   '0029_add_channel_inbox_review.sql',
   '0041_allow_human_takeover_retry.sql',
   '20261219007000_scope_platform_delivery_retry.sql',
+  '20261219008000_workspace_member_email_outbox.sql',
+  '20261219009000_workspace_member_email_delivery_evidence.sql',
+  '20261219010000_workspace_transfer_email_outbox.sql',
+  '20261219011000_workspace_invitation_and_expiry_email.sql',
   '20261219232200_bind_platform_retry_to_dispatch_scope.sql',
   '20261219194800_workspace_team_activity_access.sql',
   '20261219203014_billing_renewal_charge_review_evidence.sql',
   '20261219210651_workspace_transfer_nominee_access.sql',
-  '20261219213042_snapshot_workspace_transfer_billing_advisory.sql'
+  '20261219211607_revalidate_workspace_transfer_email.sql',
+  '20261219212247_queue_verified_downgrade_email.sql',
+  '20261219213042_snapshot_workspace_transfer_billing_advisory.sql',
+  '20261220012951_bind_team_downgrade_to_consenting_owner.sql'
  ]) {
   await db.exec(fs.readFileSync(`supabase/migrations/${migration}`, 'utf8'));
  }
@@ -197,6 +204,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   'test-workspace-transfer-activity.sql',
   'test-workspace-transfer-nominee-access.sql',
   'test-workspace-downgrade-activity.sql',
+  'test-workspace-downgrade-consenting-owner.sql',
   'test-workspace-invitation-expiry-activity.sql',  'test-platform-team-member-filter.sql',
   'test-platform-team-member-counts.sql',
   'test-workspace-invitation-rate-limit.sql',
