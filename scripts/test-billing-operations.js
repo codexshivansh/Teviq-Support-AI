@@ -120,7 +120,7 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
       assert.doesNotMatch(columns,/consent_id|provider_customer_id|provider_token_id|recovery_lease_id/);
     }
     return this;
-  }, order() { return this; }, is() { return this; },
+  }, order() { return this; }, is() { return this; }, lt() { return this; },
   not(...filter) { assert.deepEqual(filter, ['financial_review_at', 'is', null]); return this; },
   or(filter) {
     if (table==='ai_wallet_auto_topup_reservations') {
@@ -218,6 +218,9 @@ service.reconcile = async row => {
     req.auth = req.get('x-test-demo') === 'true'
       ? { userId: 'admin', sessionType: 'demo' }
       : { userId: req.get('x-test-user') || 'client', sessionType: 'clerk' };
+    if (req.auth.userId === 'admin' && req.get('x-test-platform-admission') === 'true') {
+      req.platformTeamRole = 'platform_owner';
+    }
     next();
   }, require('../routes/adminBilling.routes'));
   const server = app.listen(0, '127.0.0.1');
@@ -520,6 +523,56 @@ service.reconcile = async row => {
       assert.deepEqual(await reviewResponse.json(),{reviews:autoTopupReviews,truncated:false});
       const detailPath = new URL(`${autoTopupPath.pathname}/${autoTopupReviews[0].id}`,adminUrl);
       assert.equal((await fetch(detailPath)).status,403);
+      const originalDependencies = service.dependencies;
+      let currentRole = 'platform_owner';
+      let nextRole = currentRole;
+      let checks = 0;
+      service.dependencies = () => {
+        const deps = originalDependencies();
+        return { ...deps, db: {
+          from(table) {
+            currentRole = nextRole;
+            return deps.db.from(table);
+          },
+          rpc(name, args) {
+            if (name === 'platform_team_role') {
+              checks++;
+              assert.deepEqual(args, { p_user_id: 'admin' });
+              return currentRole === null ? { error: { code: 'database_unavailable' } } : { data: currentRole };
+            }
+            currentRole = nextRole;
+            return deps.db.rpc(name, args);
+          }
+        } };
+      };
+      try {
+        const platformHeaders = { ...adminHeaders, 'x-test-platform-admission': 'true' };
+        const endpoints = [adminUrl, alertsPath, upgradePath, upgradeEvidencePath,
+          new URL('/api/admin/billing/wallet-recharge-issues', adminUrl),
+          lookup('pay_WalletPaid'), lookup('pay_DifferentWorkspace'), autoTopupPath, detailPath,
+          new URL(`/api/admin/billing/wallet-recharge-issues/${rows[0].id}/refunds`, adminUrl),
+          `${adminUrl}/${rows[0].id}/actions`];
+        for (const endpoint of endpoints) {
+          currentRole = 'platform_owner';
+          nextRole = 'cofounder_admin';
+          const denied = await fetch(endpoint, { headers: platformHeaders });
+          assert.equal(denied.status, 403, String(endpoint));
+          assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+          assert.deepEqual(await denied.json(), { error: 'platform_owner_required' });
+        }
+        nextRole = null;
+        const unavailable = await fetch(upgradePath, { headers: platformHeaders });
+        assert.equal(unavailable.status, 503);
+        assert.deepEqual(await unavailable.json(), { error: 'platform_access_unavailable' });
+        nextRole = 'platform_owner';
+        const allowed = await fetch(upgradePath, { headers: platformHeaders });
+        assert.equal(allowed.status, 200);
+        assert.equal(allowed.headers.get('cache-control'), 'private, no-store');
+        assert.deepEqual(await allowed.json(), { reviews: upgradeReviews, truncated: false });
+        assert.equal(checks, endpoints.length + 2);
+      } finally {
+        service.dependencies = originalDependencies;
+      }
       const detail = await fetch(detailPath,{headers:adminHeaders});
       assert.equal(detail.status,200);
       assert.equal(detail.headers.get('cache-control'),'no-store');

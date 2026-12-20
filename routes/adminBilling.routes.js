@@ -27,23 +27,38 @@ router.use((_req, res, next) => {
   next();
 });
 
-router.get('/issues', asyncHandler(async (_req, res) => {
+async function sendBillingRead(req, res, payload, missing = false) {
+  if (req.platformTeamRole === 'platform_owner') {
+    res.set('Cache-Control', 'private, no-store');
+    let role;
+    try {
+      const { db } = service.dependencies();
+      role = await service.result(db.rpc('platform_team_role', { p_user_id: req.auth.userId }));
+    } catch {
+      return res.status(503).json({ error: 'platform_access_unavailable' });
+    }
+    if (role !== 'platform_owner') return res.status(403).json({ error: 'platform_owner_required' });
+  }
+  return missing ? res.sendStatus(404) : res.json(payload);
+}
+
+router.get('/issues', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  return res.json(await listBillingIssues(service));
+  return sendBillingRead(req, res, await listBillingIssues(service));
 }));
-router.get('/wallet-alert-delivery', asyncHandler(async (_req, res) => {
+router.get('/wallet-alert-delivery', asyncHandler(async (req, res) => {
   const brand = process.env.BILLING_ALERT_EMAIL_STAGING_BRAND_ID;
   if (!require('../services/walletAlertEmail.service').isIsolatedEmailStaging(process.env) || !brand || brand === 'teviq') {
     return res.sendStatus(404);
   }
   res.set('Cache-Control', 'no-store');
   const { db } = service.dependencies();
-  return res.json(await service.result(db.rpc('wallet_alert_delivery_review', { p_brand: brand })));
+  return sendBillingRead(req, res, await service.result(db.rpc('wallet_alert_delivery_review', { p_brand: brand })));
 }));
-router.get('/upgrade-reviews', asyncHandler(async (_req, res) => {
+router.get('/upgrade-reviews', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   const { db } = service.dependencies();
-  return res.json(await listRecoveryReviews(db));
+  return sendBillingRead(req, res, await listRecoveryReviews(db));
 }));
 router.get('/upgrade-reviews/:quoteId', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -51,12 +66,12 @@ router.get('/upgrade-reviews/:quoteId', asyncHandler(async (req, res) => {
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(quoteId)) return res.sendStatus(400);
   const { db } = service.dependencies();
   const evidence = await readRecoveryReviewEvidence(db, quoteId);
-  return evidence ? res.json(evidence) : res.sendStatus(404);
+  return sendBillingRead(req, res, evidence, !evidence);
 }));
 router.get('/wallet-recharge-issues', asyncHandler(async (req, res) => {
   const { db } = service.dependencies();
   const { listWalletRechargeIssues } = require('../services/walletRechargeIssues.service');
-  return res.json(await listWalletRechargeIssues(db));
+  return sendBillingRead(req, res, await listWalletRechargeIssues(db));
 }));
 router.get('/wallet-recharge-issues/lookup', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -68,16 +83,16 @@ router.get('/wallet-recharge-issues/lookup', asyncHandler(async (req, res) => {
   const { db } = service.dependencies();
   const { findWalletRecharge } = require('../services/walletRechargeIssues.service');
   const recharge = await findWalletRecharge(db, process.env.WALLET_RECHARGE_TEST_BRAND, reference);
-  return recharge ? res.json({ recharge }) : res.sendStatus(404);
+  return sendBillingRead(req, res, { recharge }, !recharge);
 }));
-router.get('/wallet-auto-topup-reviews', asyncHandler(async (_req, res) => {
+router.get('/wallet-auto-topup-reviews', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   if (!require('../services/walletAutoTopupCapture.service').enabled()) {
     return res.status(503).json({ error: 'wallet_auto_topup_recovery_unavailable' });
   }
   const { db } = service.dependencies();
   const { listRecoveryReviews: listAutoTopupReviews } = require('../services/walletAutoTopupRecovery.service');
-  return res.json(await listAutoTopupReviews(db));
+  return sendBillingRead(req, res, await listAutoTopupReviews(db));
 }));
 router.get('/wallet-auto-topup-reviews/:reservationId', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -89,7 +104,7 @@ router.get('/wallet-auto-topup-reviews/:reservationId', asyncHandler(async (req,
   const { db } = service.dependencies();
   const { readReviewEvidence } = require('../services/walletAutoTopupFinancialReview.service');
   const evidence = await readReviewEvidence(db, reservationId);
-  return evidence ? res.json(evidence) : res.sendStatus(404);
+  return sendBillingRead(req, res, evidence, !evidence);
 }));
 router.post('/wallet-auto-topup-reviews/:reservationId/reverse-full-refund', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -113,7 +128,7 @@ router.get('/wallet-recharge-issues/:rechargeId/refunds', asyncHandler(async (re
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(rechargeId)) return res.sendStatus(400);
   const { db } = service.dependencies();
   const { listWalletRefundEvidence } = require('../services/walletRechargeIssues.service');
-  return res.json(await listWalletRefundEvidence(db, rechargeId));
+  return sendBillingRead(req, res, await listWalletRefundEvidence(db, rechargeId));
 }));
 router.post('/wallet-recharge-issues/:rechargeId/reverse-full-refund', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -175,7 +190,7 @@ router.use('/issues/:subscriptionId/actions', (_req, res, next) => {
 });
 
 router.get('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
-  return res.json(await listBillingIssueHistory(service, req.params.subscriptionId));
+  return sendBillingRead(req, res, await listBillingIssueHistory(service, req.params.subscriptionId));
 }));
 
 router.post('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => {
