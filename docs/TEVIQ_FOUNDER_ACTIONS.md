@@ -118,3 +118,6 @@ G2-04 now includes the Owner-facing delegated refund audit timeline. Render `e94
 
 
 G1-02 scheduled first debit evidence check is deployed on isolated Render `0c4cf7a` and migration `20261220151802`. It requires a valid provider paid time at or after the original 78-hour boundary and proves that early or incomplete evidence cannot create a paid period. The previous dedicated Test Mode mandate still reports expired and the hosted owner has no trial or paid access and an empty payment history. The next provider input is a supported Test Mode subscription instrument that remains valid through the scheduled debit. Confirm that with Razorpay for the configured merchant before authorizing a dedicated attempt. The existing hourly ticket #22437699 remains scoped to Auto Top-up. [First debit acceptance](AUTOPAY_TEST_RUNBOOK.md#scheduled-first-trial-debit-acceptance)
+
+
+G1-01 website pricing handoff passed in Brave on staged website `96ef72e` and dashboard `29a8823`. Verified Clerk Development sign-in and onboarding preserved the Standard selection and ₹2,499 catalog amount. The test stopped at consent review and called no Razorpay APIs. The next payment-provider acceptance remains under G1-02. [Hosted handoff evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-website-pricing-to-billing-handoff)

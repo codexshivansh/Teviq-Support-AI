@@ -80,6 +80,21 @@ Migration 0055 enforces a recorded full 72-hour trial at the database payment bo
 
 Migration 0056 requires each new verified recurring invoice to start exactly where the last paid period (or trial) ended. Reconciliation sorts provider invoices oldest-first. A gap or overlap enters manual review instead of silently extending access. A rejected payment RPC is surfaced in the operator queue; confirm the merchant account's real invoice period fields in hosted test mode before release.
 
+## Staging website pricing to dashboard consent
+
+Run the website billing acceptance with the website and dashboard worktrees linked to their respective Vercel projects. Use origin-scoped Preview OIDC credentials. Export the website token under a distinct name and clear the inherited token before starting the dashboard environment.
+
+```sh
+export TEVIQ_QA_DASHBOARD_CHECKOUT="/path/to/dashboard"
+npx vercel --cwd "/path/to/teviq.in" env run -e preview --git-branch staging -- sh -c '
+  export TEVIQ_QA_SITE_OIDC_TOKEN="$VERCEL_OIDC_TOKEN"
+  unset VERCEL_OIDC_TOKEN
+  npx vercel --cwd "$TEVIQ_QA_DASHBOARD_CHECKOUT" env run -e preview --git-branch staging -- node "$1"
+' sh "$PWD/scripts/test-staging-site-billing.mjs"
+```
+
+Run from the backend checkout. The browser checks the isolated catalog, blocks checkout when it cannot confirm the catalog, follows the Standard link and completes onboarding for an isolated Clerk Development identity. Acceptance ends at the consent screen. The test verifies the matching price and plan, no payment objects, blocked live integrations and scoped cleanup. The website and dashboard Preview tokens stay scoped to their respective origins. [Vercel Preview environment scope](https://vercel.com/docs/environment-variables#preview-environment-variables)
+
 ## Scheduled first trial debit acceptance
 
 1. In the isolated Razorpay Test Mode account, confirm a supported subscription test instrument that remains authorized through the scheduled date. The documented test card token lasts three days. A test authorization during the first six hours reaches the token lifetime by the 78-hour billing anchor. [Razorpay Test Subscriptions](https://razorpay.com/docs/payments/subscriptions/test/)
