@@ -100,14 +100,17 @@ assert.equal(instance.id, 'ins_3FpCZAHvYPBc3Gjm4EY0qltvale');
 assert.equal(instance.environment_type, 'development');
 
 function sql(statement) {
-  const result = spawnSync('psql', ['-X', '-w', '-v', 'ON_ERROR_STOP=1'], {
+  const result = spawnSync('psql', ['-X', '-w', '-v', 'ON_ERROR_STOP=1', '-v', 'VERBOSITY=verbose'], {
     input: "begin; set local statement_timeout='12s';\n" + statement + '\ncommit;',
     env: { ...process.env, PGHOST: db.hostname, PGPORT: db.port || '5432',
       PGUSER: decodeURIComponent(db.username), PGPASSWORD: decodeURIComponent(db.password),
       PGDATABASE: db.pathname.slice(1), PGSSLMODE: 'require', PGCONNECT_TIMEOUT: '10' },
     encoding: 'utf8', timeout: 24000
   });
-  if (result.status !== 0) throw Error('Isolated staging SQL failed (fixture or cleanup).');
+  if (result.status !== 0) {
+    const sqlState = result.stderr?.match(/^ERROR:\s+([0-9A-Z]{5}):/m)?.[1];
+    throw Error(sqlState ? `Isolated staging SQL failed (SQLSTATE ${sqlState}).` : 'Isolated staging SQL failed (fixture or cleanup).');
+  }
   return result.stdout;
 }
 
@@ -905,9 +908,11 @@ try {
       values ('${owner.id}','${customerBrand}','${marker}');
       insert into public.workspace_team_members(brand_id,user_id,role,status)
       values ('${customerBrand}','${staff.id}','admin','active');
+      -- The workspace claim controls Customer roles. Keep billing attribution
+      -- unique so the existing QA owner's historical subscription stays intact.
       insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
         amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,access_started_at)
-      values ('${customerSubscriptionId}','${customerBrand}','${owner.id}','starter-test-v1','fixture',99900,
+      values ('${customerSubscriptionId}','${customerBrand}','${customerBrand}-payer','starter-test-v1','fixture',99900,
         'INR','["widget"]',30,30000,'fixture',date_trunc('second',now()));
       insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
       select gen_random_uuid(),brand_id,id,access_started_at,least(trial_ends_at,access_started_at+interval '72 hours'),
