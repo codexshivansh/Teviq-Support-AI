@@ -121,3 +121,6 @@ G1-02 scheduled first debit evidence check is deployed on isolated Render `0c4cf
 
 
 G1-01 website pricing handoff passed in Brave on staged website `96ef72e` and dashboard `29a8823`. Verified Clerk Development sign-in and onboarding preserved the Standard selection and ₹2,499 catalog amount. The test stopped at consent review and called no Razorpay APIs. The next payment-provider acceptance remains under G1-02. [Hosted handoff evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-website-pricing-to-billing-handoff)
+
+
+G1-02 has a read-only checker for the dedicated trial QA workspace. The expired attempt passed on isolated staging with zero posted payments or cycles. A fresh provider-supported instrument and independent scheduled-run evidence remain open. Signed receipt matching now checks the exact payment and invoice, so a related historical webhook cannot close the acceptance gate. [Verified checker and provider requirements](AUTOPAY_TEST_RUNBOOK.md#scheduled-first-trial-debit-acceptance)
