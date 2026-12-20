@@ -1,30 +1,63 @@
 const assert = require("node:assert/strict");
 const teamFaqs = require("../data/knowledge/teviq-team-faqs.json");
 const { FAQS } = require("./seed-teviq-faqs");
-const { rankChunks } = require("../knowledge/localTextSearch");
-const { isPricingQuestion } = require("../services/structuredFaqResolver.service");
+const { verifyTeamFaqRetrieval } = require("./lib/verify-team-faq-retrieval");
 
-const existingFaqs = FAQS.flatMap(({ en, hi }) => [en, hi]);
-const chunks = [...existingFaqs, ...teamFaqs].map(({ question, answer }, id) => ({
-  id,
-  text: `Q: ${question} A: ${answer}`,
-  metadata: { question, source_type: "faq" }
+const brandId = "team-faq-test";
+const storeOrigin = "https://team-faq-store.invalid";
+process.env.SUPABASE_URL = storeOrigin;
+process.env.SUPABASE_SERVICE_ROLE_KEY = "fixture";
+
+const existing = FAQS.flatMap(({ en, hi }) => [en, hi]);
+const expectedRows = [...existing, ...teamFaqs].map((faq, index) => ({
+  ...faq, type: "faq", brand_id: brandId, id: `faq-${index}`
+}));
+const expectedChunks = expectedRows.map(row => ({
+  id: `chunk-${row.id}`, brand_id: brandId, document_id: row.id,
+  text: `Q: ${row.question}\nA: ${row.answer}`,
+  metadata: { question: row.question, source_type: "faq", source_id: row.id }
 }));
 
-const prompts = [
-  "How many seats are included with Starter, Standard and Growth?",
-  "How do I accept my team invitation code?",
-  "Do teammates have to buy a separate subscription?",
-  "What conversations can agents see?",
-  "What happens to seats during a plan downgrade?",
-  "Can I reactivate a suspended teammate?"
-];
+let records = expectedRows;
+let chunks = expectedChunks;
+let retrievalRequests = 0;
+global.fetch = async (request, options) => {
+  const url = new URL(request);
+  assert.equal(url.origin, storeOrigin);
+  assert.equal(options.method ?? "GET", "GET");
+  assert.equal(url.searchParams.get("brand_id"), `eq.${brandId}`);
+  if (url.pathname === "/rest/v1/structured_knowledge") {
+    assert.equal(url.searchParams.get("type"), "eq.faq");
+    return Response.json(records);
+  }
+  assert.equal(url.pathname, "/rest/v1/knowledge_chunks");
+  retrievalRequests += 1;
+  return Response.json(chunks);
+};
 
-for (const [index, question] of prompts.entries()) {
-  assert.equal(isPricingQuestion(question), false, question);
-  const [first] = rankChunks(chunks, question, 1);
-  assert.equal(first?.id, existingFaqs.length + index, question);
-  assert.ok(first.score >= 0.68, `Insufficient confidence for: ${question}`);
+async function main() {
+  assert.deepEqual(await verifyTeamFaqRetrieval({ brandId }), {
+    mode: "verified-retrieval", faqCount: teamFaqs.length
+  });
+  assert.equal(retrievalRequests, teamFaqs.length);
+
+  const index = existing.length;
+  records = [...expectedRows, { ...expectedRows[index], id: "duplicate" }];
+  await assert.rejects(verifyTeamFaqRetrieval({ brandId }), /FAQ 1 does not match one exact approved FAQ/);
+  assert.equal(retrievalRequests, teamFaqs.length, "Duplicate records must stop before searching the index.");
+  records = expectedRows;
+
+  chunks = expectedChunks.map((chunk, position) => position === index
+    ? { ...chunk, text: chunk.text.replace("3 total seats", "2 total seats") } : chunk);
+  await assert.rejects(verifyTeamFaqRetrieval({ brandId }), /FAQ 1 did not retrieve the approved indexed FAQ/);
+
+  chunks = expectedChunks.map((chunk, position) => position === index
+    ? { ...chunk, metadata: { ...chunk.metadata, source_id: "old-faq" } } : chunk);
+  await assert.rejects(verifyTeamFaqRetrieval({ brandId }), /FAQ 1 did not retrieve the approved indexed FAQ/);
+  console.log("PASS six Team FAQ queries through production lexical retrieval, duplicate records, stale text and wrong citations.");
 }
 
-console.log("PASS all six Team FAQs rank first at the retrieval confidence threshold");
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});

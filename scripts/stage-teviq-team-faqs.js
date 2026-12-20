@@ -1,10 +1,11 @@
-// Preview or synchronize only the Team FAQ release dataset in isolated staging.
+// Preview, synchronize or verify only the Team FAQ release dataset in isolated staging.
 const { readFileSync } = require("node:fs");
 const { resolve } = require("node:path");
 const { parse } = require("dotenv");
 const { createClient } = require("@supabase/supabase-js");
 const { isBillingTestDatabaseConfigured } = require("../config/env");
 const { syncFaqs } = require("./lib/sync-faqs");
+const { verifyTeamFaqRetrieval } = require("./lib/verify-team-faq-retrieval");
 const desired = require("../data/knowledge/teviq-team-faqs.json");
 
 const brandId = "teviq";
@@ -15,12 +16,14 @@ async function main(args) {
     args,
     options: {
       apply: { type: "boolean" },
+      verify: { type: "boolean" },
       "owner-user-id": { type: "string" },
       "backup-dir": { type: "string" }
     }
   });
   const ownerId = values["owner-user-id"];
-  if ((values.apply || ownerId !== undefined) && !/^user_[A-Za-z0-9]+$/.test(ownerId || "")) {
+  if (values.apply && values.verify) throw new Error("Run --apply and the read-only --verify separately.");
+  if ((values.apply || values.verify || ownerId !== undefined) && !/^user_[A-Za-z0-9]+$/.test(ownerId || "")) {
     throw new Error("Supply the verified Clerk owner subject using --owner-user-id.");
   }
   if (values.apply && !values["backup-dir"]) {
@@ -49,6 +52,10 @@ async function main(args) {
 
   process.env.SUPABASE_URL = env.SUPABASE_URL;
   process.env.SUPABASE_SERVICE_ROLE_KEY = env.SUPABASE_SERVICE_ROLE_KEY;
+  if (values.verify) {
+    console.log(JSON.stringify(await verifyTeamFaqRetrieval({ brandId }), null, 2));
+    return;
+  }
   const result = await syncFaqs({
     brandId,
     desired,
