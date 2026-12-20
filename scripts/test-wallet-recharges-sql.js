@@ -261,5 +261,83 @@ const {PGlite}=require('@electric-sql/pglite');
    [{status:'refunded',review_required:true}]);
   console.log('PASS full refund before credit: no ledger write, safe payment replay, replacement checkout and late dispute');
 
+  await db.exec(`
+    alter table brands add column is_active boolean not null default true;
+    alter table billing_subscriptions add column plan_version text not null default 'starter-test-v1',
+      add column paid_until timestamptz, add column review_required boolean not null default false,
+      add column renewal_charge_review_required boolean not null default false,
+      add column subscription_refund_review_required boolean not null default false;
+    create function workspace_team_role(text,text) returns text language sql as
+      $$ select 'owner' where $1='owner-b' and $2='b' or $1='owner-a' and $2='a' $$;
+    create function billing_grace_eligible(text,text) returns boolean language sql as $$ select false $$;
+    update billing_subscriptions set paid_until=now()+interval '1 day';
+  `);
+  for(const name of ['20261218205000_reserve_workspace_owner_recharge.sql','20261220173500_bind_manual_recharge_credit_units.sql']){
+   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+  }
+  const reserveCredits=(id, {brand='b',actor='owner-b',units=500000,tax=1791}={})=>
+   db.query(`select reserve_workspace_owner_credit_recharge($1,$2,$3,9950,$4,9950+$4::bigint,$5,
+    'credit-recharge-inr-test-v1',1800) as state`,[brand,actor,id,tax,units]).then(result=>result.rows[0].state);
+  const creditOrder=randomUUID();
+  assert.deepEqual(await reserveCredits(creditOrder),{outcome:'incompatible_recharge_terms'});
+  await db.exec("update billing_subscriptions set plan_version='credit-subscription-inr-v1' where brand_id='b'");
+  assert.equal(await reserveCredits(creditOrder,{actor:'owner-a'}),null);
+  await assert.rejects(reserveCredits(creditOrder,{units:500001}),/wallet_recharge_pricing_shape/);
+  await assert.rejects(reserveCredits(creditOrder,{tax:1792}),/wallet_recharge_pricing_shape/);
+  await db.exec("update billing_subscriptions set renewal_charge_review_required=true where brand_id='b'");
+  assert.deepEqual(await reserveCredits(creditOrder),{outcome:'subscription_requires_review'});
+  await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='b'");
+  assert.deepEqual((await db.query("select reserve_workspace_owner_recharge('b','owner-b',$1,10000,1800,11800) as state",
+   [creditOrder])).rows[0].state,{outcome:'incompatible_recharge_terms'});
+  await assert.rejects(db.query(`insert into ai_wallet_recharges
+   (id,brand_id,owner_user_id,net_paise,tax_paise,total_paise) values($1,'b','owner-b',10000,1800,11800)`,
+   [creditOrder]),/Incompatible credit recharge contract/);
+  await db.exec('set role authenticated');
+  await assert.rejects(reserveCredits(creditOrder),/permission denied/);
+  await db.exec('set role service_role');
+  assert.deepEqual(await reserveCredits(creditOrder),{outcome:'reserved'});
+  const pendingCredits=await reserveCredits(randomUUID());
+  assert.equal(pendingCredits.outcome,'existing');
+  assert.equal(pendingCredits.recharge.id,creditOrder);
+  await assert.rejects(db.query("update ai_wallet_recharges set credit_units=501000 where id=$1",[creditOrder]),/immutable/);
+  await assert.rejects(db.query("insert into ai_credit_unit_ledger values($1,'manual_purchase',500000,null,now())",
+   [creditOrder]),/permission denied/);
+  await db.query("update ai_wallet_recharges set status='order_created',provider_order_id='order_Credits' where id=$1",[creditOrder]);
+  await assert.rejects(db.query("update ai_wallet_recharges set status='paid',provider_payment_id='pay_Bypass' where id=$1",
+   [creditOrder]),/matching ledger entry/);
+  const postCredits=(brand='b',payment='pay_Credits',amount=11741,currency='INR')=>db.query(`select
+   post_verified_wallet_recharge($1,$2,'order_Credits',$3,$4,$5) as state`,
+   [creditOrder,brand,payment,amount,currency]).then(result=>result.rows[0].state);
+  await assert.rejects(postCredits('a'),/Recharge not found/);
+  await assert.rejects(postCredits('b','pay_Credits',9950),/Payment evidence mismatch/);
+  await assert.rejects(postCredits('b','pay_Credits',11741,'USD'),/Payment evidence mismatch/);
+  await assert.rejects(postCredits('b','pay_one'),/duplicate key/);
+  assert.deepEqual((await db.query('select * from ai_credit_unit_ledger')).rows,[]);
+  assert.equal(await postCredits(),'posted');
+  assert.equal(await postCredits(),'already_posted');
+  await assert.rejects(postCredits('b','pay_Replayed'),/Conflicting captured payment/);
+  const movements=()=>db.query('select kind,units,operator_user_id from ai_credit_unit_ledger where recharge_id=$1 order by units desc',[creditOrder])
+   .then(result=>result.rows);
+  assert.deepEqual(await movements(),[{kind:'manual_purchase',units:500000,operator_user_id:null}]);
+  assert.equal((await db.query("select count(*)::int as n from ai_credit_ledger where brand_id='b'")).rows[0].n,0);
+  const refundCredits=(refundId,paise,cumulative)=>db.query(`select record_verified_wallet_refund(
+   $1,'order_Credits','pay_Credits',$2,11741,$3,'INR',$4)`,[creditOrder,refundId,paise,cumulative]);
+  const reverseCredits=()=>db.query(`select reverse_verified_full_wallet_recharge_refund(
+   $1,'b','order_Credits','pay_Credits','INR',11741,'stage-operator') as state`,[creditOrder]).then(result=>result.rows[0].state);
+  await refundCredits('rfnd_CreditPartial',1000,1000);
+  assert.equal(await reverseCredits(),'incomplete_processed_refunds');
+  await refundCredits('rfnd_CreditRest',10741,11741);
+  assert.equal(await reverseCredits(),'reversed');
+  assert.equal(await reverseCredits(),'already_reversed');
+  assert.deepEqual(await movements(),[
+   {kind:'manual_purchase',units:500000,operator_user_id:null},
+   {kind:'manual_purchase_refund',units:-500000,operator_user_id:'stage-operator'}
+  ]);
+  await assert.rejects(db.query("delete from ai_credit_unit_ledger where recharge_id=$1",[creditOrder]),/permission denied/);
+  await db.exec('set role authenticated');
+  await assert.rejects(movements(),/permission denied/);
+  await db.exec('reset role');
+  console.log('PASS quantity-based recharge intent, verified exact units, immutable terms, capture and refund replay');
+
  }finally{await db.close();}
 })().catch(error=>{console.error(error);process.exitCode=1});

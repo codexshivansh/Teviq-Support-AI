@@ -341,6 +341,43 @@ walletRecharge.dependencies = () => ({
     console.log('PASS current owner fence on billing and wallet reads, including recharge quotes and provider status, plus successor access.');
 
     roleError = undefined;
+    const postCreditOrder = actor => fetch(url + '/wallet/fixture/credit-recharges', {
+      method: 'POST',
+      headers: { 'x-test-user': actor, 'content-type': 'application/json', 'x-forwarded-for': '192.0.2.83' },
+      body: JSON.stringify({ credits: 500, expectedPriceVersion: 'credit-recharge-inr-test-v1',
+        expectedTotalPaise: 11741, expectedTaxBps: 1800 }),
+      signal: AbortSignal.timeout(5000)
+    });
+    workspaceOwner = 'payer';
+    assert.equal((await postCreditOrder('payer')).status, 503);
+    walletRecharge.creditRechargeEnabled = brand => brand === 'fixture';
+    walletRecharge.createCreditRecharge = async target => {
+      assert.deepEqual(target, { brandId: 'fixture', userId: workspaceOwner, credits: 500,
+        expectedPriceVersion: 'credit-recharge-inr-test-v1', expectedTotalPaise: 11741, expectedTaxBps: 1800 });
+      return (await read('credit_recharge_checkout', { ...recharge, credit_units: 500000,
+        credit_price_version: 'credit-recharge-inr-test-v1', net_paise: 9950, tax_paise: 1791, total_paise: 11741 })).data;
+    };
+    assert.equal((await postCreditOrder('successor')).status, 403);
+    pendingRead = { name: 'credit_recharge_checkout', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const formerOwnerCreditOrder = postCreditOrder('payer');
+    try {
+      await Promise.race([pendingRead.entered.promise, formerOwnerCreditOrder.then(response => {
+        throw new Error(`Credit recharge returned HTTP ${response.status} before its controlled provider operation.`);
+      })]);
+      workspaceOwner = 'successor';
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    const concealedOrder = await formerOwnerCreditOrder;
+    assert.equal(concealedOrder.status, 403);
+    assert.equal(concealedOrder.headers.get('cache-control'), 'private, no-store');
+    assert.doesNotMatch(await concealedOrder.text(), /order_fixture/);
+    const currentOwnerCreditOrder = await postCreditOrder('successor');
+    assert.equal(currentOwnerCreditOrder.status, 200);
+    assert.equal((await currentOwnerCreditOrder.json()).recharge.credits, 500);
+    console.log('PASS credit recharge route stays gated and withholds checkout after owner revocation');
+
     for (const [pause, expectedActors] of [
       ['update_workspace_owner_spending_caps', []], ['spending_caps_write_response', ['payer']]
     ]) {

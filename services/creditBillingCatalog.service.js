@@ -72,4 +72,4 @@ function creditOfferPreview(env) {
   };
 }
 
-module.exports = { quoteCreditRecharge, creditOfferEnabled, creditOfferPreview };
+module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview };

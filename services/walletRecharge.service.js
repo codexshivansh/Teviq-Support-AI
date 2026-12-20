@@ -3,6 +3,7 @@ const {createClient}=require('@supabase/supabase-js');
 const {createBillingGateway}=require('./billingGateway.service');
 const {fullProcessedRefundArgs}=require('./razorpayRefundEvidence.service');
 const {configuredWalletRechargeTaxBps}=require('./walletPricing.service');
+const {creditOfferEnabled,quoteCreditRecharge,unitsPerCredit}=require('./creditBillingCatalog.service');
 
 const STAGING_SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
@@ -17,6 +18,10 @@ function enabled(env=process.env){
 }
 function enabledForBrand(brandId,env=process.env){
  return enabled(env) && brandId===env.WALLET_RECHARGE_TEST_BRAND;
+}
+function creditRechargeEnabled(brandId,env=process.env){
+ return env.CREDIT_BILLING_MANUAL_RECHARGE_TEST_ENABLED==='true' &&
+  enabledForBrand(brandId,env) && creditOfferEnabled(env);
 }
 function quote(netPaise){
  const taxBps=configuredWalletRechargeTaxBps();
@@ -93,15 +98,32 @@ async function ensureRechargeEligible(db,subscription,brandId){
  throw new Error('paid_subscription_required');
 }
 async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps},deps=dependencies()){
- const {db,gateway}=deps;
  const price=quote(netPaise);
  if(expectedTotalPaise!==price.totalPaise||expectedTaxBps!==price.taxBps)
   throw new Error('recharge_quote_changed');
+ return createRechargeOrder({brandId,userId,price},deps);
+}
+async function createCreditRecharge({brandId,userId,credits,expectedPriceVersion,expectedTotalPaise,expectedTaxBps},deps){
+ if(!creditRechargeEnabled(brandId) || !require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode()){
+  throw new Error('wallet_recharge_unavailable');
+ }
+ const priced=quoteCreditRecharge(credits,configuredWalletRechargeTaxBps());
+ if(expectedPriceVersion!==priced.priceVersion||expectedTotalPaise!==priced.totalMinor||expectedTaxBps!==priced.taxBps){
+  throw new Error('recharge_quote_changed');
+ }
+ return createRechargeOrder({brandId,userId,price:{
+  netPaise:priced.netMinor,taxPaise:priced.taxMinor,totalPaise:priced.totalMinor,taxBps:priced.taxBps,
+  creditUnits:priced.credits*unitsPerCredit,creditPriceVersion:priced.priceVersion
+ }},deps??dependencies());
+}
+async function createRechargeOrder({brandId,userId,price},{db,gateway}){
  const id=randomUUID();
+ const credit=price.creditUnits!=null;
  let existing;
- if(workspaceOwnerRechargeEnabled(brandId)){
-  const reservation=await result(db.rpc('reserve_workspace_owner_recharge',{
-   p_brand:brandId,p_actor:userId,p_recharge:id,p_net:price.netPaise,p_tax:price.taxPaise,p_total:price.totalPaise
+ if(credit||workspaceOwnerRechargeEnabled(brandId)){
+  const reservation=await result(db.rpc(credit?'reserve_workspace_owner_credit_recharge':'reserve_workspace_owner_recharge',{
+   p_brand:brandId,p_actor:userId,p_recharge:id,p_net:price.netPaise,p_tax:price.taxPaise,p_total:price.totalPaise,
+   ...(credit?{p_credit_units:price.creditUnits,p_price_version:price.creditPriceVersion,p_tax_bps:price.taxBps}:{})
   }));
   if(!reservation)throw new Error('workspace_not_owned');
   if(reservation.outcome==='existing' && reservation.recharge)existing=reservation.recharge;
@@ -119,7 +141,10 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
  }
  if(existing){
   if(existing.owner_user_id!==userId||existing.net_paise!==price.netPaise||
-     existing.tax_paise!==price.taxPaise||existing.total_paise!==price.totalPaise)
+     existing.tax_paise!==price.taxPaise||existing.total_paise!==price.totalPaise||
+     (existing.credit_units??null)!==(price.creditUnits??null)||
+     (existing.credit_price_version??null)!==(price.creditPriceVersion??null)||
+     (credit&&existing.credit_tax_bps!==price.taxBps))
    throw new Error('pending_recharge_exists');
   if(existing.review_required||!existing.provider_order_id)throw new Error('recharge_creation_requires_review');
   return existing;
@@ -232,4 +257,5 @@ async function reconcileOpenRecharge(deps){
  }
  return report;
 }
-module.exports={enabled,enabledForBrand,quote,dependencies,create,refresh,refreshForWorkspaceOwner,ownerSubscription,quoteSubscription,ensureRechargeEligible,reconcileOpenRecharge};
+module.exports={enabled,enabledForBrand,creditRechargeEnabled,quote,dependencies,create,createCreditRecharge,
+ refresh,refreshForWorkspaceOwner,ownerSubscription,quoteSubscription,ensureRechargeEligible,reconcileOpenRecharge};

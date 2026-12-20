@@ -453,5 +453,48 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         print('PASS real PostgreSQL: 20 concurrent requests across three channels, '
               '3 funded, no overspend, tenant isolation, settlement release; '
               '20 capped concurrent requests, 4 funded; recharge review blocks concurrent posting')
+
+        sql("""alter table brands add column is_active boolean not null default true;
+          alter table billing_subscriptions add column if not exists renewal_charge_review_required boolean not null default false,
+            add column if not exists subscription_refund_review_required boolean not null default false;
+          create or replace function workspace_team_role(text,text) returns text language sql as
+            $$select 'owner' where $1='quantity-owner' and $2='quantity-checkout'$$;
+          insert into brands(id) values('quantity-checkout');
+          insert into billing_subscriptions(id,brand_id,plan_version,owner_user_id,paid_until)
+            values(gen_random_uuid(),'quantity-checkout','credit-subscription-inr-v1','quantity-owner',now()+interval '1 day');""")
+        for name in ('20261208013724_record_verified_wallet_refunds.sql',
+                     '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
+                     '20261218205000_reserve_workspace_owner_recharge.sql',
+                     '20261220173500_bind_manual_recharge_credit_units.sql'):
+            migration(name)
+
+        def reserve_credit_order(_):
+            order_id = uuid.uuid4()
+            state = sql("select reserve_workspace_owner_credit_recharge("
+                        f"'quantity-checkout','quantity-owner','{order_id}',9950,1791,11741,"
+                        "500000,'credit-recharge-inr-test-v1',1800)->>'outcome'")
+            return order_id, state
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            orders = list(pool.map(reserve_credit_order, range(12)))
+            purchased_order, = [order for order, state in orders if state == 'reserved']
+            assert sum(state == 'existing' for _, state in orders) == 11
+            sql(f"update ai_wallet_recharges set status='order_created',provider_order_id='order_CreditRace' "
+                f"where id='{purchased_order}'")
+            captures = list(pool.map(lambda _: sql("select post_verified_wallet_recharge("
+                f"'{purchased_order}','quantity-checkout','order_CreditRace','pay_CreditRace',11741,'INR')"), range(12)))
+            assert captures.count('posted') == 1 and captures.count('already_posted') == 11, captures
+            assert sql(f"select count(*)||':'||sum(units) from ai_credit_unit_ledger "
+                       f"where recharge_id='{purchased_order}'") == '1:500000'
+            assert sql("select count(*) from ai_credit_ledger where brand_id='quantity-checkout'") == '0'
+            sql("select record_verified_wallet_refund("
+                f"'{purchased_order}','order_CreditRace','pay_CreditRace','rfnd_CreditRace',11741,11741,'INR',11741)")
+            reversals = list(pool.map(lambda _: sql("select reverse_verified_full_wallet_recharge_refund("
+                f"'{purchased_order}','quantity-checkout','order_CreditRace','pay_CreditRace','INR',11741,"
+                "'quantity-operator')"), range(12)))
+            assert reversals.count('reversed') == 1 and reversals.count('already_reversed') == 11, reversals
+            assert sql(f"select count(*)||':'||sum(units) from ai_credit_unit_ledger "
+                       f"where recharge_id='{purchased_order}'") == '2:0'
+        print('PASS 12 concurrent credit orders, captures and refunds each preserve one intent and one exact ledger movement')
     finally:
         command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')
