@@ -52,4 +52,7 @@ async function creditUsage({brandId,userId,from,to},deps=dependencies()){
  dates(from,to);
  return readOwnerCredits({brandId,userId},'read_customer_credit_usage',{p_from:from,p_to:to},deps);
 }
-module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage};
+async function creditSpending(target,deps=dependencies()){
+ return readOwnerCredits(target,'read_customer_credit_spending',{},deps);
+}
+module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending};

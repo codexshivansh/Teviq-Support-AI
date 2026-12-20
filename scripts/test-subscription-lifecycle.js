@@ -135,7 +135,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261219225200_read_wallet_usage_analytics.sql', 'utf8'));
  await db.exec(fs.readFileSync('scripts/test-workspace-wallet-analytics.sql', 'utf8'));
  console.log('PASS wallet analytics exact funding, tenant and owner scope, range, service-only access and inconsistent data rejection');
- for(const name of ['20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
+ for(const name of ['20261208013724_record_verified_wallet_refunds.sql',
+  '20261217092457_reconcile_manual_wallet_refunds_and_disputes.sql',
   '20261217210314_close_uncredited_manual_wallet_refunds.sql','20261219230100_read_wallet_summary_snapshot.sql']){
   await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
@@ -1994,6 +1995,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec(fs.readFileSync('scripts/test-credit-conversation-analytics.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220210000_read_credit_cycle_spending.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-cycle-spending.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
@@ -2001,6 +2004,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS single-plan paid activation and renewal allocate exactly 1,000 credits per verified invoice');
  console.log('PASS isolated credit trial eligibility, immutable allowance, exact schedule and replay-safe allocation');
  console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
+ console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

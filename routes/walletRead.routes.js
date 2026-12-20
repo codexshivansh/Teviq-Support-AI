@@ -52,4 +52,12 @@ router.get('/:brandId/credit-usage',requireCreditRead,requireBillingOwner,async(
   return res.status(503).json({message:'Credit usage is unavailable.'});
  }
 });
+router.get('/:brandId/credit-spending',requireCreditRead,requireBillingOwner,async(req,res)=>{
+ try{return res.json({spending:await wallet.creditSpending({brandId:req.params.brandId,userId:req.auth.userId})});}
+ catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  if(error.message==='subscription_not_found')return res.sendStatus(404);
+  return res.status(503).json({message:'Billing spending is unavailable.'});
+ }
+});
 module.exports=router;

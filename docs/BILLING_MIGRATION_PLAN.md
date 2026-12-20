@@ -16,6 +16,8 @@ The first staging inventory found 14 legacy subscription records across Starter,
 
 `20261220203000` adds the private Website request journal, expiry, scoped replay and revocation after support erasure. The seven-migration rehearsal verified the exact cached reply, in-progress fence and rejection of an erased session. The final read confirmed the replay RPC and fixture workspace were absent after rollback.
 
+`20261220210000` adds the service-only spending projection and partial indexes for verified wallet payment dates. It writes no ledger or provider records. The eight-migration rehearsal verified paid and grace windows and refund evidence, then confirmed rollback. Apply the index and RPC migration with the backend before releasing the dashboard.
+
 1. Inventory contract versions, paid coverage, signed payment receipts, old mandates, owner evidence, unsettled usage and legacy balances by workspace. Flag divergent evidence for review. Obtain approval for affected customer contracts before any commercial migration.
 2. Rehearse additive schemas and versioned offer activation with fixtures. Keep existing provider and accounting records intact. Plan conversions using exact source references and preserved value. Treat a source amount that cannot be represented losslessly as an explicit remainder or review item. Deduplicate each conversion by workspace and legacy entry or balance snapshot.
 3. Change funding mode only within the workspace's accounting transaction at the approved boundary. Fence new old-model reservations and in-flight payment or refund activity with the existing workspace locks. Keep reconciling those records under their original terms. Separate reversible feature disablement from financial recovery.

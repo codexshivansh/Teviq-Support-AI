@@ -124,6 +124,10 @@ const db = {
       assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner, p_from: '2026-12-06', p_to: '2026-12-07' });
       return read(name, { consumedCredits: '0.159' });
     }
+    if (name === 'read_customer_credit_spending') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
+      return read(name, { period: null });
+    }
     if (name === 'update_workspace_owner_spending_caps') {
       await read(name);
       if (args.p_brand !== 'fixture' || args.p_actor !== workspaceOwner) return { data: null, error: null };
@@ -388,12 +392,13 @@ walletRecharge.dependencies = () => ({
 
     const creditPaths = [
       ['/credit-balance', 'read_customer_credit_balance', 'balance', 'totalAvailableCredits', '1.251'],
-      ['/credit-usage?from=2026-12-06&to=2026-12-07', 'read_customer_credit_usage', 'usage', 'consumedCredits', '0.159']
+      ['/credit-usage?from=2026-12-06&to=2026-12-07', 'read_customer_credit_usage', 'usage', 'consumedCredits', '0.159'],
+      ['/credit-spending', 'read_customer_credit_spending', 'spending', 'period', null]
     ];
     const creditRead = (path, actor, workspace='fixture') => fetch(url + '/wallet/' + workspace + path, {
       headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.84' }, signal: AbortSignal.timeout(5000)
     });
-    assert.equal((await creditRead(creditPaths[0][0], 'successor')).status, 503);
+    for (const [path] of creditPaths) assert.equal((await creditRead(path, 'successor')).status, 503);
     const restoreDatabase = process.env.SUPABASE_URL;
     Object.assign(process.env, {
       NODE_ENV: 'staging', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
@@ -430,7 +435,7 @@ walletRecharge.dependencies = () => ({
       delete process.env.ISOLATED_TEST_SUPABASE_URL;
       delete process.env.PRODUCTION_SUPABASE_URL;
     }
-    console.log('PASS credit balance and usage stay staged, workspace-scoped and hidden after ownership transfer');
+    console.log('PASS credit balance, usage and spending stay staged, workspace-scoped and hidden after ownership transfer');
 
     for (const [pause, expectedActors] of [
       ['update_workspace_owner_spending_caps', []], ['spending_caps_write_response', ['payer']]
