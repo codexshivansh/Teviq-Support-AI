@@ -1975,8 +1975,12 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await channelAllowed(),false,'previously revoked trial cannot use a stale enabled access row');
  await db.exec('begin');
  await db.exec(fs.readFileSync('scripts/test-scheduled-first-subscription-charge.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261207121826_subscription_webhook_receipts.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220163845_correlate_subscription_charge_receipts.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-subscription-charge-webhook-receipts.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
+ console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

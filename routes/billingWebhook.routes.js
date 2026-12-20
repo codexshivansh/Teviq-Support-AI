@@ -85,7 +85,8 @@ router.post('/', async (req, res) => {
           rawBody: req.rawBody,
           eventType: req.body.event,
           providerSubscriptionId: id,
-          eventId: req.get('x-razorpay-event-id')
+          eventId: req.get('x-razorpay-event-id'),
+          payment: req.body.payload?.payment?.entity
         });
         return res.sendStatus(200);
       }

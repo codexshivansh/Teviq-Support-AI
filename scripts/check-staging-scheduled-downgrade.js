@@ -53,7 +53,8 @@ function readFixture() {
         where r.subscription_id=s.id and r.provider_subscription_id='${predecessor}' and r.activated_at is not null),
       'notices', (select coalesce(jsonb_agg(n), '[]')
         from public.workspace_team_downgrade_notices n where n.brand_id=b.id),
-      'events', (select coalesce(jsonb_agg(jsonb_build_object('provider', w.provider_subscription_id, 'event', w.event_type)), '[]')
+      'events', (select coalesce(jsonb_agg(jsonb_build_object('provider', w.provider_subscription_id, 'event', w.event_type,
+        'payment', w.provider_payment_id, 'invoice', w.provider_invoice_id)), '[]')
         from public.billing_subscription_webhook_receipts w where w.provider_subscription_id in (
           select r.provider_subscription_id from public.billing_mandate_replacements r where r.subscription_id=s.id))
     )
@@ -222,6 +223,9 @@ async function main() {
       'Expected an effective Starter mandate with one posted recurring charge.');
       const ledger = fixture.payments.find(payment => payment.payment_id === recurring[0].payment_id);
       assert.equal(ledger?.invoice_id, recurring[0].id, 'Expected the exact Starter invoice in the ledger.');
+      assert.ok(fixture.events.some(receipt => receipt.provider === id && receipt.event === 'subscription.charged' &&
+        receipt.payment === ledger.payment_id && receipt.invoice === ledger.invoice_id),
+      'Missing the signed charge receipt for the exact Starter payment and invoice.');
       const paidAt = Date.parse(ledger.provider_paid_at);
       assert.ok(paidAt >= boundary && paidAt <= Date.now() && paidAt < Date.parse(fixture.paidThrough),
         'The recurring payment was outside the required billing period.');

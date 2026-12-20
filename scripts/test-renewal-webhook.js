@@ -39,7 +39,7 @@ const db = {
       async upsert(row, options) {
         assert.equal(table, 'billing_subscription_webhook_receipts');
         assert.deepEqual(options, { onConflict: 'body_sha256', ignoreDuplicates: true });
-        assert.deepEqual(Object.keys(row).sort(),
+        assert.deepEqual(Object.keys(row).filter(key => !['provider_payment_id', 'provider_invoice_id'].includes(key)).sort(),
           ['body_sha256', 'event_type', 'provider_event_id', 'provider_subscription_id']);
         assert.match(row.body_sha256, /^[0-9a-f]{64}$/);
         if (receiptWriteFails) return { error: new Error('receipt storage failed') };
@@ -120,8 +120,9 @@ renewal.refreshProviderReplacement = async ({ subscriptionId, replacementId }) =
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = 'http://127.0.0.1:' + server.address().port + '/billing-webhook';
-  const post = (id, signed, eventId, event = 'subscription.authenticated') => {
-    const body = JSON.stringify({ event, payload: { subscription: { entity: { id } } } });
+  const post = (id, signed, eventId, event = 'subscription.authenticated', payment) => {
+    const payload = { subscription: { entity: { id } }, ...(payment ? { payment: { entity: payment } } : {}) };
+    const body = JSON.stringify({ event, payload });
     const headers = { 'Content-Type': 'application/json' };
     if (eventId) headers['x-razorpay-event-id'] = eventId;
     if (signed) headers['x-razorpay-signature'] = createHmac('sha256', process.env.RAZORPAY_WEBHOOK_SECRET).update(body).digest('hex');
@@ -293,11 +294,30 @@ renewal.refreshProviderReplacement = async ({ subscriptionId, replacementId }) =
     oldRemote.current_start=late.billing_start;
     oldRemote.current_end=late.billing_end;
     const beforeLate=receipts.size;
+    const captured = { entity:'payment', status:'captured', id:late.payment_id, invoice_id:late.id,
+      email:'ignored@example.invalid', card:{last4:'0000'} };
+    assert.equal((await post(oldRemote.id,false,'unsigned-charge','subscription.charged',captured)).status,401);
     for (const eventId of ['first-late','replay-late']) {
-      assert.equal((await post(oldRemote.id,true,eventId,'subscription.charged')).status,200);
+      assert.equal((await post(oldRemote.id,true,eventId,'subscription.charged',captured)).status,200);
     }
     assert.equal(receipts.size,beforeLate+1,'the signed body is the replay key');
+    const receipt = [...receipts.values()].find(row=>row.provider_event_id==='first-late');
+    assert.deepEqual(Object.keys(receipt).sort(), ['body_sha256','event_type','provider_event_id',
+      'provider_invoice_id','provider_payment_id','provider_subscription_id']);
+    assert.equal(receipt.provider_subscription_id,oldRemote.id);
+    assert.equal(receipt.provider_payment_id,late.payment_id);
+    assert.equal(receipt.provider_invoice_id,late.id);
     assert.deepEqual(patches,Array(2).fill({renewal_charge_review_required:true,subscription_refund_review_required:true}));
+    for (const [id,event,payment] of [
+      ['other-event','subscription.authenticated',captured],
+      ['missing-invoice','subscription.charged',{...captured,invoice_id:null}],
+      ['invalid-payment','subscription.charged',{...captured,id:'invalid'}],
+      ['uncaptured','subscription.charged',{...captured,status:'authorized'}]
+    ]) {
+      assert.equal((await post(oldRemote.id,true,id,event,payment)).status,200);
+      const unlinked = [...receipts.values()].find(row=>row.provider_event_id===id);
+      assert.ok(unlinked && !Object.hasOwn(unlinked,'provider_payment_id') && !Object.hasOwn(unlinked,'provider_invoice_id'));
+    }
     const report=await inspectSubscriptionMandates({subscription:current,gateway:stageGateway,db:stageDb,result:billing.result});
     const oldReport=report.mandates.find(row=>row.kind==='paid_upgrade_predecessor');
     assert.equal(report.mandates[0].subscriptionId,current.provider_subscription_id);
