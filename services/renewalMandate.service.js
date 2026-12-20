@@ -362,7 +362,7 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
  // Activation and the first recurring invoice can become visible separately.
  // Wait for a consistent read without placing a review hold on the old plan.
  const expectedUnpaidInvoice=unresolvedInvoices.length===1&&unresolvedInvoices[0].payment_id==null&&
-  failedDowngradeInvoice(intent,history.items)===unresolvedInvoices[0].id;
+  failedDowngradeInvoice(intent,unresolvedInvoices)===unresolvedInvoices[0].id;
  if(remote.status==='active'&&!intent.cancel_requested_at&&[0,1].includes(remote.paid_count)&&
     paidInvoices.length===0&&(unresolvedInvoices.length===0||expectedUnpaidInvoice)){
   throw new Error('renewal_payment_evidence_pending');
@@ -373,11 +373,12 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
  }
 
  const invoice=paidInvoices.length===1?paidInvoices[0]:null;
- const payment=invoice?.payment_id?await gateway.payment(invoice.payment_id):null;
  try{
   if(!invoice||intent.cancel_requested_at||remote.status!=='active'||
-     !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0||
-     payment?.invoice_id!==invoice.id||invoice.amount_paid!==paymentTerms.amount_paise)
+     !Number.isSafeInteger(invoice.paid_at)||invoice.paid_at<=0||invoice.amount_paid!==paymentTerms.amount_paise)
+   throw new Error('scheduled_downgrade_payment_requires_review');
+  const payment=invoice.payment_id?await gateway.payment(invoice.payment_id):null;
+  if(payment?.invoice_id!==invoice.id)
    throw new Error('scheduled_downgrade_payment_requires_review');
   const {p_id,...verified}=billing.verifyInvoice(paymentTerms,invoice,payment);
   const paidAt=invoice.paid_at*1000;
@@ -386,7 +387,8 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
      paidAt>Date.now()||![0,1].includes(remote.paid_count)){
    throw new Error('scheduled_downgrade_payment_requires_review');
   }
-  if(remote.paid_count===0)throw new Error('renewal_payment_evidence_pending');
+  if(unresolvedInvoices.length>0&&!expectedUnpaidInvoice)throw new Error('scheduled_downgrade_payment_requires_review');
+  if(remote.paid_count===0||expectedUnpaidInvoice)throw new Error('renewal_payment_evidence_pending');
   await billing.result(db.rpc('apply_observed_scheduled_subscription_downgrade',{
    ...verified,p_replacement:intent.id,p_provider:mandate,
    p_provider_paid_at:new Date(paidAt).toISOString(),
@@ -395,7 +397,7 @@ async function refreshScheduledDowngrade(subscription,intent,remote,observedAt,{
   }));
  }catch(error){
   if(error.code==='P0001'||['invoice_requires_review','scheduled_downgrade_payment_requires_review'].includes(error.message)){
-   const reported=invoice||(paidInvoices.length===0&&unresolvedInvoices.length===1?unresolvedInvoices[0]:null);
+   const reported=unresolvedInvoices.length===1&&(!invoice||!expectedUnpaidInvoice)?unresolvedInvoices[0]:invoice;
    await recordReplacementChargeReview({db,intent,expectedProvider:intent.old_provider_subscription_id,
     source:'scheduled_downgrade',error,invoice:reported});
   }

@@ -418,14 +418,38 @@ billing.reconcile=async (row,_deps,options)=>{
 
  const beforeSettlement={...s};
  const pendingReplacement={...intent};
+ const paidInvoice=reactivationInvoices[0];
+ const extraIssuedInvoice={...dueInvoice,id:'inv_ExtraRecurring'};
+ const extraPartialInvoice={...extraIssuedInvoice,id:'inv_ExtraPartial',status:'partially_paid',
+  amount_paid:100,amount_due:99800,payment_id:'pay_ExtraPartial'};
  downgradePaidCount=1;
+ reactivationInvoices=[paidInvoice,extraIssuedInvoice];
+ await assert.rejects(renewal.refresh(downgrade,deps),/renewal_payment_evidence_pending/);
+ assert.equal(intent.activated_at,null);
+ assert.equal(s.renewal_charge_review_required,false);
+
+ reactivationInvoices=[paidInvoice,{...extraIssuedInvoice,status:'cancelled'},{
+  id:'inv_Authorization',subscription_id:'sub_downgrade',status:'paid',amount:500,amount_paid:500,currency:'INR'
+ }];
  assert.ok((await renewal.refresh(downgrade,deps)).activated_at);
  assert.equal(s.plan_version,'starter-test-v1');
  assert.equal(chargeReviewObservations.length,reviewCount,'normal reconciliation needs no operator intervention');
 
  Object.assign(s,beforeSettlement);
  intent=pendingReplacement;
- const paidInvoice=reactivationInvoices[0];
+ reactivationInvoices=[paidInvoice,extraPartialInvoice];
+ downgradePaidCount=0;
+ await assert.rejects(renewal.refresh(downgrade,deps),/scheduled_downgrade_payment_requires_review/);
+ assert.equal(intent.activated_at,null);
+ assert.equal(s.provider_subscription_id,'sub_old');
+ assert.equal(s.paid_until,beforeEvidence);
+ assert.equal(s.plan_version,'standard-test-v1');
+ assert.equal(s.renewal_charge_review_required,true);
+ assert.equal(chargeReviewObservations.at(-1).p_invoice,extraPartialInvoice.id);
+ assert.equal(chargeReviewObservations.pop().p_payment,extraPartialInvoice.payment_id);
+
+ s.renewal_charge_review_required=false;
+ downgradePaidCount=1;
  reactivationInvoices=[{...paidInvoice,paid_at:dueAnchor-1}];
  await assert.rejects(renewal.refresh(downgrade,deps),/scheduled_downgrade_payment_requires_review/);
  assert.equal(s.provider_subscription_id,'sub_old');

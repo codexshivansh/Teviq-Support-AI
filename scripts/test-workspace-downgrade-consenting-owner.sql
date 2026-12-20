@@ -107,6 +107,31 @@ begin
     raise exception 'Scheduled downgrade activity was visible to the wrong subject';
   end if;
 
+  if not public.observe_downgrade_provider_state(replacement, 'sub_DowngradeConsentReplacement',
+      'active', clock_timestamp(), null, false) then
+    raise exception 'Unable to record the matched active downgrade';
+  end if;
+  for attempt in 1..2 loop
+    if not public.record_billing_renewal_charge_review(
+        'fe7a81cf-a8d3-445e-bd29-507394260cb9', 'sub_DowngradeConsentPredecessor',
+        'sub_DowngradeConsentReplacement', replacement, 'scheduled_downgrade', 'payment_requires_review',
+        'inv_DowngradeConflict', 'pay_DowngradeConflict') then
+      raise exception 'Conflicting invoice evidence was rejected';
+    end if;
+  end loop;
+  if (select count(*) from public.billing_renewal_charge_review_events where replacement_id = replacement) <> 1
+     or not exists (select from public.billing_renewal_charge_review_events where replacement_id = replacement
+       and reported_invoice_id = 'inv_DowngradeConflict' and reported_payment_id = 'pay_DowngradeConflict')
+     or not exists (select from public.billing_subscriptions where brand_id = fixture
+       and renewal_charge_review_required and plan_version = 'standard-test-v1')
+     or not exists (select from public.billing_mandate_replacements where id = replacement and activated_at is null)
+     or (select count(*) from public.billing_subscription_payments
+       where subscription_id = 'fe7a81cf-a8d3-445e-bd29-507394260cb9') <> 1
+     or (select count(*) from public.ai_usage_cycles where brand_id = fixture and included_allowance = 3000000) <> 1
+     or public.workspace_team_roster(owner_id, fixture)->'paidEntitlements'->>'seatLimit' is distinct from '5' then
+    raise exception 'Conflicting invoice review changed the paid plan, seats, token cycle or payment ledger';
+  end if;
+
   update public.client_workspace_owners set owner_user_id = 'downgrade-next-owner'
   where brand_id = fixture;
   if public.workspace_team_roster('downgrade-next-owner', fixture)->'scheduledDowngrade' is distinct from 'null'::jsonb
