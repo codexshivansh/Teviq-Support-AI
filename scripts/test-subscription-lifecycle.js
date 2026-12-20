@@ -153,6 +153,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220034037_fence_workspace_transfer_during_manual_recharge_review.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220034724_recheck_first_subscription_during_ownership_transfer.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
@@ -1870,6 +1871,18 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   access_started_at=access_started_at-interval '100 days',paid_until=now()-interval '5 days',
   cancelled_at=now()-interval '6 days',cancel_requested_at=now()-interval '6 days' where id=$1 returning *`,[id]);
  const expired=priorPaid.rows[0], reactivationId=randomUUID();
+ // Age the recorded paid periods with the fixture's paid-through date so they
+ // cannot accidentally overlap the new checkout's current provider boundary.
+ const paidAge=[id,renewed.paid_until,expired.paid_until];
+ await db.query(`update billing_subscription_payments set
+   period_start=period_start-($2::timestamptz-$3::timestamptz),
+   period_end=period_end-($2::timestamptz-$3::timestamptz),
+   provider_paid_at=provider_paid_at-($2::timestamptz-$3::timestamptz)
+   where subscription_id=$1`,paidAge);
+ await db.query(`update ai_usage_cycles set
+   period_start=period_start-($2::timestamptz-$3::timestamptz),
+   period_end=period_end-($2::timestamptz-$3::timestamptz)
+   where subscription_id=$1 and cycle_kind='paid'`,paidAge);
  await db.query("update ai_trial_limits set starts_at=$1::timestamptz-interval '30 days',ends_at=$1 where brand_id='client'",[expired.paid_until]);
  const createReactivation=()=>db.query('select create_expired_reactivation_with_plan($1,$2,$3,$4,$5,$6,$7,$8,$9)',
   [id,reactivationId,expired.provider_subscription_id,expired.provider_status,expired.paid_until,expired.cancel_requested_at,expired.cancelled_at,'reactivation-consent',
