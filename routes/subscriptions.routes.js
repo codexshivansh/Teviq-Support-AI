@@ -1,7 +1,6 @@
 const router=require('express').Router();
 const rateLimit=require('express-rate-limit');
 const {isWorkspaceTeamMode,requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
-const {workspaceTransferEnabled}=require('../config/env');
 const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/subscriptionOwnerRead.service');
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
@@ -227,19 +226,17 @@ for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async
  const deps=service.dependencies();
  const brandId=req.params.brandId,userId=req.auth.userId;
  const owner={brandId,userId};
- const transferBilling=isWorkspaceTeamMode() &&
-  workspaceTransferEnabled(process.env,req.params.brandId);
- const readSubscription=()=>transferBilling
-  ? readOwnerSubscription(deps.db,owner,'*')
-  : deps.db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle();
- const requestCancellation=()=>transferBilling
+ const teamMode=isWorkspaceTeamMode();
+ const readSubscription=()=>readOwnerSubscription(deps.db,owner,'*');
+ const requestCancellation=()=>teamMode
   ? deps.db.rpc('request_workspace_owner_subscription_cancellation',{p_brand:brandId,p_actor:userId})
   : deps.db.rpc('request_subscription_cancellation',{p_brand:brandId,p_owner:userId});
  let s=await service.result(action==='cancel'?requestCancellation():readSubscription());
+ await assertCurrentBillingOwner(deps.db,owner);
  if(!s)return res.sendStatus(404);
  if(s.cancel_requested_at){
   let refreshed;
-  if(transferBilling){
+  if(teamMode){
    const replacement=await renewal.openIntent(deps.db,s.id);
    if(replacement)refreshed=await renewal.refreshProviderReplacement({
     subscriptionId:s.id,replacementId:replacement.id
@@ -249,10 +246,16 @@ for(const action of ['refresh','cancel'])router.post(`/:brandId/${action}`,async
   }
   if(refreshed?.activated_at){
    s=await service.result(readSubscription());
+   await assertCurrentBillingOwner(deps.db,owner);
    if(!s)return res.sendStatus(404);
   }
  }
- s=await service.reconcile(s,deps);res.json({subscription:service.publicState(s)});
- }catch{res.status(503).json({message:action==='cancel'?'Cancellation request recorded if received. Confirmation is still pending; refresh status or contact support before the charge deadline.':'Verification pending. Retry status; do not start another payment.'});}
+ s=await service.reconcile(s,deps);
+ await assertCurrentBillingOwner(deps.db,owner);
+ return res.json({subscription:service.publicState(s)});
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+  return res.status(503).json({message:action==='cancel'?'Cancellation request recorded if received. Confirmation is still pending; refresh status or contact support before the charge deadline.':'Verification pending. Retry status; do not start another payment.'});
+ }
 });
 module.exports=router;

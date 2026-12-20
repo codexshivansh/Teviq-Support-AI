@@ -5,6 +5,7 @@ const supabase = require('@supabase/supabase-js');
 supabase.createClient = () => db;
 const billing = require('../services/subscriptionBilling.service');
 const walletRecharge = require('../services/walletRecharge.service');
+const renewalMandate = require('../services/renewalMandate.service');
 const now = Date.now();
 const day = 86400000;
 const period = {
@@ -38,6 +39,9 @@ let workspaceOwner = 'payer';
 let pendingRead;
 let roleError;
 const capActors = [];
+const cancellationActors = [];
+const reconciliations = [];
+const replacementRefreshes = [];
 
 async function read(name, data) {
   if (pendingRead?.name === name) {
@@ -98,6 +102,13 @@ const db = {
         cycle_cap_subpaise: args.p_cycle, business_timezone: args.p_timezone, updated_at: period.period_start };
       return read('spending_caps_write_response', rows.ai_spending_policies);
     }
+    if (name === 'request_workspace_owner_subscription_cancellation') {
+      await read(name);
+      if (args.p_brand !== subscription.brand_id || args.p_actor !== workspaceOwner) return { data: null, error: null };
+      cancellationActors.push(args.p_actor);
+      subscription.cancel_requested_at ||= period.period_start;
+      return { data: { ...subscription }, error: null };
+    }
     throw new Error('Unexpected database operation: ' + name);
   }
 };
@@ -116,6 +127,14 @@ billing.dependencies = () => ({
     }
   }
 });
+billing.reconcile = async snapshot => {
+  reconciliations.push({ id: snapshot.id, payer: snapshot.owner_user_id });
+  return (await read('subscription_reconcile', snapshot)).data;
+};
+renewalMandate.refreshProviderReplacement = async target => {
+  replacementRefreshes.push(target);
+  return null;
+};
 walletRecharge.enabledForBrand = brand => brand === recharge.brand_id;
 walletRecharge.dependencies = () => ({
   db,
@@ -159,6 +178,10 @@ walletRecharge.dependencies = () => ({
   const saveCaps = (actor, daily) => fetch(url + '/subscriptions/fixture/spending-caps', {
     method: 'PUT', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
     body: JSON.stringify({ dailyCapSubpaise: daily, cycleCapSubpaise: 1234567, businessTimezone: 'Asia/Kolkata' }),
+    signal: AbortSignal.timeout(5000)
+  });
+  const subscriptionAction = (actor, action) => fetch(url + '/subscriptions/fixture/' + action, {
+    method: 'POST', headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.64' },
     signal: AbortSignal.timeout(5000)
   });
 
@@ -258,6 +281,47 @@ walletRecharge.dependencies = () => ({
     assert.equal(subscription.owner_user_id, 'payer');
     assert.deepEqual(capActors, ['payer', 'successor']);
     console.log('PASS spending caps follow the current workspace owner outside the transfer scope and conceal a revoked response.');
+
+    for (const [action, pause, expectedReconciliations] of [
+      ['refresh', 'billing_subscriptions', 0], ['refresh', 'subscription_reconcile', 1],
+      ['cancel', 'request_workspace_owner_subscription_cancellation', 1]
+    ]) {
+      workspaceOwner = 'payer';
+      pendingRead = { name: pause, entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      const response = subscriptionAction('payer', action);
+      try {
+        await Promise.race([pendingRead.entered.promise, response.then(completed => {
+          throw new Error(`Subscription ${action} completed with HTTP ${completed.status} before ${pause}.`);
+        })]);
+        workspaceOwner = 'successor';
+      } finally {
+        pendingRead.release.resolve();
+        pendingRead = null;
+      }
+      const denied = await response;
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await denied.json(), { error: 'workspace_access_denied' });
+      assert.equal(reconciliations.length, expectedReconciliations);
+      assert.deepEqual(cancellationActors, []);
+      assert.deepEqual(replacementRefreshes, []);
+    }
+
+    const refreshed = await subscriptionAction('successor', 'refresh');
+    assert.equal(refreshed.status, 200);
+    assert.equal(refreshed.headers.get('cache-control'), 'private, no-store');
+    assert.equal((await refreshed.json()).subscription.id, subscription.id);
+    const cancelled = await subscriptionAction('successor', 'cancel');
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.headers.get('cache-control'), 'private, no-store');
+    const cancellation = (await cancelled.json()).subscription;
+    assert.equal(cancellation.cancelRequested, true);
+    assert.equal(cancellation.cancelled, false);
+    assert.equal(subscription.cancel_requested_at, period.period_start);
+    assert.deepEqual(cancellationActors, ['successor']);
+    assert.deepEqual(replacementRefreshes, [{ subscriptionId: subscription.id, replacementId: renewal.id }]);
+    assert.deepEqual(reconciliations, Array.from({ length: 3 }, () => ({ id: subscription.id, payer: 'payer' })));
+    console.log('PASS subscription refresh and cancellation follow the current owner while preserving historical mandate and payer binding.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
