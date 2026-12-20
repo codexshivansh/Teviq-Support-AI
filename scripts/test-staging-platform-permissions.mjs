@@ -561,10 +561,14 @@ async function openOwnerBillingReview() {
     if (request.method() === 'GET' && request.url().startsWith(backend + '/api/admin/billing/')) reads++;
   });
   const scan = page.waitForResponse(response => response.url() === backend + '/api/admin/billing/issues');
+  const accountEvidence = page.waitForResponse(response => response.url().startsWith(backend + '/api/platform-team/groq-billing-evidence?'));
   await page.goto(origin + '/admin/billing-review');
   const heading = page.getByRole('heading', { name: 'Billing review queue', exact: true });
   await heading.waitFor();
   const scanResponse = await scan;
+  const expenseHeading = page.getByRole('heading', { name: 'Groq account invoices', exact: true });
+  await expenseHeading.waitFor();
+  assert.equal((await accountEvidence).status(), 200);
   assert.equal(scanResponse.status(), 200);
   assert.match(scanResponse.headers()['cache-control'], /no-store/);
   await page.getByText(/subscription issues across \d+ scanned subscriptions/).waitFor();
@@ -598,6 +602,13 @@ async function openOwnerBillingReview() {
         });
         await page.getByRole('alert').getByText('Platform owner access is required.', { exact: true }).waitFor();
         assert.equal(await heading.count(), 0);
+        assert.equal(await expenseHeading.count(), 0);
+        const formerOwnerEvidence = await api(owner, '/groq-billing-evidence');
+        assert.equal(formerOwnerEvidence.status, 403);
+        assert.match(formerOwnerEvidence.headers.get('cache-control'), /no-store/);
+        const successorEvidence = await api(staff, '/groq-billing-evidence');
+        assert.equal(successorEvidence.status, 200);
+        assert.match(successorEvidence.headers.get('cache-control'), /no-store/);
         assert.equal(await page.getByLabel('Recharge ID or Razorpay payment ID').count(), 0);
         assert.equal(await page.evaluate(() => window.Clerk.session.id), sessionId);
         assert.equal(reads, originalReads);
@@ -1373,8 +1384,9 @@ try {
     if (seeded) {
       sql(`${finance ? `delete from public.platform_team_subscription_portfolio_audit
         where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
-        ${finance ? `delete from public.groq_billing_evidence_reads where actor_user_id in ('${owner.id}','${staff.id}');
-          delete from public.groq_billing_invoice_revisions where invoice_id in
+        ${finance || billingReviewRevocation ? `delete from public.groq_billing_evidence_reads
+          where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
+        ${finance ? `delete from public.groq_billing_invoice_revisions where invoice_id in
             (select id from public.groq_billing_invoices where account_ref='${expenseAccount}');
           delete from public.groq_billing_invoices where account_ref='${expenseAccount}';` : ''}
         delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
