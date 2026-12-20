@@ -2003,6 +2003,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
  await db.exec(fs.readFileSync('scripts/test-credit-notifications.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220230000_credit_subscription_lifecycle_notifications.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-credit-subscription-notices.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
@@ -2013,6 +2015,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
  console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
  console.log('PASS credit notifications preserve threshold, exhaustion, opt-out and verified recharge evidence');
+ console.log('PASS credit subscription notices bind trial timing, failed and verified payments, renewal and cancellation');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

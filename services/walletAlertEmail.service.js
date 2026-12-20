@@ -14,12 +14,18 @@ const WALLET_ALERT_EVENT_TAG = 'teviq_wallet_alert';
 const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const INCLUDED_THRESHOLDS = new Set([50, 80, 90, 95, 100]);
 const CREDIT_INCLUDED_THRESHOLDS = new Set([75, 90, 100]);
+const chargeDate = new Intl.DateTimeFormat('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' });
+const rupees = new Intl.NumberFormat('en-IN', { style: 'currency', currency: 'INR' });
 const CREDIT_MESSAGES = {
   credit_daily_cap: 'An AI request reached your daily spending limit for purchased credits.',
   credit_cycle_cap: 'An AI request reached your billing-cycle spending limit for purchased credits.',
   credit_shortfall: 'An AI request needed more credits than were available.',
   credit_exhausted: 'Your available AI credits are exhausted.',
-  credit_recharge_paid: 'Your manual recharge payment was verified and credits were added.'
+  credit_recharge_paid: 'Your manual recharge payment was verified and credits were added.',
+  credit_subscription_paid: 'Your subscription payment was verified.',
+  credit_renewal_paid: 'Your subscription renewal payment was verified.',
+  credit_subscription_payment_failed: 'Razorpay could not collect your scheduled subscription payment.',
+  credit_subscription_cancelled: 'Your subscription AutoPay cancellation was confirmed.'
 };
 const FUNDING_MESSAGES = {
   low_prepaid: 'Your prepaid balance fell below ₹100.',
@@ -44,10 +50,15 @@ function stagingConfig(env) {
   return { brand, to, key };
 }
 
-function emailBody(alert, to) {
+function emailBody(alert, to, terms) {
+  let reminder;
+  if (alert.kind === 'credit_trial_conversion' && terms?.currency === 'INR' &&
+      Number.isSafeInteger(terms.amountMinor) && terms.amountMinor > 0 && Number.isFinite(Date.parse(terms.chargeAt))) {
+    reminder = `Your first Teviq subscription payment of ${rupees.format(terms.amountMinor / 100)} is scheduled for ${chargeDate.format(new Date(terms.chargeAt))} IST.`;
+  }
   const creditMessage = alert.kind === 'credit_included_usage' && CREDIT_INCLUDED_THRESHOLDS.has(alert.threshold_percent)
     ? `You used ${alert.threshold_percent}% of your included credits in this period.`
-    : Object.hasOwn(CREDIT_MESSAGES, alert.kind) && CREDIT_MESSAGES[alert.kind];
+    : reminder || (Object.hasOwn(CREDIT_MESSAGES, alert.kind) && CREDIT_MESSAGES[alert.kind]);
   const message = creditMessage || (alert.kind === 'included_usage' && INCLUDED_THRESHOLDS.has(alert.threshold_percent)
     ? `You reached ${alert.threshold_percent}% of the included tokens in your current cycle.`
     : Object.hasOwn(FUNDING_MESSAGES, alert.kind) && FUNDING_MESSAGES[alert.kind]);
@@ -103,10 +114,14 @@ function createEmailWorker({ db, clerk, config, send = sendTestEmail, now = Date
       if (!saved || status === 'needs_review') report('[wallet-alert-email] Delivery requires review');
     }
 
-    const body = emailBody(alert, config.to);
-    if (alert.brand_id !== config.brand || !alert.owner_user_id || !body) {
+    if (alert.brand_id !== config.brand || !alert.owner_user_id) {
       return finish({ status: 'needs_review', error: 'recipient_unverified' });
     }
+    const terms = alert.kind === 'credit_trial_conversion'
+      ? await rpc('read_credit_trial_notice_terms', target) : null;
+    const body = emailBody(alert, config.to, terms);
+    if (!body) return finish({ status: 'needs_review',
+      error: alert.kind === 'credit_trial_conversion' ? 'recipient_or_payload_changed' : 'recipient_unverified' });
     let user;
     try {
       const timeout = new AbortController();

@@ -43,7 +43,7 @@ const verifiedUser = {
   emailAddresses: [{ id: 'primary', emailAddress: 'owner@example.com', verification: { status: 'verified' } }]
 };
 
-function harness({ user = verifiedUser, preparation = 'prepared_tagged', notification = alert } = {}) {
+function harness({ user = verifiedUser, preparation = 'prepared_tagged', notification = alert, terms = null } = {}) {
   let claimed = false;
   const calls = [];
   const worker = createEmailWorker({
@@ -55,6 +55,7 @@ function harness({ user = verifiedUser, preparation = 'prepared_tagged', notific
         claimed = true;
         return { data: [notification] };
       }
+      if (name === 'read_credit_trial_notice_terms') return { data: terms };
       return { data: name === 'prepare_tagged_wallet_alert_delivery' ? preparation : true };
     } },
     clerk: { users: { getUser: async () => user } },
@@ -325,7 +326,11 @@ async function main() {
     ['credit_daily_cap',null,/daily spending limit for purchased credits/],
     ['credit_cycle_cap',null,/billing-cycle spending limit for purchased credits/],
     ['credit_shortfall',null,/needed more credits/],
-    ['credit_recharge_paid',null,/recharge payment was verified and credits were added/]
+    ['credit_recharge_paid',null,/recharge payment was verified and credits were added/],
+    ['credit_subscription_paid',null,/subscription payment was verified/],
+    ['credit_renewal_paid',null,/renewal payment was verified/],
+    ['credit_subscription_payment_failed',null,/could not collect your scheduled subscription payment/],
+    ['credit_subscription_cancelled',null,/AutoPay cancellation was confirmed/]
   ]) {
     const notices = harness({ notification: { ...alert, kind, threshold_percent: threshold } });
     await notices.worker.drain();
@@ -335,6 +340,18 @@ async function main() {
     assert.doesNotMatch(JSON.stringify(message),/token|owner@example\.com/i);
     assert.deepEqual(message.tags,[{name:WALLET_ALERT_EVENT_TAG,value:alert.alert_id}]);
   }
+  const trial = { ...alert,kind:'credit_trial_conversion' };
+  const reminder = harness({ notification: trial, terms: {
+    chargeAt:'2026-12-21T18:00:00Z', amountMinor:99900, currency:'INR'
+  } });
+  await reminder.worker.drain();
+  const termsLookup = reminder.calls.find(call => call.name === 'read_credit_trial_notice_terms');
+  assert.equal(termsLookup.args.p_alert,trial.alert_id);
+  assert.equal(termsLookup.args.p_lease,reminder.calls.find(call=>call.name==='prepare_tagged_wallet_alert_delivery').args.p_lease);
+  assert.match(reminder.calls.find(call=>call.name==='send').body.text,/₹999\.00 is scheduled for 21 Dec 2026, 11:30 pm IST/i);
+  const missingTerms = harness({ notification: trial });
+  await missingTerms.worker.drain();
+  assert.equal(missingTerms.calls.some(call=>call.name==='send'),false);
 
   for (const options of [
     { user: { ...verifiedUser, primaryEmailAddressId: 'unknown' } },

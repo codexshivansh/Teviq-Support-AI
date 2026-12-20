@@ -2,7 +2,7 @@ const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createSubscriptionGateway}=require('./subscriptionGateway.service');
 const {plans}=require('./billingCatalog.service');
-const {creditSubscriptionPlan,creditSubscriptionTargeted,creditProviderPlanMapping,creditTrialOffer,
+const {creditSubscriptionPlan,creditSubscriptionTargeted,creditProviderPlanMapping,creditTrialOffer,creditOfferEnabled,
  creditTestProviderPlanName,unitsPerCredit}=require('./creditBillingCatalog.service');
 const CONSENT='trial-autopay-2026-11-21-full-72h';
 const FULL_TRIAL_MS=72*60*60*1000;
@@ -86,6 +86,16 @@ function paidInvoiceNeedsReview(s, invoice, payment) {
 function paidPlanInvoiceMissingPeriod(s, invoice) {
  return isRecurringPaidInvoice(invoice,s.amount_paise) &&
   (!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end));
+}
+function verifiedCreditFailureInvoice(subscription,invoices){
+ const boundary=Date.parse(subscription.paid_until??subscription.trial_ends_at);
+ const periodInvoices=invoices.filter(invoice=>Number.isSafeInteger(invoice.billing_start)&&invoice.billing_start*1000===boundary);
+ if(periodInvoices.length!==1)return null;
+ const [invoice]=periodInvoices;
+ return /^inv_[A-Za-z0-9]+$/.test(invoice.id||'')&&invoice.subscription_id===subscription.provider_subscription_id&&
+  invoice.status==='issued'&&invoice.amount===subscription.amount_paise&&invoice.currency===subscription.currency&&
+  invoice.amount_paid===0&&invoice.amount_due===subscription.amount_paise&&invoice.paid_at==null&&
+  Number.isSafeInteger(invoice.billing_end)&&invoice.billing_end>invoice.billing_start ? invoice.id : null;
 }
 function verifiedInvoiceUrl(row, invoice, providerSubscriptionId, currency) {
  if(!invoice || row.provider_subscription_id!==providerSubscriptionId || invoice.id!==row.invoice_id || invoice.subscription_id!==providerSubscriptionId || invoice.payment_id!==row.payment_id || invoice.status!=='paid' || invoice.amount!==row.amount_paise || invoice.amount_paid!==row.amount_paise || invoice.currency!==currency)return null;
@@ -298,6 +308,22 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
    p_subscription:s.id,p_provider:s.provider_subscription_id,p_paid_until:s.paid_until,
    p_status:remote.status,p_observed_at:observedAt.toISOString()
   }));
+ }
+ if(current.plan_version===creditSubscriptionPlan.id&&creditOfferEnabled(process.env)&&
+  current.last_checked_at===patched.last_checked_at&&current.provider_status===remote.status){
+  const conversionDue=Date.parse(current.trial_ends_at)-Date.now();
+  const trialReminder=remote.status==='authenticated'&&!current.paid_until&&current.access_started_at&&
+   conversionDue>0&&conversionDue<=86400000;
+  const failedInvoice=['pending','halted'].includes(remote.status)
+   ? verifiedCreditFailureInvoice(current,orderedInvoices) : null;
+  if(trialReminder||failedInvoice){
+   try {
+    await result(db.rpc('record_credit_subscription_notice',{
+     p_subscription:current.id,p_provider:current.provider_subscription_id,p_checked_at:patched.last_checked_at,
+     p_status:remote.status,p_failed_invoice:failedInvoice
+    }));
+   } catch { console.warn('[credit-subscription-notices] Could not record a verified billing notice'); }
+  }
  }
  return current;
 }
