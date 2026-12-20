@@ -84,10 +84,13 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
       }
       const sent = await adapter.send(event, connection, reply);
       const providerMessageId = sent?.messages?.[0]?.id || sent?.message_id || null;
+      if (typeof providerMessageId !== 'string' || !providerMessageId.trim()) {
+        throw new Error('provider_send_receipt_missing');
+      }
       await inbox.transitionChannelMessage(event, 'sent', { providerMessageId });
-      if (providerMessageId) await store.recordProviderMessageAccepted({ channel: event.channel, accountId: event.account_id,
+      await store.recordProviderMessageAccepted({ channel: event.channel, accountId: event.account_id,
         messageId: providerMessageId, brandId: event.brand_id, customerId: event.customer_id }).catch(() => {});
-      if (providerMessageId) await store.linkProviderMessageToLatestChatLog({ brandId: event.brand_id,
+      await store.linkProviderMessageToLatestChatLog({ brandId: event.brand_id,
         customerId: event.customer_id, channel: event.channel, reply, messageId: providerMessageId }).catch(() => {});
     } catch (_) {
       report('[channel-inbox] Event requires reconciliation', { id: event.id, channel: event.channel });

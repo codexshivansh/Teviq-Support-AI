@@ -126,8 +126,57 @@ async function run() {
     await assert.rejects(db.query('select review_channel_message($1,$2,$3,$4,$5)', [first.id, 'brand-a', 'actor', 'resolve', 'unauthorized request']));
     await db.exec('reset role');
 
+    await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261220020135_require_channel_send_provider_receipt.sql'), 'utf8'));
+    await add('database-receipt-guard', 'database-receipt-guard');
+    const databaseGuard = await claim();
+    await transition(databaseGuard, 'ready', { reply: 'Answer' });
+    await transition(databaseGuard, 'sending');
+    await assert.rejects(transition(databaseGuard, 'sent'), /ownership_lost/);
+    await assert.rejects(transition(databaseGuard, 'sent', { providerMessageId: '\t\n' }), /ownership_lost/);
+    assert.equal((await db.query('select status from channel_message_inbox where id=$1', [databaseGuard.id])).rows[0].status, 'sending');
+    await transition(databaseGuard, 'sent', { providerMessageId: 'database-verified-id' });
+
     process.env.SUPABASE_URL = 'https://synthetic.invalid';
     process.env.SUPABASE_SERVICE_ROLE_KEY = 'synthetic';
+    const receiptWrites = [];
+    global.fetch = async (url, options) => {
+      receiptWrites.push([new URL(url).pathname, JSON.parse(options.body)]);
+      return { ok: true, text: async () => 'true' };
+    };
+    for (const [channel, missingReceipt, receipt] of [
+      ['whatsapp', { messages: [{ id: '  ' }] }, { messages: [{ id: 'wa-accepted' }] }],
+      ['instagram', { message_id: 123 }, { message_id: 'ig-accepted' }]
+    ]) {
+      const uncertain = channel + '-no-receipt';
+      const accepted = channel + '-with-receipt';
+      await add(uncertain, uncertain, channel);
+      await add(uncertain + '-next', uncertain, channel);
+      await add(accepted, accepted, channel);
+      let attempts = 0;
+      const receiptAdapter = {
+        resolve: async () => ({ brandId: 'brand-a' }),
+        send: async event => { attempts++; return event.message_id === accepted ? receipt : missingReceipt; }
+      };
+      const receiptWorker = createChannelMessageWorker({ inbox, processMessage: async () => ({ reply: 'Answer' }),
+        whatsapp: receiptAdapter, instagram: receiptAdapter, report: () => {} });
+      await receiptWorker.drain();
+      await receiptWorker.drain();
+      assert.equal(attempts, 2, 'an unresolved send must block later replies for the same conversation');
+      const { rows } = await db.query(`
+        select message_id, status, error_code, provider_message_id from channel_message_inbox
+        where message_id in ($1,$2,$3) order by id`, [uncertain, uncertain + '-next', accepted]);
+      const providerId = receipt.messages?.[0]?.id ?? receipt.message_id;
+      assert.deepEqual(rows, [
+        { message_id: uncertain, status: 'needs_review', error_code: 'processing_or_delivery_uncertain', provider_message_id: null },
+        { message_id: uncertain + '-next', status: 'pending', error_code: null, provider_message_id: null },
+        { message_id: accepted, status: 'sent', error_code: null, provider_message_id: providerId }
+      ]);
+      assert.deepEqual(receiptWrites.splice(0).map(([route, data]) => [route, data.p_message_id, data.p_customer_id]), [
+        ['/rest/v1/rpc/record_provider_message_accepted', providerId, accepted],
+        ['/rest/v1/rpc/link_provider_message_to_latest_chat_log', providerId, accepted]
+      ]);
+    }
+
     let writes = 0;
     global.fetch = async (url, options) => {
       writes++;

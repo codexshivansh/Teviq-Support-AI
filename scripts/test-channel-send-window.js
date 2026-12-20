@@ -13,7 +13,10 @@ async function verifyAutomatedAccess() {
   const scope = { brandId: 'grace-brand', channel: 'whatsapp', customerId: 'customer' };
   const event = { id: 'test', brand_id: scope.brandId, channel: scope.channel, customer_id: scope.customerId,
     account_id: 'account', event_at: new Date().toISOString(), message: 'test' };
-  const adapter = { resolve: async () => ({ brandId: scope.brandId }), send: async () => { sends++; } };
+  const adapter = { resolve: async () => ({ brandId: scope.brandId }), send: async () => {
+    sends++;
+    return { messages: [{ id: 'wa-accepted' }] };
+  } };
   const worker = createChannelMessageWorker({
     inbox: { transitionChannelMessage: async (item, status, details) => transitions.push({ status, details }) },
     processMessage: async () => { runs++; return { reply: 'answer', limitReached: modelDenied }; },
@@ -88,7 +91,7 @@ async function verifyStagingGate() {
 async function verifyFundedDispatch() {
   for (const channel of ['whatsapp', 'instagram']) {
     const now = Date.now();
-    for (const outcome of ['expired', 'denied', 'generated_denied', 'connection_changed', 'unavailable', 'allowed']) {
+    for (const outcome of ['expired', 'denied', 'generated_denied', 'connection_changed', 'unavailable', 'allowed', 'no_receipt']) {
       const event = { id: 'saved', brand_id: 'brand', channel, customer_id: 'customer', account_id: 'account',
         event_at: new Date(now).toISOString(), reply: outcome === 'generated_denied' ? null : 'Saved answer' };
       const transitions = [];
@@ -106,7 +109,8 @@ async function verifyFundedDispatch() {
           assert.equal(reply, event.reply);
           assert.equal(connection.lookup, 2);
           sends++;
-          return {};
+          if (outcome === 'no_receipt') return {};
+          return channel === 'whatsapp' ? { messages: [{ id: 'wa-accepted' }] } : { message_id: 'ig-accepted' };
         }
       };
       const worker = createChannelMessageWorker({
@@ -126,9 +130,12 @@ async function verifyFundedDispatch() {
       });
       await worker.processEvent(event);
       assert.equal(claims, outcome === 'connection_changed' ? 0 : 1);
-      assert.equal(sends, outcome === 'allowed' ? 1 : 0);
+      assert.equal(sends, ['allowed', 'no_receipt'].includes(outcome) ? 1 : 0);
       assert.equal(generated, outcome === 'generated_denied' ? 1 : 0);
       if (outcome === 'allowed') assert.equal(transitions.at(-1)?.status, 'sent');
+      if (outcome === 'no_receipt') assert.deepEqual(transitions, [
+        { status: 'needs_review', details: { errorCode: 'processing_or_delivery_uncertain' } }
+      ]);
       if (outcome === 'denied') assert.deepEqual(transitions, []);
       if (outcome === 'generated_denied') assert.deepEqual(transitions, [{ status: 'ready', details: { reply: 'Newly generated answer' } }]);
       if (outcome === 'expired') assert.equal(transitions.at(-1)?.details.errorCode, 'dispatch_deadline_expired');
@@ -147,7 +154,7 @@ async function verifyPlatformRetryDispatch() {
       let sends=0;
       const adapter={
         resolve: async () => ({ brandId: 'brand' }),
-        send: async () => { sends++; return {}; }
+        send: async () => { sends++; return { message_id: 'ig-platform-retry' }; }
       };
       const worker=createChannelMessageWorker({
         fundedDispatch, platformRetryEnabled, whatsapp: adapter, instagram: adapter,
