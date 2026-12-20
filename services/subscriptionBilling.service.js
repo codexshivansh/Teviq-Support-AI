@@ -2,6 +2,8 @@ const {randomUUID}=require('node:crypto');
 const {createClient}=require('@supabase/supabase-js');
 const {createSubscriptionGateway}=require('./subscriptionGateway.service');
 const {plans}=require('./billingCatalog.service');
+const {creditSubscriptionPlan,creditSubscriptionTargeted,creditProviderPlanMapping,creditTrialOffer,
+ creditTestProviderPlanName,unitsPerCredit}=require('./creditBillingCatalog.service');
 const CONSENT='trial-autopay-2026-11-21-full-72h';
 const FULL_TRIAL_MS=72*60*60*1000;
 const AUTHORIZATION_WINDOW_MS=6*60*60*1000;
@@ -41,6 +43,7 @@ function publicState(s){
   ? new Date(trialAccessEnd(s)).toISOString()
   : null;
  return {id:s.id,planId:s.plan_version,providerSubscriptionId:s.provider_subscription_id,
+  ...(s.credit_trial_units==null?{}:{trialCredits:s.credit_trial_units/unitsPerCredit}),
   amount:s.amount_paise,currency:s.currency,accessStartedAt:s.access_started_at||null,
   trialEndsAt:s.trial_ends_at,trialAccessEndsAt,firstChargeAt:s.trial_ends_at,
   authorizationDeadlineAt:new Date(Date.parse(s.trial_ends_at)-FULL_TRIAL_MS).toISOString(),
@@ -148,6 +151,7 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
   const recovered=await gateway.recover(s.id,s.attempt_no||1);
   if(!recovered)throw new Error('subscription_creation_requires_review');
   if(recovered.plan_id!==s.provider_plan_id || recovered.start_at*1000!==Date.parse(s.provider_start_at||s.trial_ends_at))throw new Error('subscription_mismatch');
+  if(s.plan_version===creditSubscriptionPlan.id)assertCreditMandateTerms(s,recovered);
   const attached=await result(db.from('billing_subscriptions').update({provider_subscription_id:recovered.id})
    .eq('id',s.id).eq('attempt_no',s.attempt_no||1).is('provider_subscription_id',null).select().maybeSingle());
   if(!attached)throw new Error('subscription_mandate_changed');
@@ -297,22 +301,28 @@ async function reconcile(s,{db,gateway},{requireSettledMandate=false}={}){
  }
  return current;
 }
-async function verifiedProviderPlan(plan,gateway){
- const config=JSON.parse(process.env.RAZORPAY_TEST_PLAN_IDS||'{}');const providerPlan=config[plan.id];
+async function verifiedProviderPlan(plan,gateway,env=process.env){
+ const config=JSON.parse(env.RAZORPAY_TEST_PLAN_IDS||'{}');
+ const isCreditPlan=plan.id===creditSubscriptionPlan.id;
+ const providerPlan=isCreditPlan?creditProviderPlanMapping(config):config[plan.id];
  if(!/^plan_[a-zA-Z0-9]+$/.test(providerPlan||''))throw new Error('plan_not_configured');
  const remotePlan=await gateway.plan(providerPlan);
- if(remotePlan.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||remotePlan.item?.currency!==plan.currency)throw new Error('plan_mismatch');
+ if(remotePlan?.period!=='monthly'||remotePlan.interval!==1||remotePlan.item?.amount!==plan.amount_paise||
+   remotePlan.item?.currency!==plan.currency||(isCreditPlan&&(remotePlan.id!==providerPlan||
+    remotePlan.entity!=='plan'||remotePlan.item?.name!==creditTestProviderPlanName)))throw new Error('plan_mismatch');
  return providerPlan;
 }
-async function trialEligibility(db,{brandId,userId}){
- const status=await result(db.rpc('verified_business_trial_status',{p_brand:brandId,p_owner:userId}));
+async function trialEligibility(db,{brandId,userId},creditTrial=false){
+ const status=await result(creditTrial
+  ? db.rpc('customer_credit_trial_status',{p_brand:brandId,p_actor:userId})
+  : db.rpc('verified_business_trial_status',{p_brand:brandId,p_owner:userId}));
  if(!['available','used','checkout_pending','verification_required','unavailable'].includes(status)) {
   throw new Error('trial_eligibility_unavailable');
  }
  return status;
 }
-async function requireTrialEligibility(db, owner){
- const status=await trialEligibility(db,owner);
+async function requireTrialEligibility(db,owner,creditTrial=false){
+ const status=await trialEligibility(db,owner,creditTrial);
  if(status==='available')return;
  const errors={
   used:'verified_business_trial_already_used',
@@ -323,9 +333,64 @@ async function requireTrialEligibility(db, owner){
  throw new Error(errors[status]);
 }
 
-async function start({brandId,userId,planId,consentVersion},deps=dependencies()){
+function assertCreditMandateTerms(intent,remote){
+ const firstCharge=Date.parse(intent.trial_ends_at);
+ if(!/^sub_[A-Za-z0-9]+$/.test(remote?.id||'')||remote.quantity!==1||
+   remote.plan_id!==intent.provider_plan_id||remote.start_at*1000!==firstCharge||
+   (remote.expire_by!=null&&remote.expire_by*1000!==firstCharge-FULL_TRIAL_MS)||
+   remote.notes?.teviq_subscription_id!==intent.id||remote.notes?.teviq_attempt_no!==String(intent.attempt_no||1)){
+  throw new Error('subscription_creation_requires_review');
+ }
+}
+
+async function createCreditTrialMandate(intent,owner,{db,gateway}){
+ const {assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+ await assertCurrentBillingOwner(db,owner);
+ const remote=await gateway.create(intent);
+ assertCreditMandateTerms(intent,remote);
+ if(remote.status!=='created')throw new Error('subscription_creation_requires_review');
+ const attached=await result(db.from('billing_subscriptions').update({
+  provider_subscription_id:remote.id,provider_status:remote.status
+ }).eq('id',intent.id).eq('attempt_no',intent.attempt_no).is('provider_subscription_id',null).select().maybeSingle());
+ if(!attached||attached.cancel_requested_at)throw new Error('subscription_creation_requires_review');
+ await assertCurrentBillingOwner(db,owner);
+ return attached;
+}
+
+async function startCreditTrial({brandId,userId,planId,expectedTrialCredits},deps){
+ const {assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+ const {db,gateway}=deps;
+ const offer=creditTrialOffer(brandId);
+ if(!offer||planId!==offer.version||!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||'')){
+  throw new Error('credit_subscription_unavailable');
+ }
+ const owner={brandId,userId};
+ await assertCurrentBillingOwner(db,owner);
+ const existing=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).maybeSingle());
+ if(existing&&(existing.plan_version!==planId||existing.owner_user_id!==userId))throw new Error('subscription_exists');
+ if((existing&&!existing.credit_trial_units)||
+    expectedTrialCredits!==(existing?existing.credit_trial_units/unitsPerCredit:offer.trialCredits)){
+  throw new Error('credit_trial_terms_changed');
+ }
+ if(existing){
+  if(!existing.access_started_at&&!existing.paid_until)await requireTrialEligibility(db,owner,true);
+  await assertCurrentBillingOwner(db,owner);
+  return existing;
+ }
+ await requireTrialEligibility(db,owner,true);
+ const providerPlan=await verifiedProviderPlan(creditSubscriptionPlan,gateway);
+ const intent=await result(db.rpc('reserve_customer_credit_subscription',{
+  p_brand:brandId,p_actor:userId,p_subscription:randomUUID(),p_provider_plan:providerPlan,
+  p_trial_units:offer.trialCredits*unitsPerCredit
+ }));
+ return createCreditTrialMandate(intent,owner,deps);
+}
+
+async function start({brandId,userId,planId,consentVersion,expectedTrialCredits},deps=dependencies()){
  const {db,gateway}=deps;
  if(brandId==='teviq' || consentVersion!==CONSENT)throw new Error('consent_required');
+ if(planId===creditSubscriptionPlan.id)
+  return startCreditTrial({brandId,userId,planId,expectedTrialCredits},deps);
  const plan=plans.find(p=>p.id===planId);if(!plan)throw new Error('invalid_plan');
  const existing=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).maybeSingle());
  if(existing){
@@ -333,6 +398,7 @@ async function start({brandId,userId,planId,consentVersion},deps=dependencies())
   if(!existing.access_started_at && !existing.paid_until)await requireTrialEligibility(db,{brandId,userId});
   return existing;
  }
+ if(creditSubscriptionTargeted(brandId))throw new Error('credit_subscription_unavailable');
  const access=await result(db.from('ai_trial_limits').select('*').eq('brand_id',brandId).maybeSingle());
  if(access && (access.access_mode==='internal'||(access.access_mode==='paid'&&Date.parse(access.ends_at)>Date.now())))throw new Error('existing_access');
  await requireTrialEligibility(db,{brandId,userId});
@@ -357,15 +423,25 @@ function renewalInvoiceUnresolved(invoice,planAmount) {
  if(invoice.status==='partially_paid'||invoice.amount_paid>0||!Number.isSafeInteger(invoice.amount))return true;
  return isRecurringInvoice(invoice,planAmount) && !['expired','cancelled','deleted'].includes(invoice.status);
 }
-async function restart({brandId,userId,consentVersion,planId},deps=dependencies()){
+async function restart({brandId,userId,consentVersion,planId,expectedTrialCredits},deps=dependencies()){
  if(consentVersion!==CONSENT)throw new Error('consent_required');
  const {db,gateway}=deps;
  const s=await result(db.from('billing_subscriptions').select('*').eq('brand_id',brandId).eq('owner_user_id',userId).single());
+ const creditTrial=s.plan_version===creditSubscriptionPlan.id;
+ if(creditTrial||planId===creditSubscriptionPlan.id){
+  const {assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+  if(!creditTrial||!creditTrialOffer(brandId)||(planId!==undefined&&planId!==s.plan_version)||
+     !/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||''))throw new Error('credit_subscription_unavailable');
+  if(!s.credit_trial_units||expectedTrialCredits!==s.credit_trial_units/unitsPerCredit)throw new Error('credit_trial_terms_changed');
+  await assertCurrentBillingOwner(db,{brandId,userId});
+  if(await verifiedProviderPlan(creditSubscriptionPlan,gateway)!==s.provider_plan_id)throw new Error('plan_mismatch');
+ }
  const cancelledBeforeTrial = s.provider_status === 'cancelled' && Boolean(s.cancelled_at);
  if((!s.retry_required && !cancelledBeforeTrial) || s.review_required || s.access_started_at || s.paid_until || !s.provider_subscription_id)throw new Error('retry_requires_review');
- await requireTrialEligibility(db,{brandId,userId});
+ await requireTrialEligibility(db,{brandId,userId},creditTrial);
  const remote=await gateway.get(s.provider_subscription_id);
  if(remote.id!==s.provider_subscription_id || remote.plan_id!==s.provider_plan_id || remote.start_at*1000!==Date.parse(s.trial_ends_at))throw new Error('subscription_mismatch');
+ if(creditTrial)assertCreditMandateTerms(s,remote);
  if(!['cancelled','expired'].includes(remote.status))throw new Error('old_mandate_not_closed');
  const invoices=await gateway.invoices(s.provider_subscription_id);
  if(!Array.isArray(invoices.items)||invoices.complete!==true)throw new Error('invoice_list_requires_review');
@@ -380,6 +456,7 @@ async function restart({brandId,userId,consentVersion,planId},deps=dependencies(
  await result(db.from('billing_subscriptions').update({provider_status:remote.status,retry_required:true}).eq('id',s.id).eq('provider_subscription_id',s.provider_subscription_id));
  await result(db.rpc(changingPlan?'restart_subscription_with_plan':'restart_subscription_setup',args));
  let next=await result(db.from('billing_subscriptions').select('*').eq('id',s.id).single());
+ if(creditTrial)return createCreditTrialMandate(next,{brandId,userId},deps);
  // An ambiguous create timeout is recovered by reconciliation, never by
  // sending another create request for the same attempt.
  const created=await gateway.create(next);

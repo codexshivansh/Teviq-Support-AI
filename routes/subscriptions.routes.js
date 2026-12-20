@@ -5,6 +5,7 @@ const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/sub
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
+const {creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
  return async(req,res)=>{
@@ -43,6 +44,20 @@ router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({m
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireWorkspacePermission('billing.owner'));
+router.get('/:brandId/plans',ownerBillingRead(async({db},owner)=>{
+ const targeted=creditSubscriptionTargeted(owner.brandId);
+ const existing=targeted?await service.result(readOwnerSubscription(db,owner,'*')):null;
+ if(!targeted||(existing&&existing.plan_version!==creditSubscriptionPlan.id)){
+  return {plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT};
+ }
+ const offer=creditTrialOffer(owner.brandId);
+ if(!offer)return {plans:[],consentVersion:null,checkoutAvailability:'unavailable'};
+ if(existing&&!existing.credit_trial_units)return {plans:[],consentVersion:null,checkoutAvailability:'unavailable'};
+ return {plans:[{
+  id:offer.version,name:offer.name,amount_paise:offer.amountMinor,features:offer.channels,
+  monthlyCredits:offer.monthlyCredits,trialCredits:existing?existing.credit_trial_units/unitsPerCredit:offer.trialCredits
+ }],consentVersion:service.CONSENT};
+},'Could not load billing plans. Retry shortly.'));
 router.get('/:brandId/owner-access',(_req,res)=>{
  if(!isWorkspaceTeamMode())return res.sendStatus(404);
  return res.status(204).end();
@@ -71,7 +86,7 @@ router.get('/:brandId/retention',async(req,res)=>{
 router.get('/:brandId',ownerBillingRead(async({db},owner)=>{
   const s=await service.result(readOwnerSubscription(db,owner,'*'));
   const trialEligibility=owner.brandId==='teviq' || s?.access_started_at || s?.paid_until ? null
-   : await service.trialEligibility(db,owner);
+   : await service.trialEligibility(db,owner,creditSubscriptionTargeted(owner.brandId)&&(!s||s.plan_version===creditSubscriptionPlan.id));
   return {subscription:s?service.publicState(s):null,trialEligibility};
 },'Could not load billing. Retry shortly.'));
 router.get('/:brandId/renewal',ownerBillingRead(async({db},owner)=>{
@@ -117,6 +132,7 @@ router.post('/:brandId/renewal/refresh',async(req,res)=>{try{
 router.get('/:brandId/plan-change-quote',ownerBillingRead(async({db},owner,req)=>{
   const s=await service.result(readOwnerSubscription(db,owner,'*'));
   if(!s)return null;
+  if(s.plan_version===creditSubscriptionPlan.id)throw new Error('plan_change_unavailable');
   const target=require('../services/billingCatalog.service').plans.find(plan=>plan.id===req.query.targetPlanId);
   const period=target && target.id!==s.plan_version && s.paid_until
    ? await service.result(db.from('billing_subscription_payments').select('payment_id,period_start,period_end,amount_paise')
@@ -213,16 +229,19 @@ const trialCheckoutErrors={
  verified_business_trial_required:'Verify this business before starting a free trial. Contact Teviq support for verification.',
  verified_business_trial_already_used:'This business has already used its free trial. Contact Teviq support for paid setup.',
  verified_business_trial_checkout_pending:'A trial checkout is already open for this business. Close it before starting another.',
- trial_eligibility_unavailable:'Teviq could not verify trial eligibility for this workspace.'
+ trial_eligibility_unavailable:'Teviq could not verify trial eligibility for this workspace.',
+ credit_subscription_unavailable:'The Teviq test subscription is unavailable for this workspace.',
+ credit_trial_terms_changed:'The trial allowance changed. Refresh billing and review the current terms.'
 };
 for(const action of ['start','restart']){
  router.post(action==='start'?'/:brandId':'/:brandId/restart',async(req,res)=>{
   try{
    const deps=service.dependencies();
    const s=await service[action]({brandId:req.params.brandId,userId:req.auth.userId,
-    planId:req.body?.planId,consentVersion:req.body?.consentVersion},deps);
+    planId:req.body?.planId,consentVersion:req.body?.consentVersion,expectedTrialCredits:req.body?.expectedTrialCredits},deps);
    res.json({subscription:service.publicState(s),keyId:deps.gateway.keyId});
   }catch(error){
+   if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
    if(Object.hasOwn(trialCheckoutErrors,error?.message)){
     return res.status(409).json({error:error.message,message:trialCheckoutErrors[error.message]});
    }

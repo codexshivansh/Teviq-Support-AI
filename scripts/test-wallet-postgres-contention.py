@@ -664,6 +664,53 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert expired_overview['totalAvailableCredits'] == '0'
         assert expired_overview['purchasedCredits']['retained'] == '499.993'
         print('PASS grace funds service using purchased units only and preserves leftovers at expiry')
+
+        sql("""alter table billing_subscriptions
+            add column provider_plan_id text,add column provider_subscription_id text,
+            add column amount_paise integer,add column consent_version text,
+            add column trial_started_at timestamptz,add column attempt_no integer default 1,
+            add column max_calls_per_day integer,add column max_tokens_per_day integer,
+            add column retry_required boolean default false;
+          alter table billing_subscriptions add unique(brand_id);
+          create table client_workspace_owners(brand_id text primary key,owner_user_id text);
+          insert into brands(id) values('trial-race-a'),('trial-race-b');
+          insert into client_workspace_owners values('trial-race-a','trial-owner-a'),('trial-race-b','trial-owner-b');
+          create or replace function workspace_team_role(text,text) returns text language sql as
+            $$select 'owner' from public.client_workspace_owners where owner_user_id=$1 and brand_id=$2$$;""")
+        for name in ('0071_exact_trial_access_window.sql',
+                     '20261207122649_bind_subscription_reconciliation_mandate.sql',
+                     '20261207193544_verified_business_trial_lifetime_guard.sql',
+                     '20261217155022_require_verified_business_for_new_trial_attempts.sql',
+                     '20261220181500_bind_scoped_credit_trial_checkout.sql'):
+            migration(name)
+        sql("""insert into billing_verified_businesses(id) values('791991e2-7c92-4032-b67f-9f4231fb9a65');
+          insert into billing_verified_business_workspaces(brand_id,business_id)
+          select id,'791991e2-7c92-4032-b67f-9f4231fb9a65' from brands where id like 'trial-race-%';""")
+
+        def reserve_trial(index):
+            suffix = ('a', 'b')[index % 2]
+            subscription = uuid.uuid4()
+            try:
+                sql("select reserve_customer_credit_subscription("
+                    f"'trial-race-{suffix}','trial-owner-{suffix}','{subscription}','plan_CreditRace',27000)")
+            except subprocess.CalledProcessError as error:
+                assert 'checkout_pending' in error.stderr or 'subscription_exists' in error.stderr, error.stderr
+                return None
+            return subscription
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            winner, = [identity for identity in pool.map(reserve_trial, range(12)) if identity]
+        assert sql("select count(*) from billing_subscriptions where brand_id like 'trial-race-%'") == '1'
+        sql("update billing_subscriptions set provider_subscription_id='sub_CreditRace',provider_status='authenticated' "
+            f"where id='{winner}'")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            assert list(pool.map(lambda _: sql("select start_subscription_trial_for_mandate("
+                f"'{winner}','sub_CreditRace')"), range(12))) == [''] * 12
+        assert sql("select count(*)||':'||sum(included_allowance) from ai_usage_cycles "
+                   f"where subscription_id='{winner}' and cycle_kind='trial'") == '1:27000'
+        assert sql("select count(*) from billing_verified_businesses "
+                   f"where trial_subscription_id='{winner}' and trial_consumed_at is not null") == '1'
+        print('PASS 12 concurrent workspace checkout attempts and 12 authorization replays create one verified trial')
     except subprocess.CalledProcessError as error:
         if error.stderr:
             print(error.stderr)

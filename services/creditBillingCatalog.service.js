@@ -13,6 +13,16 @@ const subscription = Object.freeze({
   channels: Object.freeze(['widget', 'whatsapp', 'instagram']),
   trialDays: 3
 });
+const creditSubscriptionPlan = Object.freeze({
+  id: subscription.version,
+  name: subscription.name,
+  amount_paise: subscription.amountMinor,
+  currency: subscription.currency,
+  features: subscription.channels,
+  max_calls_per_day: 30,
+  max_tokens_per_day: 30_000
+});
+const creditTestProviderPlanName = 'Teviq AI Credits INR v1 (Test)';
 const rechargePrice = Object.freeze({
   version: 'credit-recharge-inr-test-v1',
   currency: subscription.currency,
@@ -53,6 +63,41 @@ function creditOfferEnabled(env) {
     isBillingTestDatabaseConfigured(env) && new URL(env.SUPABASE_URL).origin === stagingDatabase;
 }
 
+function creditSubscriptionTargeted(brandId, env = process.env) {
+  return env.CREDIT_SUBSCRIPTION_TEST_ENABLED === 'true' &&
+    typeof brandId === 'string' && brandId.length > 0 && brandId !== 'teviq' &&
+    env.CREDIT_SUBSCRIPTION_TEST_BRAND === brandId;
+}
+
+function creditTrialOffer(brandId, env = process.env) {
+  if (!creditSubscriptionTargeted(brandId, env) || !creditOfferEnabled(env) ||
+      env.BILLING_TEST_ENABLED !== 'true' || env.WORKSPACE_TEAM_STAGING_ENABLED !== 'true' ||
+      env.AI_TRIAL_METERING_ENABLED !== 'true' || env.AI_WALLET_FOUNDATION_ENABLED !== 'true' ||
+      env.AI_FUNDED_USAGE_ENABLED !== 'true' || !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') ||
+      !env.RAZORPAY_KEY_SECRET) return null;
+
+  const raw = env.CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS;
+  if (typeof raw !== 'string' || !/^[1-9]\d{0,3}$/.test(raw)) return null;
+  const trialCredits = Number(raw);
+  if (trialCredits > subscription.monthlyCredits) return null;
+  try {
+    const mappings = JSON.parse(env.RAZORPAY_TEST_PLAN_IDS || '{}');
+    creditProviderPlanMapping(mappings);
+  } catch {
+    return null;
+  }
+  return { ...subscription, trialCredits };
+}
+
+function creditProviderPlanMapping(mappings) {
+  const providerPlan = mappings?.[subscription.version];
+  if (!/^plan_[A-Za-z0-9]+$/.test(providerPlan || '') ||
+      Object.entries(mappings).some(([version, id]) => version !== subscription.version && id === providerPlan)) {
+    throw new Error('credit_plan_not_configured');
+  }
+  return providerPlan;
+}
+
 function creditOfferPreview(env) {
   if (!creditOfferEnabled(env)) {
     return null;
@@ -72,4 +117,5 @@ function creditOfferPreview(env) {
   };
 }
 
-module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview };
+module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
+  creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName };

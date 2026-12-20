@@ -1,0 +1,143 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const billing = require('../services/subscriptionBilling.service');
+const { creditSubscriptionPlan, creditTestProviderPlanName } = require('../services/creditBillingCatalog.service');
+
+const brandId = 'credit-qa';
+const userId = 'credit-owner';
+const providerPlan = 'plan_CreditQA';
+const request = { brandId, userId, planId: creditSubscriptionPlan.id,
+  consentVersion: billing.CONSENT, expectedTrialCredits: 27 };
+const stagingDb = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+const flags = {
+  NODE_ENV: 'staging', SUPABASE_URL: stagingDb, ISOLATED_TEST_SUPABASE_URL: stagingDb,
+  PRODUCTION_SUPABASE_URL: 'https://prod-fixture.supabase.co',
+  BILLING_TEST_ENABLED: 'true', WORKSPACE_TEAM_STAGING_ENABLED: 'true',
+  AI_TRIAL_METERING_ENABLED: 'true', AI_WALLET_FOUNDATION_ENABLED: 'true', AI_FUNDED_USAGE_ENABLED: 'true',
+  CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', CREDIT_SUBSCRIPTION_TEST_ENABLED: 'true',
+  CREDIT_SUBSCRIPTION_TEST_BRAND: brandId, CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS: '27',
+  RAZORPAY_KEY_ID: 'rzp_test_Fixture', RAZORPAY_KEY_SECRET: 'fixture',
+  RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [creditSubscriptionPlan.id]: providerPlan, 'starter-test-v1': 'plan_Legacy' })
+};
+
+function fixture(t, extraFlags = {}) {
+  const env = { ...flags, ...extraFlags };
+  const before = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+  const f = { role: 'owner', eligibility: 'available', state: null, changes: [], alterPlan: {}, alterMandate: {} };
+  const ok = data => ({ data, error: null });
+  f.db = {
+    from(table) {
+      assert.equal(table, 'billing_subscriptions');
+      const fields = [];
+      let patch;
+      return {
+        select() { return this; },
+        eq(key, value) { fields.push([key, value]); return this; },
+        is(key, value) { return this.eq(key, value); },
+        update(value) { patch = value; return this; },
+        maybeSingle() {
+          if (!f.state || fields.some(([key, value]) => f.state[key] !== value)) return ok(null);
+          if (patch) { f.changes.push('attach'); Object.assign(f.state, patch); }
+          return ok({ ...f.state });
+        }
+      };
+    },
+    rpc(name, args) {
+      if (name === 'workspace_team_role') return ok(f.role);
+      if (name === 'customer_credit_trial_status') return ok(f.eligibility);
+      assert.equal(name, 'reserve_customer_credit_subscription');
+      if (f.state) throw new Error('subscription_exists');
+      assert.equal(args.p_actor, userId);
+      assert.equal(args.p_brand, brandId);
+      assert.equal(args.p_trial_units, 27000);
+      assert.equal(args.p_provider_plan, providerPlan);
+      f.changes.push('reserve');
+      f.state = { id: args.p_subscription, brand_id: brandId, owner_user_id: userId, plan_version: request.planId,
+        provider_plan_id: providerPlan, credit_trial_units: args.p_trial_units, provider_subscription_id: null,
+        attempt_no: 1, ...billing.newTrialWindow(Date.now()) };
+      return ok({ ...f.state });
+    }
+  };
+  f.gateway = {
+    keyId: flags.RAZORPAY_KEY_ID,
+    async plan(id) {
+      f.changes.push('verify_plan');
+      return { id, entity: 'plan', period: 'monthly', interval: 1, item: {
+        name: creditTestProviderPlanName, amount: 99900, currency: 'INR'
+      }, ...f.alterPlan };
+    },
+    async create(intent) {
+      assert.equal(intent.id, f.state.id);
+      f.changes.push('create');
+      if (f.failCreate) throw new Error('provider_timeout');
+      const firstCharge = Date.parse(intent.trial_ends_at) / 1000;
+      return { id: 'sub_CreditFixture', plan_id: providerPlan, status: 'created', quantity: 1,
+        start_at: firstCharge, expire_by: firstCharge - 72 * 3600,
+        notes: { teviq_subscription_id: intent.id, teviq_attempt_no: '1' }, ...f.alterMandate };
+    }
+  };
+  return f;
+}
+
+test('eligibility and explicit credit consent precede provider work', async t => {
+  const f = fixture(t);
+  await assert.rejects(billing.start({ ...request, brandId: 'other-qa' }, f), /credit_subscription_unavailable/);
+  await assert.rejects(billing.start({ ...request, expectedTrialCredits: 28 }, f), /credit_trial_terms_changed/);
+  await assert.rejects(billing.start({ ...request, planId: 'starter-test-v1' }, f), /credit_subscription_unavailable/);
+  f.eligibility = 'verification_required';
+  await assert.rejects(billing.start(request, f), /verified_business_trial_required/);
+  f.role = 'admin';
+  await assert.rejects(billing.start(request, f), /workspace_access_denied/);
+  assert.deepEqual(f.changes, []);
+});
+
+test('the gate rejects aliased products and unconfigured trial allowances', async t => {
+  const f = fixture(t, { RAZORPAY_TEST_PLAN_IDS: JSON.stringify({
+    [creditSubscriptionPlan.id]: providerPlan, 'starter-test-v1': providerPlan
+  }) });
+  await assert.rejects(billing.start(request, f), /credit_subscription_unavailable/);
+  process.env.RAZORPAY_TEST_PLAN_IDS = flags.RAZORPAY_TEST_PLAN_IDS;
+  process.env.CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS = '';
+  await assert.rejects(billing.start(request, f), /credit_subscription_unavailable/);
+  assert.deepEqual(f.changes, []);
+});
+
+test('wrong provider terms are rejected and an ambiguous create is never dispatched twice', async t => {
+  const f = fixture(t);
+  f.alterPlan = { item: { name: 'Legacy Starter', amount: 99900, currency: 'INR' } };
+  await assert.rejects(billing.start(request, f), /plan_mismatch/);
+  f.alterPlan = {};
+  f.failCreate = true;
+  await assert.rejects(billing.start(request, f), /provider_timeout/);
+  const pending = await billing.start(request, f);
+  assert.equal(pending.provider_subscription_id, null);
+  assert.deepEqual(f.changes, ['verify_plan', 'verify_plan', 'reserve', 'create']);
+});
+
+test('a successful checkout binds once to its own mandate and original trial offer', async t => {
+  const f = fixture(t);
+  const state = await billing.start(request, f);
+  process.env.CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS = '31';
+  await assert.rejects(billing.start({ ...request, expectedTrialCredits: 31 }, f), /credit_trial_terms_changed/);
+  const replay = await billing.start(request, f);
+  assert.equal(replay.provider_subscription_id, state.provider_subscription_id);
+  assert.equal(billing.publicState(replay).trialCredits, 27);
+  assert.deepEqual(f.changes, ['verify_plan', 'reserve', 'create', 'attach']);
+});
+
+test('checkout cannot return a mandate with an altered consent deadline or owner scope', async t => {
+  const f = fixture(t);
+  f.alterMandate = { expire_by: 123 };
+  await assert.rejects(billing.start(request, f), /subscription_creation_requires_review/);
+  assert.equal(f.state.provider_subscription_id, null);
+  assert.deepEqual(f.changes, ['verify_plan', 'reserve', 'create']);
+  f.role = 'viewer';
+  await assert.rejects(billing.start(request, f), /workspace_access_denied/);
+});

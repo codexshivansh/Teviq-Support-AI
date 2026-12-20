@@ -23,6 +23,15 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  return {keyId,
   settlementReport: day => fetchRazorpaySettlementReport(request,day),
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
+  listPlans:skip=>{
+   if(!Number.isSafeInteger(skip)||skip<0||skip>=1000)throw new Error('invalid_plan_offset');
+   return request(`plans?count=100&skip=${skip}`);
+  },
+  createMonthlyPlan({name,amount,currency}){
+   if(typeof name!=='string'||!name.trim()||!Number.isSafeInteger(amount)||amount<=0||currency!=='INR')
+    throw new Error('invalid_plan_terms');
+   return request('plans',{period:'monthly',interval:1,item:{name,amount,currency}});
+  },
   listWebhooks:()=>request('webhooks?count=100'),
   create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),
   createRenewal:r=>request('subscriptions',{plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(r.scheduled_start_at)/1000),expire_by:Math.floor(Date.parse(r.scheduled_start_at)/1000)-72*3600,notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}}),
