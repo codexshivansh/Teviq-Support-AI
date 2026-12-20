@@ -43,8 +43,27 @@ async function main() {
         data.recordedRevision !== null)) {
     throw new Error('Unexpected settlement report response.');
   }
+
+  const moneyFields = ['creditMinor', 'debitMinor', 'feeMinor', 'taxMinor'];
+  const stateFields = ['matched', 'unallocated', 'pending', 'needsReview'];
+  let counted = 0;
+  const currencies = new Set();
+  const isMinorAmount = amount => typeof amount === 'string' && /^(?:0|[1-9][0-9]*)$/.test(amount);
+  for (const group of data.currencies) {
+    if (!group || typeof group.currency !== 'string' || !/^[A-Z]{3}$/.test(group.currency) ||
+        currencies.has(group.currency) ||
+        !stateFields.every(field => Number.isSafeInteger(group[field]) && group[field] >= 0 && group[field] <= data.rows) ||
+        !moneyFields.every(field => data.reportNeedsReview ? group[field] === null : isMinorAmount(group[field])) ||
+        !['unallocatedCreditMinor', 'unallocatedDebitMinor'].every(field => isMinorAmount(group[field]))) {
+      throw new Error('Unexpected settlement report totals.');
+    }
+    currencies.add(group.currency);
+    counted += stateFields.reduce((sum, field) => sum + group[field], 0);
+  }
+  if (counted !== data.rows) throw new Error('Incomplete settlement report totals.');
+
   console.log(JSON.stringify(data, null, 2));
-  if (data.reportNeedsReview) process.exitCode = 2;
+  if (data.reportNeedsReview || data.currencies.some(group => group.needsReview > 0)) process.exitCode = 2;
 }
 
 main().catch(error => {

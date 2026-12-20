@@ -60,6 +60,8 @@ async function run() {
     const remaining = await sql(`select count(*) from public.razorpay_test_settlement_reports
       where source_key_fingerprint='${source}';`);
     assert.equal(remaining, '0');
+    assert.equal(await sql(`select count(*) from public.razorpay_test_settled_entry_keys
+      where source_key_fingerprint='${source}';`), '0');
     console.log(`Removed ${cleaned} isolated synthetic settlement snapshots.`);
   }
 }
