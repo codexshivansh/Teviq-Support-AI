@@ -169,6 +169,44 @@ const db = {
   refundList = [firstPart, secondPart];
   assert.equal(await reverse(),'reversed');
   assert.deepEqual(recovered.at(-1), [[firstPart.id,secondPart.id],[100,11700]]);
+  const scopedCalls = [];
+  let denyOperation = 'record_verified_wallet_refund_as_platform_owner';
+  let denyFinalRecovery = false;
+  const scopedDb = {
+    from: db.from,
+    rpc: async (name, args) => {
+      assert.equal(args.p_operator, 'stage-admin');
+      assert.match(name, /_as_platform_owner$/);
+      scopedCalls.push(name);
+      if (name === denyOperation || (denyFinalRecovery && args.p_refund_ids)) return { data: 'platform_owner_required' };
+      if (name === 'reverse_wallet_recharge_refund_as_platform_owner' || name === 'recover_wallet_recharge_refund_as_platform_owner') {
+        return { data: 'incomplete_processed_refunds' };
+      }
+      return { data: 'recorded' };
+    }
+  };
+  const scopedReverse = extra => reverseFullRefund({
+    rechargeId: recordedRecharge.id, operatorUserId: 'stage-admin', requirePlatformOwner: true, ...extra
+  }, { db: scopedDb, gateway: {
+    ...gateway, async refundsForPayment(id) { assert.equal(id, refund.payment_id); assert.equal(denyFinalRecovery, true); return refundList; }
+  } });
+  assert.equal(await scopedReverse({ refundId: refund.id }), 'platform_owner_required');
+  assert.deepEqual(scopedCalls.splice(0), ['record_verified_wallet_refund_as_platform_owner']);
+  denyOperation = 'reverse_wallet_recharge_refund_as_platform_owner';
+  assert.equal(await scopedReverse(), 'platform_owner_required');
+  assert.deepEqual(scopedCalls.splice(0), ['reverse_wallet_recharge_refund_as_platform_owner']);
+  denyOperation = 'recover_wallet_recharge_refund_as_platform_owner';
+  assert.equal(await scopedReverse(), 'platform_owner_required');
+  assert.deepEqual(scopedCalls.splice(0), [
+    'reverse_wallet_recharge_refund_as_platform_owner', 'recover_wallet_recharge_refund_as_platform_owner'
+  ]);
+  denyOperation = null;
+  denyFinalRecovery = true;
+  assert.equal(await scopedReverse(), 'platform_owner_required');
+  assert.deepEqual(scopedCalls, [
+    'reverse_wallet_recharge_refund_as_platform_owner', 'recover_wallet_recharge_refund_as_platform_owner',
+    'recover_wallet_recharge_refund_as_platform_owner'
+  ]);
   process.env.WALLET_RECHARGE_TEST_BRAND='another';
   assert.equal(await reverse(),'not_found');
   assert.equal(reversals,2);

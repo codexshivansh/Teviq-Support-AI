@@ -121,7 +121,10 @@ router.post('/wallet-recharge-issues/:rechargeId/reverse-full-refund', asyncHand
   if (refundId != null && (typeof refundId !== 'string' || !/^rfnd_[A-Za-z0-9]+$/.test(refundId))) return res.sendStatus(400);
   const { db } = service.dependencies();
   const { reverseFullRefund } = require('../services/walletRefundReview.service');
-  const status = await reverseFullRefund({ rechargeId, refundId, operatorUserId: req.auth.userId }, { db });
+  const status = await reverseFullRefund({
+    rechargeId, refundId, operatorUserId: req.auth.userId, requirePlatformOwner: req.platformTeamRole === 'platform_owner'
+  }, { db });
+  if (status === 'platform_owner_required') return res.status(403).json({ error: status });
   if (status === 'not_found') return res.sendStatus(404);
   if (!['reversed', 'already_reversed'].includes(status)) return res.status(409).json({ error: status });
   return res.json({ status });

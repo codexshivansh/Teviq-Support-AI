@@ -30,11 +30,13 @@ async function findRecharge(db, payment) {
   return row;
 }
 
-async function recordRefundEvidence(db, recharge, payment, refund) {
-  return result(db.rpc('record_verified_wallet_refund', {
+async function recordRefundEvidence(db, recharge, payment, refund, platformOperator) {
+  const rpc = platformOperator ? 'record_verified_wallet_refund_as_platform_owner' : 'record_verified_wallet_refund';
+  return result(db.rpc(rpc, {
     p_recharge: recharge.id, p_order: payment.order_id, p_payment: payment.id, p_refund: refund.id,
     p_payment_amount: payment.amount, p_refund_amount: refund.amount, p_currency: refund.currency,
-    p_cumulative_refunded: payment.amount_refunded
+    p_cumulative_refunded: payment.amount_refunded,
+    ...(platformOperator ? { p_operator: platformOperator } : {})
   }));
 }
 
@@ -88,7 +90,9 @@ function verifyPaidOrder(row, payment, order) {
   }
 }
 
-async function reverseFullRefund({ rechargeId, operatorUserId, refundId }, { db, gateway = paymentGateway() }) {
+async function reverseFullRefund({ rechargeId, operatorUserId, refundId, requirePlatformOwner = false },
+  { db, gateway = paymentGateway() }) {
+  if (requirePlatformOwner && !operatorUserId) return 'platform_owner_required';
   if (refundId != null && (typeof refundId !== 'string' || !REFUND_ID.test(refundId))) {
     throw new Error('invalid_wallet_refund_id');
   }
@@ -114,7 +118,8 @@ async function reverseFullRefund({ rechargeId, operatorUserId, refundId }, { db,
     const claimed = { id: refundId, payment_id: payment.id, currency: payment.currency, amount: refund?.amount };
     verifyRefundPayment(claimed, payment);
     verifyProcessedRefund(claimed, refund);
-    const recorded = await recordRefundEvidence(db, recharge, payment, refund);
+    const recorded = await recordRefundEvidence(db, recharge, payment, refund, requirePlatformOwner ? operatorUserId : undefined);
+    if (recorded === 'platform_owner_required') return recorded;
     if (!['recorded', 'already_recorded'].includes(recorded)) throw new Error('wallet_recharge_refund_write_unconfirmed');
   }
 
@@ -125,19 +130,21 @@ async function reverseFullRefund({ rechargeId, operatorUserId, refundId }, { db,
     p_recharge: recharge.id, p_brand: recharge.brand_id, p_order: order.id, p_payment: payment.id,
     p_currency: payment.currency, p_gross: payment.amount_refunded, p_operator: operatorUserId
   };
-  const state = await result(db.rpc('reverse_verified_full_wallet_recharge_refund', evidence));
+  const reverseRpc = requirePlatformOwner ? 'reverse_wallet_recharge_refund_as_platform_owner' : 'reverse_verified_full_wallet_recharge_refund';
+  const state = await result(db.rpc(reverseRpc, evidence));
   if (!['review_required', 'incomplete_processed_refunds'].includes(state)) return state;
 
   // Establish the prepaid hold from the verified payment before the separate
   // refund lookup. A timeout after this point leaves the hold in place.
-  const recoveryState = await result(db.rpc('recover_full_wallet_recharge_refund', {
+  const recoverRpc = requirePlatformOwner ? 'recover_wallet_recharge_refund_as_platform_owner' : 'recover_full_wallet_recharge_refund';
+  const recoveryState = await result(db.rpc(recoverRpc, {
     ...evidence, p_refund_ids: null, p_refund_paise: null
   }));
   if (recoveryState !== 'incomplete_processed_refunds') return recoveryState;
 
   const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
   if (!refunds) return recoveryState;
-  return result(db.rpc('recover_full_wallet_recharge_refund', { ...evidence, ...refunds }));
+  return result(db.rpc(recoverRpc, { ...evidence, ...refunds }));
 }
 
 module.exports = { markProcessedRefundForReview, markDisputeForReview, reverseFullRefund };

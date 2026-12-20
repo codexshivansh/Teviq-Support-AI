@@ -756,6 +756,10 @@ Subscription issues, wallet recharge exceptions and upgrade reviews render indep
 
 Guarded dashboard `10d4731` and hosted Render `78b68a7` verified the normal Billing Review path with two real Clerk Development MFA sessions. The original Platform Owner loaded the subscription scan and entered a synthetic lookup reference. The nominated peer accepted the ownership transfer. A rapid tab switch removed the review and the lookup, and the former owner's existing session did not issue another queue read. All three direct queue requests returned private, no-store HTTP 403. The ownership audit, cancellation and acceptance replay, session cleanup and synthetic record cleanup passed. The guarded build, 16 dashboard unit tests and 47 Brave tests passed. Repeat `--hosted --browser --transfer-audit --billing-review-revocation` on the canonical Preview.
 
+### Manual wallet refund authority at write time
+
+Migration `20261220022302` checks active Platform Owner authority inside each manual wallet refund transaction. The verified refund evidence write, reversal and missing-evidence recovery acquire a shared membership lock before calling the existing ledger functions. The staged two-session check held an uncommitted suspension and confirmed that a concurrent refund request waited, then received a denial after suspension committed. Native rollback verified that denied writes preserve the balance and existing evidence, and that authorized recovery reverses the exact original credit once with actor attribution. Billing and Team regressions passed with synthetic provider evidence.
+
 ### AI Playground access and session revocation
 
 Render staging `c10250d` binds a test conversation to its workspace, operator and Clerk session. The route checks the current operational Owner or Admin role before generation and again before returning the result. The existing funded usage rules govern admitted requests. Guarded dashboard `cc279c8` revalidates access on tab return and every 30 seconds while visible. Tab changes clear the diagnostic conversation. A failed access check clears private data and offers a retry.
@@ -919,6 +923,8 @@ Migration `20261219231300` and Render `fc1b2c4` require a staged automated Whats
 Migration `20261220021736` makes the Team handoff read check the current role and exact workspace, channel and customer transcript in the same database snapshot as the response. A missing transcript or revoked role returns the same private HTTP 403. An authorized transcript without a handoff still returns the existing unpaused state. The widget's internal handoff read stays on its established path.
 
 The HTTP regression reproduced the earlier separation between the route permission check and the database read. It now verifies that denial in the scoped lookup conceals the status even when the route check originally allowed the request. Native isolated PostgreSQL verified cross-workspace and wrong-channel denial, denial for a removed transcript or Agent, an authorized empty handoff and concealment after suspension. Billing, Team, Delivery Review, conversation delivery and signed widget session regressions passed.
+
+The canonical Preview reran the signed-in Customer inbox case on healthy Render `9f4945b`. The Owner received the exact handoff status and actor on a matching Website transcript. The Agent and a WhatsApp request targeting the same customer ID were denied. The browser also verified concealment after assignment removal and suspension in the same Clerk session. All 52 isolated Team SQL fixtures passed. Synthetic rows and sessions were removed.
 
 ### Automated channel send receipts
 
