@@ -23,6 +23,7 @@ const creditSubscriptionPlan = Object.freeze({
   max_tokens_per_day: 30_000
 });
 const creditTestProviderPlanName = 'Teviq AI Credits INR v1 (Test)';
+const testPaidDailySafetyUnits = 36_000;
 const rechargePrice = Object.freeze({
   version: 'credit-recharge-inr-test-v1',
   currency: subscription.currency,
@@ -86,7 +87,11 @@ function creditTrialOffer(brandId, env = process.env) {
   } catch {
     return null;
   }
-  return { ...subscription, trialCredits };
+  return {
+    ...subscription,
+    trialCredits,
+    paidDailySafetyUnits: env.CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED === 'true' ? testPaidDailySafetyUnits : null
+  };
 }
 
 function creditProviderPlanMapping(mappings) {

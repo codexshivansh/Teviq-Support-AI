@@ -402,7 +402,8 @@ async function startCreditTrial({brandId,userId,planId,expectedTrialCredits},dep
  const providerPlan=await verifiedProviderPlan(creditSubscriptionPlan,gateway);
  const intent=await result(db.rpc('reserve_customer_credit_subscription',{
   p_brand:brandId,p_actor:userId,p_subscription:randomUUID(),p_provider_plan:providerPlan,
-  p_trial_units:offer.trialCredits*unitsPerCredit
+  p_trial_units:offer.trialCredits*unitsPerCredit,
+  ...(offer.paidDailySafetyUnits===null?{}:{p_paid_daily_safety_units:offer.paidDailySafetyUnits})
  }));
  return createCreditTrialMandate(intent,owner,deps);
 }

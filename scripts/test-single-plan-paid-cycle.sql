@@ -42,6 +42,8 @@ begin
         and p.period_start=c.period_start and p.period_end=c.period_end
       where c.subscription_id=fixture_subscription and c.cycle_kind='paid'
         and c.included_allowance=1000000 and p.amount_paise=99900)<>2
+    or not exists(select from public.ai_trial_limits where brand_id=brand and access_mode='paid'
+      and max_tokens_per_day=30000 and max_calls_per_day=30)
     or not (public.billing_channel_allowed(brand,'widget') and public.billing_channel_allowed(brand,'whatsapp')
       and public.billing_channel_allowed(brand,'instagram')) then
     raise exception 'Single plan charge or renewal produced incorrect allowances or channel entitlement';

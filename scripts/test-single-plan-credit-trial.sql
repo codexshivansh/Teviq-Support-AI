@@ -19,7 +19,7 @@ declare
   cycle public.ai_usage_cycles%rowtype;
   eligibility text;
 begin
-  if has_function_privilege('authenticated','public.reserve_customer_credit_subscription(text,text,uuid,text,bigint)','execute')
+  if has_function_privilege('authenticated','public.reserve_customer_credit_subscription(text,text,uuid,text,bigint,integer)','execute')
     or has_function_privilege('anon','public.customer_credit_trial_status(text,text)','execute') then
     raise exception 'The credit trial functions must be service-role only';
   end if;
@@ -45,11 +45,18 @@ begin
   exception when others then
     if sqlerrm <> 'credit_subscription_terms_invalid' then raise; end if;
   end;
-  s := public.reserve_customer_credit_subscription('credit-trial-qa','credit-owner',sid,'plan_CreditFixture',27000);
+  begin
+    perform public.reserve_customer_credit_subscription('credit-trial-qa','credit-owner',sid,'plan_CreditFixture',27000,100000);
+    raise exception 'Unexpected paid safety settings must fail before checkout';
+  exception when others then
+    if sqlerrm <> 'credit_subscription_terms_invalid' then raise; end if;
+  end;
+  s := public.reserve_customer_credit_subscription('credit-trial-qa','credit-owner',sid,'plan_CreditFixture',27000,36000);
   if s.credit_trial_units <> 27000 or s.amount_paise <> 99900 or s.currency <> 'INR'
     or s.features <> '["widget","whatsapp","instagram"]'::jsonb
     or s.trial_ends_at-s.trial_started_at <> interval '78 hours' or s.access_started_at is not null
-    or s.provider_subscription_id is not null then raise exception 'Unexpected credit checkout terms'; end if;
+    or s.provider_subscription_id is not null or s.credit_paid_daily_safety_units<>36000
+    then raise exception 'Unexpected credit checkout terms'; end if;
   if public.customer_credit_trial_status('credit-trial-other-qa','credit-other-owner') is distinct from 'checkout_pending' then
     raise exception 'A second workspace cannot open a checkout for the same business';
   end if;
@@ -71,6 +78,12 @@ begin
   exception when others then
     if sqlerrm <> 'credit_subscription_terms_immutable' then raise; end if;
   end;
+  begin
+    update public.billing_subscriptions set credit_paid_daily_safety_units=null where id=sid;
+    raise exception 'The paid safety setting changed after reservation';
+  exception when others then
+    if sqlerrm <> 'credit_subscription_terms_immutable' then raise; end if;
+  end;
   update public.billing_subscriptions set provider_subscription_id='sub_CreditFixture' where id=sid;
   begin
     perform public.start_subscription_trial_for_mandate(sid,'sub_CreditFixture');
@@ -89,6 +102,7 @@ begin
   perform public.start_subscription_trial_for_mandate(sid,'sub_CreditFixture');
   select * into strict cycle from public.ai_usage_cycles where subscription_id=sid and cycle_kind='trial';
   if cycle.included_allowance<>27000 or cycle.period_end-cycle.period_start<>interval '72 hours'
+    or not exists(select from public.ai_trial_limits where brand_id='credit-trial-qa' and access_mode='trial' and max_tokens_per_day=30000)
     or not (public.billing_channel_allowed('credit-trial-qa','widget')
       and public.billing_channel_allowed('credit-trial-qa','whatsapp')
       and public.billing_channel_allowed('credit-trial-qa','instagram')) then

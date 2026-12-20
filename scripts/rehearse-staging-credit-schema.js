@@ -13,6 +13,7 @@ const fixtureGroups = [
   ['test-workspace-funded-channel-send.sql'],
   ['test-single-plan-credit-trial.sql','test-credit-conversation-analytics.sql'],
   ['test-single-plan-paid-cycle.sql'],
+  ['test-credit-paid-daily-safety.sql'],
   ['test-credit-cycle-spending.sql'],
   ['test-credit-notifications.sql'],
   ['test-credit-subscription-notices.sql']
@@ -30,7 +31,7 @@ function transactionBody(sql, name, fixture = false) {
 // Compare all existing values in billing and entitlement tables, excluding only
 // new columns. Digests and row identifiers never leave the staging transaction.
 const preservedTables = {
-  billing_subscriptions: ['credit_trial_units'],
+  billing_subscriptions: ['credit_trial_units','credit_paid_daily_safety_units'],
   billing_subscription_payments: [],
   billing_mandate_replacements: [],
   billing_orders: [],

@@ -2,7 +2,7 @@
 
 The feature branch defines version `credit-subscription-inr-v1` at ₹999 monthly with Website, WhatsApp and Instagram and 1,000 credits. The three-day free trial retains its existing eligibility controls. A final trial credit allowance remains a founder decision. The current first-debit anchor remains 78 hours after setup.
 
-The credit candidate retains the daily AI safety limit of 30,000 metered units, equivalent to 30 credits. The exact paid cycle still posts its full 1,000-credit journal allowance. Commercial activation needs a verified admission policy that lets a workspace consume that allowance within one cycle. This safety limit is independent of customer-configured paid-credit spending caps.
+The default daily AI safety limit is 30 credits. For the scoped paid-cycle acceptance test, `CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED=true` records a 36-credit daily limit at the start of a new checkout for the exact configured isolated QA workspace. Trial access keeps its 30-credit daily limit. The paid limit applies only after verified paid activation. Turning the flag off stops recording the test policy on new checkouts. Existing snapshots and other safeguards still apply. The daily calls limit, global AI budget and customer-configured paid-credit spending caps continue to apply. Keep the offer gated pending hosted acceptance and commercial approval.
 
 Sandbox recharge price `credit-recharge-inr-test-v1` starts at ₹199 per 1,000 credits. The provisional whole-credit range is 500 through 10,000. Suggested quantities are 500, 1,000, 2,000, 5,000 and 10,000. The 1,000-credit option is the default recommendation. Quote tax uses `WALLET_RECHARGE_TAX_BPS` and requires explicit staging configuration, including an explicit `0` where applicable.
 

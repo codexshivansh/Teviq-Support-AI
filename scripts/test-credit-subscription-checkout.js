@@ -15,6 +15,7 @@ const flags = {
   BILLING_TEST_ENABLED: 'true', WORKSPACE_TEAM_STAGING_ENABLED: 'true',
   AI_TRIAL_METERING_ENABLED: 'true', AI_WALLET_FOUNDATION_ENABLED: 'true', AI_FUNDED_USAGE_ENABLED: 'true',
   CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', CREDIT_SUBSCRIPTION_TEST_ENABLED: 'true',
+  CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED: 'false',
   CREDIT_SUBSCRIPTION_TEST_BRAND: brandId, CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS: '27',
   RAZORPAY_KEY_ID: 'rzp_test_Fixture', RAZORPAY_KEY_SECRET: 'fixture',
   RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [creditSubscriptionPlan.id]: providerPlan, 'starter-test-v1': 'plan_Legacy' })
@@ -58,9 +59,12 @@ function fixture(t, extraFlags = {}) {
       assert.equal(args.p_brand, brandId);
       assert.equal(args.p_trial_units, 27000);
       assert.equal(args.p_provider_plan, providerPlan);
+      assert.equal(args.p_paid_daily_safety_units,
+        process.env.CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED === 'true' ? 36000 : undefined);
       f.changes.push('reserve');
       f.state = { id: args.p_subscription, brand_id: brandId, owner_user_id: userId, plan_version: request.planId,
         provider_plan_id: providerPlan, credit_trial_units: args.p_trial_units, provider_subscription_id: null,
+        credit_paid_daily_safety_units: args.p_paid_daily_safety_units ?? null,
         attempt_no: 1, ...billing.newTrialWindow(Date.now()) };
       return ok({ ...f.state });
     }
@@ -140,4 +144,22 @@ test('checkout cannot return a mandate with an altered consent deadline or owner
   assert.deepEqual(f.changes, ['verify_plan', 'reserve', 'create']);
   f.role = 'viewer';
   await assert.rejects(billing.start(request, f), /workspace_access_denied/);
+});
+
+test('the paid safety pilot stays scoped to the exact isolated checkout and survives retries', async t => {
+  const f = fixture(t, { CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED: 'true' });
+  process.env.NODE_ENV = 'production';
+  await assert.rejects(billing.start(request, f), /credit_subscription_unavailable/);
+  process.env.NODE_ENV = 'staging';
+  process.env.ISOLATED_TEST_SUPABASE_URL = 'https://other-stage.supabase.co';
+  await assert.rejects(billing.start(request, f), /credit_subscription_unavailable/);
+  process.env.ISOLATED_TEST_SUPABASE_URL = stagingDb;
+  await assert.rejects(billing.start({ ...request, brandId: 'other-qa' }, f), /credit_subscription_unavailable/);
+  assert.deepEqual(f.changes, []);
+  const state = await billing.start(request, f);
+  assert.equal(state.credit_paid_daily_safety_units, 36000);
+  process.env.CREDIT_PAID_DAILY_SAFETY_TEST_ENABLED = 'false';
+  const replay = await billing.start(request, f);
+  assert.equal(replay.credit_paid_daily_safety_units, 36000);
+  assert.deepEqual(f.changes, ['verify_plan', 'reserve', 'create', 'attach']);
 });
