@@ -185,6 +185,7 @@ function cliDryRun(projected, connection, expectedMigrations) {
     url.username = connection.PGUSER;
     url.pathname = `/${connection.PGDATABASE}`;
     url.searchParams.set('sslmode', connection.PGSSLMODE);
+    if (connection.PGSSLROOTCERT) url.searchParams.set('sslrootcert', connection.PGSSLROOTCERT);
     const output = run('npx', ['--no-install', 'supabase', 'db', 'push', `--remote=${url.href}`,
       '--skip-vault', '--dry-run', '--workdir', directory, '--output-format', 'json'],
     { encoding: 'utf8', env: { ...process.env, PGPASSWORD: connection.PGPASSWORD, SUPABASE_DB_PASSWORD: connection.PGPASSWORD } });
@@ -214,9 +215,13 @@ function readStagingPlan(connection, additional = []) {
 }
 
 function main() {
-  const { values } = parseArgs({ options: { 'cli-dry-run': { type: 'boolean' } } });
+  const { values } = parseArgs({ options: { 'cli-dry-run': { type: 'boolean' }, 'ca-file': { type: 'string' } } });
   const env = parse(readFileSync(join(repo, '.env.staging')));
   const connection = stagingConnection(env);
+  if (values['ca-file']) {
+    connection.PGSSLMODE = 'verify-full';
+    connection.PGSSLROOTCERT = resolve(values['ca-file']);
+  }
   const { projected, report } = readStagingPlan(connection);
   if (values['cli-dry-run']) report.cliDryRun = cliDryRun(projected, connection, report.pending);
   console.log(JSON.stringify(report, null, 2));

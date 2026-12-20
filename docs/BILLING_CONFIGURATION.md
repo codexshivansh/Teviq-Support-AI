@@ -2,6 +2,8 @@
 
 The feature branch defines version `credit-subscription-inr-v1` at ₹999 monthly with Website, WhatsApp and Instagram and 1,000 credits. The three-day free trial retains its existing eligibility controls. A final trial credit allowance remains a founder decision. The current first-debit anchor remains 78 hours after setup.
 
+The credit candidate retains the daily AI safety limit of 30,000 metered units, equivalent to 30 credits. The exact paid cycle still posts its full 1,000-credit journal allowance. Commercial activation needs a verified admission policy that lets a workspace consume that allowance within one cycle. This safety limit is independent of customer-configured paid-credit spending caps.
+
 Sandbox recharge price `credit-recharge-inr-test-v1` starts at ₹199 per 1,000 credits. The provisional whole-credit range is 500 through 10,000. Suggested quantities are 500, 1,000, 2,000, 5,000 and 10,000. The 1,000-credit option is the default recommendation. Quote tax uses `WALLET_RECHARGE_TAX_BPS` and requires explicit staging configuration, including an explicit `0` where applicable.
 
 The signed-in `/api/billing/credit-offer` and `/api/billing/credit-offer/recharge-quote?credits=505` routes are read-only. They require `BILLING_TEST_ENABLED=true`, `NODE_ENV=staging`, `CREDIT_BILLING_OFFER_TEST_ENABLED=true` and the existing isolated Supabase binding. The offer flag is off by default. Future price changes require new version identifiers and historical price snapshots.

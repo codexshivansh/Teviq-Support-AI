@@ -36,10 +36,6 @@ begin
       paid_from-interval '78 hours',paid_from,paid_from-interval '75 hours',paid_from,'active');
 
   set local role service_role;
-  if public.apply_subscription_payment_with_usage_cycle(subscription_id,provider,'pay_NoticeCycle'||tag,
-      'inv_NoticeCycle'||tag,99900,'INR',paid_from,paid_from+interval '1 month',paid_from) is distinct from 'paid' then
-    raise exception 'Could not establish the notification test cycle';
-  end if;
   payload:=public.read_customer_credit_notifications(brand,owner_id);
   if payload is distinct from '{"usage":true,"payments":true,"events":[]}'::jsonb
     or public.read_customer_credit_notifications(brand,owner_id||'Admin') is not null
@@ -47,11 +43,20 @@ begin
     or public.update_customer_credit_notifications('other-'||brand,owner_id,false,false) is not null then
     raise exception 'Notification defaults or ownership scope are incorrect';
   end if;
+  if public.apply_subscription_payment_with_usage_cycle(subscription_id,provider,'pay_NoticeCycle'||tag,
+      'inv_NoticeCycle'||tag,99900,'INR',paid_from,paid_from+interval '1 month',paid_from) is distinct from 'paid' then
+    raise exception 'Could not establish the notification test cycle';
+  end if;
+  payload:=public.read_customer_credit_notifications(brand,owner_id);
+  if jsonb_array_length(payload->'events') is distinct from 1
+    or payload #>> '{events,0,kind}' is distinct from 'credit_subscription_paid' then
+    raise exception 'The verified subscription payment must appear once before usage notices';
+  end if;
   reset role;
 
   select id into strict cycle from public.ai_usage_cycles where source_payment_id='pay_NoticeCycle'||tag;
   update public.ai_usage_cycles set included_used=749999,included_reserved=10 where id=cycle;
-  if exists(select 1 from public.ai_wallet_usage_alerts where brand_id=brand) then
+  if exists(select from public.ai_wallet_usage_alerts where brand_id=brand and kind<>'credit_subscription_paid') then
     raise exception 'Unsettled holds must not trigger credit notices';
   end if;
   update public.ai_usage_cycles set included_used=750000,included_reserved=0 where id=cycle;
