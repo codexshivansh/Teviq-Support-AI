@@ -93,7 +93,7 @@ npx vercel --cwd "/path/to/teviq.in" env run -e preview --git-branch staging -- 
 ' sh "$PWD/scripts/test-staging-site-billing.mjs"
 ```
 
-Run from the backend checkout. The browser checks the isolated catalog, blocks checkout when it cannot confirm the catalog, follows the Standard link and completes onboarding for an isolated Clerk Development identity. Acceptance ends at the consent screen. The test verifies the matching price and plan, no payment objects, blocked live integrations and scoped cleanup. The website and dashboard Preview tokens stay scoped to their respective origins. [Vercel Preview environment scope](https://vercel.com/docs/environment-variables#preview-environment-variables)
+Run from the backend checkout. The browser checks the isolated catalog, blocks checkout when it cannot confirm the catalog, follows the Standard link and completes onboarding for an isolated Clerk Development identity. Acceptance ends at the consent screen. In the dashboard, controlled HTTP 503 responses for workspace billing status and plans keep consent out of view. Using each retry against staging restores the matching price and selected plan. The test verifies no payment objects, blocked live integrations and scoped cleanup. The website and dashboard Preview tokens stay scoped to their respective origins. [Vercel Preview environment scope](https://vercel.com/docs/environment-variables#preview-environment-variables)
 
 ## Scheduled first trial debit acceptance
 

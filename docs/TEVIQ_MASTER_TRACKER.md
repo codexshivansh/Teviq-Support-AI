@@ -642,3 +642,6 @@ G1-02 now checks the provider payment timestamp atomically before a scheduled tr
 
 
 Goal 1 website-to-billing handoff passed on website staging `96ef72e` and canonical dashboard `29a8823`. Brave verified checkout unavailability during catalog failure, all three staging offer links, and Standard selection from website pricing through verified Clerk Development sign-in, onboarding and consent review. The run created no billing orders or subscriptions and made no Razorpay requests. Independent staging read-back confirmed fixture cleanup. The 78-hour provider capture and the real-owner Goal 2 checks retain their existing acceptance gates. [Hosted handoff evidence](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#hosted-website-pricing-to-billing-handoff)
+
+
+Goal 1 signed-in trial billing recovery passed on canonical dashboard `4a77a4c` and healthy Render `0c4cf7a`. A failed status or plan read now has an in-place retry and the consent flow waits for both reads to recover. Brave verified the Standard handoff and exact price after both injected failures, with zero Razorpay calls. The provider first debit and real-owner Goal 2 gates remain open. A separate Gmail check found only the acknowledgment on Razorpay #22437699, and the hourly schedule remains active. [Hosted trial recovery](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#recovering-billing-details-before-trial-consent)

@@ -184,8 +184,36 @@ try {
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('button', { name: "I'll do this later", exact: true }).click();
+  const isWorkspaceBilling = url => url.origin === stagingBackend &&
+    /^\/api\/subscriptions\/qa-billing-journey-[a-f0-9]+-[a-f0-9]+$/.test(url.pathname);
+  const isDashboardCatalog = url => url.origin === stagingBackend && url.pathname === '/api/subscriptions/plans';
+  const failedBillingRead = route => route.request().method() === 'GET'
+    ? route.fulfill({
+      status: 503,
+      json: { message: 'Controlled QA read failure' },
+      headers: { 'access-control-allow-origin': previewOrigin }
+    })
+    : route.fallback();
+  await page.route(isWorkspaceBilling, failedBillingRead);
+  await page.route(isDashboardCatalog, failedBillingRead);
   await page.getByRole('button', { name: 'Mark as done', exact: true }).click();
-  await page.getByRole('heading', { name: '2. Review Standard and authorize', exact: true }).waitFor();
+  const review = page.getByRole('heading', { name: '2. Review Standard and authorize', exact: true });
+  const checkout = page.getByRole('button', { name: 'Continue to Razorpay', exact: true });
+  const retryPlans = page.getByRole('button', { name: 'Retry loading plans', exact: true });
+  const retryStatus = page.getByRole('button', { name: 'Retry billing status', exact: true });
+  await retryPlans.waitFor();
+  await retryStatus.waitFor();
+  assert.equal(await review.count(), 0);
+  assert.equal(await checkout.count(), 0);
+  await page.unroute(isDashboardCatalog, failedBillingRead);
+  const plansRead = page.waitForResponse(response => isDashboardCatalog(new URL(response.url())) && response.ok());
+  await retryPlans.click();
+  await plansRead;
+  assert.equal(await review.count(), 0);
+  assert.equal(await checkout.count(), 0);
+  await page.unroute(isWorkspaceBilling, failedBillingRead);
+  await retryStatus.click();
+  await review.waitFor();
   const selected = page.locator('label').filter({ has: page.locator('input[name="trial-plan"]:checked') });
   const standard = plans.find(plan => plan.name === 'Standard');
   await selected.waitFor({ timeout: 25000 });
@@ -193,11 +221,11 @@ try {
   const amount = '₹' + (standard.amount_paise / 100).toLocaleString('en-IN');
   assert.ok((await selected.innerText()).includes(amount), 'Standard pricing differs between website and billing.');
   assert.match(await selected.innerText(), /Standard[\s\S]*Website widget · WhatsApp/);
-  assert.ok(await page.getByRole('button', { name: 'Continue to Razorpay', exact: true }).isDisabled());
+  assert.ok(await checkout.isDisabled());
   const createdWorkspace = workspace();
   assert.ok(createdWorkspace && !createdWorkspace.subscriptions && !createdWorkspace.orders);
   assert.deepEqual(unexpected, []);
-  console.log('PASS isolated sign-in and onboarding preserve Standard and its catalog amount into consent review without contacting Razorpay.');
+  console.log('PASS isolated sign-in and onboarding preserve Standard and its price through failed billing reads and retry into consent review without contacting Razorpay.');
 } finally {
   try {
     await browser.close();
