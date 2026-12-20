@@ -71,6 +71,7 @@ let local;
 const db = new URL(env.DATABASE_URL);
 const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
 const tag = randomUUID().slice(0, 8);
+const expenseAccount = 'qa-groq-account-' + tag;
 const financePayment = 'pay_Finance' + tag;
 const financeRefund = 'rfnd_' + tag;
 const settlementSource = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
@@ -314,6 +315,93 @@ async function api(account, path, method = 'GET', payload, target = hosted ? bac
 }
 function customerTeamApi(account, path, method = 'GET', payload) {
   return api(account, path, method, payload, backend, '/api/workspace-team');
+}
+
+async function verifyGroqInvoiceEvidence(owner, cofounder) {
+  const pathname = '/groq-billing-evidence';
+  const issue = '2002-01-19';
+  const query = pathname + '?from=' + issue + '&through=' + issue;
+  const invoice = {
+    accountRef: expenseAccount, invoiceRef: 'qa-invoice-' + tag, currency: 'USD', issuedOn: issue,
+    periodFrom: '2002-01-01', periodThrough: '2002-01-18', subtotalMinor: '90071992547409932',
+    taxMinor: '3', appliedCreditsMinor: '4', totalMinor: '90071992547409931',
+    documentRef: 'qa-archive-' + tag, documentSha256: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')
+  };
+  assert.equal((await fetch(backend + '/api/platform-team' + query)).status, 401);
+  assert.equal((await api(cofounder, query)).status, 403);
+  assert.equal((await api(cofounder, pathname, 'POST', invoice)).status, 403);
+  const page = await owner.page.context().newPage();
+  await page.setViewportSize({ width: 320, height: 780 });
+  try {
+    await configurePreview(page);
+    await page.goto(origin + '/admin/billing-review');
+    const heading = page.getByRole('heading', { name: 'Groq account invoices', exact: true });
+    await heading.waitFor({ timeout: 20000 });
+    await page.getByRole('button', { name: 'Record invoice evidence', exact: true }).click();
+    const fields = {
+      'Groq account reference': invoice.accountRef, 'Invoice number': invoice.invoiceRef, 'Issue date': invoice.issuedOn,
+      'Coverage starts': invoice.periodFrom, 'Coverage ends': invoice.periodThrough, 'Secure document reference': invoice.documentRef,
+      'SHA-256 of the document': invoice.documentSha256, Subtotal: '900719925474099.32', Tax: '0.03',
+      'Applied credits': '0.04', 'Invoice total': '900719925474099.31'
+    };
+    for (const [name, value] of Object.entries(fields)) await page.getByLabel(name, { exact: true }).fill(value);
+    const pending = page.waitForResponse(response => response.url() === backend + '/api/platform-team' + pathname &&
+      response.request().method() === 'POST');
+    await page.getByRole('button', { name: 'Save invoice evidence', exact: true }).click();
+    const saved = await pending;
+    assert.equal(saved.status(), 201);
+    const recorded = await saved.json();
+    const invoiceCard = page.locator('article').filter({ has: page.getByRole('heading', { name: invoice.invoiceRef, exact: true }) });
+    await invoiceCard.getByText('$900,719,925,474,099.31', { exact: true }).waitFor();
+    await invoiceCard.getByText('Source and review details', { exact: true }).click();
+    await invoiceCard.getByText(invoice.documentRef, { exact: true }).waitFor();
+    const fits = await page.getByRole('button', { name: 'Correct invoice', exact: true }).evaluate(control => {
+      const rect = control.getBoundingClientRect();
+      return rect.left >= 0 && rect.right <= window.innerWidth;
+    });
+    assert.ok(fits, 'Invoice correction control overflowed the 320px viewport.');
+
+    await invoiceCard.getByRole('button', { name: 'Correct invoice', exact: true }).click();
+    const correction = {
+      ...invoice, expectedRevision: 1, documentRef: invoice.documentRef + '-revised',
+      taxMinor: '5', totalMinor: '90071992547409933'
+    };
+    await page.getByLabel('Secure document reference', { exact: true }).fill(correction.documentRef);
+    await page.getByLabel('Tax', { exact: true }).fill('0.05');
+    await page.getByLabel('Invoice total', { exact: true }).fill('900719925474099.33');
+    await page.getByRole('button', { name: 'Save invoice evidence', exact: true }).click();
+    await page.getByText(`Invoice ${invoice.invoiceRef} saved at revision 2.`, { exact: true }).waitFor();
+    await invoiceCard.getByText('$900,719,925,474,099.33', { exact: true }).waitFor();
+    const replay = await api(owner, pathname, 'POST', correction);
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { status: 'replayed', invoiceId: recorded.invoiceId, revision: 2 });
+
+    const next = ['6', '7'].map((tax, index) => ({
+      ...correction, taxMinor: tax, expectedRevision: 2, totalMinor: '9007199254740993' + (4 + index),
+      documentSha256: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '')
+    }));
+    const results = await Promise.all(next.map(fields => api(owner, pathname, 'POST', fields)));
+    assert.deepEqual(results.map(response => response.status).sort(), [201, 409]);
+    const evidence = await api(owner, query);
+    assert.equal(evidence.status, 200);
+    assert.equal(evidence.headers.get('cache-control'), 'private, no-store');
+    const invoiceRows = (await evidence.json()).invoices.filter(item => item.accountRef === invoice.accountRef);
+    assert.equal(invoiceRows.length, 1);
+    const [current] = invoiceRows;
+    assert.equal(current.invoiceId, recorded.invoiceId);
+    assert.equal(current.revision, 3);
+    assert.equal(current.reviewedBy, owner.id);
+    assert.equal(current.totalMinor, next[results.findIndex(response => response.status === 201)].totalMinor);
+    sql(`do $$ begin
+      if (select count(*) from public.groq_billing_invoice_revisions where invoice_id='${recorded.invoiceId}')<>3
+        or not exists(select from public.groq_billing_evidence_reads where actor_user_id='${owner.id}' and issued_from='${issue}')
+        or exists(select from public.groq_billing_evidence_reads where actor_user_id='${cofounder.id}')
+      then raise exception 'Unexpected hosted Groq evidence activity'; end if;
+    end $$;`);
+  } finally {
+    await page.close();
+  }
+  console.log('PASS Groq account invoice owner access, mobile form, exact amounts, replay, concurrent correction and audit.');
 }
 
 async function configurePreview(page) {
@@ -999,6 +1087,7 @@ try {
     assert.equal((await api(staff, ledgerPath)).status, 403);
     await verifyPortfolio(owner, 0);
     await verifyPortfolio(staff, 0);
+    if (browserFlow) await verifyGroqInvoiceEvidence(owner, staff);
   }
   const assistantPath = '/workspaces/' + brand + '/assistant-settings';
   if (assistant) assert.equal((await api(staff, assistantPath)).status, 403);
@@ -1284,6 +1373,10 @@ try {
     if (seeded) {
       sql(`${finance ? `delete from public.platform_team_subscription_portfolio_audit
         where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
+        ${finance ? `delete from public.groq_billing_evidence_reads where actor_user_id in ('${owner.id}','${staff.id}');
+          delete from public.groq_billing_invoice_revisions where invoice_id in
+            (select id from public.groq_billing_invoices where account_ref='${expenseAccount}');
+          delete from public.groq_billing_invoices where account_ref='${expenseAccount}';` : ''}
         delete from public.platform_workspace_read_restrictions where brand_id='${brand}';
         delete from public.platform_team_workspace_access_audit where brand_id='${brand}';
         delete from public.platform_team_workspace_scopes where brand_id='${brand}';

@@ -136,6 +136,26 @@ async function main() {
     groqListCost: { ...groqListCost, providerReceipt: "fixture-secret" },
     razorpaySettlement: { ...razorpaySettlement, subscriptions: [{ ...settlementRow, providerId: "fixture-secret" }] } };
 
+  const invoiceDate = new Date().toISOString().slice(0, 10);
+  const reviewedInvoice = {
+    accountRef: "qa-groq-account", invoiceRef: "invoice-25", currency: "USD", issuedOn: invoiceDate,
+    periodFrom: invoiceDate, periodThrough: invoiceDate, subtotalMinor: "90071992547409932",
+    taxMinor: "3", appliedCreditsMinor: "4", totalMinor: "90071992547409931",
+    documentRef: "finance-archive-25", documentSha256: "a".repeat(64)
+  };
+  const invoiceId = "612ff868-7467-4f6e-9ae0-000000000031";
+  const invoiceResponse = {
+    basis: "operator_reviewed_account_invoices", from: invoiceDate, through: invoiceDate, totalInvoices: 1,
+    currencies: [{ currency: "USD", invoices: 1, subtotalMinor: reviewedInvoice.subtotalMinor,
+      taxMinor: "3", appliedCreditsMinor: "4", totalMinor: reviewedInvoice.totalMinor }],
+    invoices: [{ ...reviewedInvoice, invoiceId, revision: 1, reviewedBy: "user_QaBillingReviewer",
+      reviewedAt: new Date().toISOString() }]
+  };
+  let invoiceRead = { ...invoiceResponse, privateAccountData: "fixture-secret",
+    invoices: invoiceResponse.invoices.map(invoice => ({ ...invoice, rawFile: "fixture-secret" })) };
+  let invoiceWrite = { invoiceId, revision: 1, status: "recorded", rawFile: "fixture-secret" };
+  let removeDuringInvoiceRead = false;
+
   const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
   const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
   app.use(createPlatformTeamRouter({
@@ -170,6 +190,11 @@ async function main() {
           salesLanguage: args.p_sales_language || "English", version: args.p_expected_version === undefined ? 3 : 4,
           providerSecret: "fixture-secret" } };
       }
+      if (name === "read_platform_groq_billing_evidence") {
+        if (removeDuringInvoiceRead) httpRole = "cofounder_admin";
+        return { data: invoiceRead };
+      }
+      if (name === "record_platform_groq_billing_invoice") return { data: invoiceWrite };
       if (name === "read_platform_subscription_portfolio") return { data: portfolioResponse };
       if (name === "read_platform_subscription_financial_summary") {
         return { data: args.p_brand_id === "assigned" ? {
@@ -682,6 +707,45 @@ async function main() {
     assert.equal((await fetch(`${base}/members`)).status, 403);
     assert.equal((await fetch(`${base}/members?${filter}`)).status, 403);
     assert.equal((await fetch(`${base}/member-counts`)).status, 403);
+    const invoicePath = base + "/groq-billing-evidence";
+    const invoiceRange = invoicePath + "?from=" + invoiceDate + "&through=" + invoiceDate;
+    const recordInvoice = (payload = reviewedInvoice) => fetch(invoicePath, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload)
+    });
+    httpRole = "cofounder_admin";
+    assert.equal((await fetch(invoiceRange)).status, 403);
+    assert.equal((await recordInvoice()).status, 403);
+    httpRole = "platform_owner";
+    age = 20;
+    assert.equal((await recordInvoice()).status, 403);
+    age = 0;
+    const evidenceResponse = await fetch(invoiceRange);
+    assert.equal(evidenceResponse.status, 200);
+    assert.match(evidenceResponse.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await evidenceResponse.json(), invoiceResponse);
+    assert.deepEqual(actorLookups.findLast(call => call.name === "read_platform_groq_billing_evidence").args,
+      { p_actor: "actor", p_from: invoiceDate, p_through: invoiceDate });
+    assert.equal((await fetch(invoicePath + "?from=2026-02-30")).status, 400);
+    assert.equal((await fetch(invoiceRange + "&from=" + invoiceDate)).status, 400);
+    assert.equal((await recordInvoice({ ...reviewedInvoice, actor: "spoofed" })).status, 400);
+    assert.equal((await recordInvoice({ ...reviewedInvoice, subtotalMinor: 100 })).status, 400);
+    assert.equal((await recordInvoice({ ...reviewedInvoice, totalMinor: "90071992547409932" })).status, 400);
+    const save = await recordInvoice();
+    assert.equal(save.status, 201);
+    assert.deepEqual(await save.json(), { invoiceId, revision: 1, status: "recorded" });
+    const call = actorLookups.findLast(entry => entry.name === "record_platform_groq_billing_invoice");
+    assert.equal(call.args.p_actor, "actor");
+    assert.equal(call.args.p_total_minor, reviewedInvoice.totalMinor);
+    assert.equal(call.args.p_expected_revision, null);
+    invoiceWrite = { ...invoiceWrite, status: "replayed" };
+    assert.equal((await recordInvoice({ ...reviewedInvoice, expectedRevision: 1 })).status, 200);
+    invoiceWrite = { status: "revision_conflict" };
+    assert.equal((await recordInvoice({ ...reviewedInvoice, expectedRevision: 1 })).status, 409);
+    invoiceRead = { ...invoiceRead, totalInvoices: 2 };
+    assert.equal((await fetch(invoiceRange)).status, 503);
+    invoiceRead = invoiceResponse;
+    removeDuringInvoiceRead = true;
+    assert.equal((await fetch(invoiceRange)).status, 403);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }

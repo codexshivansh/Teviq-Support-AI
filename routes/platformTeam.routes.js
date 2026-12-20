@@ -4,6 +4,7 @@ const { rateLimit } = require("express-rate-limit");
 const { platformInvitationEmailConfig, encryptInvitationCode } = require("../services/workspaceInvitationEmail.service");
 const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
+const { createGroqBillingEvidenceHandlers } = require("../controllers/groqBillingEvidence.controller");
 const { createAssistantSettingsHandler } = require("../controllers/assistantSettings.controller");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 const { parseStaleReservationCursor, readPlatformFundedUsageReview } = require("../services/aiUsageReconciliation.service");
@@ -84,6 +85,13 @@ function createPlatformTeamRouter({
     });
 
   router.use(requirePlatformTeam(sessionOptions));
+  const groqBillingEvidence = createGroqBillingEvidenceHandlers({ env, connect });
+  const recordExpenseLimit = rateLimit({
+    windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
+    standardHeaders: true, legacyHeaders: false
+  });
+  router.get("/groq-billing-evidence", groqBillingEvidence.read);
+  router.post("/groq-billing-evidence", requireRecentPlatformOwner, recordExpenseLimit, groqBillingEvidence.record);
 
   async function issueInvitation(req, res) {
     const { invitationId } = req.params;
