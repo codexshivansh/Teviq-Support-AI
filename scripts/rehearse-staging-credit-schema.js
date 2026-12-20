@@ -9,6 +9,8 @@ const expectedVersions = [
   '20261220173500', '20261220175000', '20261220175500', '20261220180000', '20261220181500',
   '20261220200000', '20261220203000', '20261220210000', '20261220220000', '20261220223000', '20261220230000'
 ];
+const originalCheckpoint = '20261220172000';
+const foundationCheckpoint = '20261220220000';
 const fixtureGroups = [
   ['test-workspace-funded-channel-send.sql'],
   ['test-single-plan-credit-trial.sql','test-credit-conversation-analytics.sql'],
@@ -67,12 +69,15 @@ const channelAccess = `
 `;
 
 function rehearse(connection, plan) {
-  if (plan.report.currentVersion !== '20261220172000' ||
-    JSON.stringify(plan.report.pending.map(file => file.split('_')[0])) !== JSON.stringify(expectedVersions)) {
+  const { currentVersion, pending } = plan.report;
+  const foundationInstalled = currentVersion === foundationCheckpoint;
+  const expectedPending = foundationInstalled ? expectedVersions.slice(9) : expectedVersions;
+  if ((!foundationInstalled && currentVersion !== originalCheckpoint) ||
+    JSON.stringify(pending.map(file => file.split('_')[0])) !== JSON.stringify(expectedPending)) {
     throw new Error('The pending migrations or installed predecessor differ from the approved credit schema package.');
   }
   const projectedByName = new Map(plan.projected.map(file => [file.name,file.bytes]));
-  const migrationSql = plan.report.pending.map(name => {
+  const migrationSql = pending.map(name => {
     const sql = transactionBody(projectedByName.get(name).toString('utf8'),name);
     return `\\echo Rehearsing ${name}\n${sql}`;
   });
@@ -125,9 +130,10 @@ function rehearse(connection, plan) {
       ...fixtureSql,
       "rollback;",
       `begin read only;
-      select case when to_regprocedure('public.customer_credit_trial_status(text,text)') is null
-        and to_regclass('public.ai_credit_unit_ledger') is null
-        and to_regclass('teviq_billing_private.widget_chat_operations') is null
+      select case when (to_regprocedure('public.customer_credit_trial_status(text,text)') is not null)=${foundationInstalled}
+        and (to_regclass('public.ai_credit_unit_ledger') is not null)=${foundationInstalled}
+        and (to_regclass('teviq_billing_private.widget_chat_operations') is not null)=${foundationInstalled}
+        and to_regclass('public.credit_billing_notification_preferences') is null
         and not exists(select from public.brands where id='credit-trial-qa')
         then 'rollback_verified' else 'rollback_failed' end;
       rollback;`
@@ -160,7 +166,7 @@ try {
   const after = readStagingPlan(connection);
   if (JSON.stringify(after.report)!==JSON.stringify(plan.report)) throw new Error('Staging migration history changed during the rehearsal.');
   for (const step of steps) console.log(step);
-  console.log(`Verified rollback of ${expectedVersions.length} migrations and ${fixtureGroups.flat().length} acceptance fixtures. Staging migration history is unchanged.`);
+  console.log(`Verified rollback of ${plan.report.pending.length} migrations and ${fixtureGroups.flat().length} acceptance fixtures. Staging migration history is unchanged.`);
 } catch (error) {
   console.error(error.message);
   process.exitCode = 1;
