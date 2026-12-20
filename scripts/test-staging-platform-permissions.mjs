@@ -1084,6 +1084,12 @@ try {
       await button(staffPage, 'View subscription ledger').click();
       await button(portfolioPanel, 'View finance summary').click();
       await verifyPortfolioDisplay(true);
+      const viewport = staffPage.viewportSize();
+      await staffPage.setViewportSize({ width: 320, height: viewport.height });
+      await verifyPortfolioDisplay(true);
+      assert.ok(await portfolioPanel.getByRole('region', { name: 'Razorpay Test settlements' })
+        .evaluate(region => region.scrollWidth <= region.clientWidth + 1), 'Settlement totals overflow at 320 px.');
+      await staffPage.setViewportSize(viewport);
     }
     if (assistant) await button(assistantPanel, 'Edit assistant settings').click();
     await detail.waitFor();
