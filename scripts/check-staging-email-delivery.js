@@ -8,9 +8,12 @@ const stagingSupabase = "https://eqhuiejxacgjmgrbubgw.supabase.co";
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 async function checkStagingEmailDelivery({ env, kind, brandId, eventId, expected, request = fetch }) {
-  if (!["member", "wallet"].includes(kind) || !/^[a-z0-9_-]{1,200}$/.test(brandId || "") ||
-      brandId === "teviq" || !uuid.test(eventId || "") || !["delivered", "bounced"].includes(expected)) {
-    throw new Error("Supply the email kind, exact QA workspace and event ID, and expected delivered or bounced outcome.");
+  const platform = kind === "platform-invitation";
+  const invitation = platform || kind === "workspace-invitation";
+  const validScope = platform ? brandId == null : /^[a-z0-9_-]{1,200}$/.test(brandId || "") && brandId !== "teviq";
+  if (!(invitation || ["member", "wallet"].includes(kind)) || !validScope ||
+      !uuid.test(eventId || "") || !["delivered", "bounced"].includes(expected)) {
+    throw new Error("Supply the email kind, exact QA workspace (except Platform invites), event ID and expected delivered or bounced outcome.");
   }
   if (!isBillingTestDatabaseConfigured(env) || new URL(env.SUPABASE_URL).origin !== stagingSupabase ||
       !env.SUPABASE_SERVICE_ROLE_KEY) {
@@ -18,9 +21,16 @@ async function checkStagingEmailDelivery({ env, kind, brandId, eventId, expected
   }
 
   const id = eventId.toLowerCase();
-  const member = kind === "member";
-  const rpc = member ? "workspace_member_email_delivery_review" : "wallet_alert_delivery_review";
-  const args = member ? { p_brand: brandId, p_event: id } : { p_brand: brandId };
+  const review = { p_brand: brandId ?? null, p_event: id };
+  let rpc = "workspace_member_email_delivery_review";
+  let args = review;
+  if (invitation) {
+    rpc = "invitation_email_delivery_review";
+    args = { ...review, p_kind: platform ? "platform" : "workspace" };
+  } else if (kind === "wallet") {
+    rpc = "wallet_alert_delivery_review";
+    args = { p_brand: brandId };
+  }
   const response = await request(`${stagingSupabase}/rest/v1/rpc/${rpc}`, {
     method: "POST", redirect: "error", signal: AbortSignal.timeout(12000),
     headers: { apikey: env.SUPABASE_SERVICE_ROLE_KEY, authorization: `Bearer ${env.SUPABASE_SERVICE_ROLE_KEY}`,
@@ -31,17 +41,18 @@ async function checkStagingEmailDelivery({ env, kind, brandId, eventId, expected
   const data = await response.json().catch(() => { throw new Error("Staging delivery review returned invalid JSON."); });
 
   let row = data;
-  if (!member) {
+  const wallet = kind === "wallet";
+  if (wallet) {
     if (!Array.isArray(data?.alerts)) throw new Error("Staging wallet review returned an invalid result.");
     row = data.alerts.find(alert => alert?.id === id);
   }
-  if (!row || (member && row.eventId !== id)) {
-    throw new Error("No delivery record matched the exact QA workspace and event.");
+  if (!row || (!wallet && row.eventId !== id)) {
+    throw new Error("No delivery record matched the exact QA scope and event.");
   }
-  const state = member ? row.state : row.status;
-  const attempts = member ? row.attempts : row.attempt_count;
-  const deliveryStatus = member ? row.deliveryStatus : row.delivery_status;
-  const deliveryAt = member ? row.deliveryAt : row.delivery_at;
+  const state = wallet ? row.status : row.state;
+  const attempts = wallet ? row.attempt_count : row.attempts;
+  const deliveryStatus = wallet ? row.delivery_status : row.deliveryStatus;
+  const deliveryAt = wallet ? row.delivery_at : row.deliveryAt;
   if (state !== "accepted" || !Number.isSafeInteger(attempts) || attempts < 1) {
     throw new Error("Provider acceptance has not been verified for the requested event.");
   }

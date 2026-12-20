@@ -5,6 +5,7 @@ const { isIsolatedEmailStaging, ALERT_FROM, ALERT_FROM_ADDRESS, ALERT_SUBJECT, W
   require('../services/walletAlertEmail.service');
 
 const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
+const { WORKSPACE_INVITATION_SUBJECT, PLATFORM_INVITATION_SUBJECT } = require('../services/workspaceInvitationEmail.service');
 
 const EVENT_TYPES = new Map([
   ['email.delivery_delayed', 'delayed'], ['email.delivered', 'delivered'], ['email.bounced', 'bounced'],
@@ -62,6 +63,12 @@ function createBillingEmailWebhook({ env = process.env, getDb = () => createClie
       } else if (payload.to[0] === env.WORKSPACE_MEMBER_EMAIL_STAGING_TO) {
         recorder = 'record_workspace_member_email_delivery_event';
       }
+    } else if ([WORKSPACE_INVITATION_SUBJECT, PLATFORM_INVITATION_SUBJECT].includes(payload.subject)) {
+      recorder = 'record_invitation_email_delivery_event';
+      scope = {
+        p_kind: payload.subject === WORKSPACE_INVITATION_SUBJECT ? 'workspace' : 'platform',
+        p_recipient: payload.to[0]
+      };
     }
     if (!recorder) return res.sendStatus(200);
     if (!EMAIL_ID.test(payload.email_id || '') || typeof event.created_at !== 'string' || !EVENT_TIME.test(event.created_at) ||

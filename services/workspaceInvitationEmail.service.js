@@ -5,6 +5,8 @@ const { isBillingTestDatabaseConfigured } = require("../config/env");
 
 const stagingDashboard = "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app";
 const stagingRecipient = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@resend\.dev$/;
+const WORKSPACE_INVITATION_SUBJECT = "Teviq Staging · Workspace invitation";
+const PLATFORM_INVITATION_SUBJECT = "Teviq Staging · Platform staff invitation";
 
 function workspaceInvitationEmailConfig(env) {
   const brand = env.WORKSPACE_INVITATION_EMAIL_STAGING_BRAND;
@@ -63,7 +65,7 @@ function platformInvitationEmailConfig(env) {
 
 function createInvitationEmailWorker({ db, config, send = sendTestEmail, report = console.error }, domain) {
   const isPlatform = domain === "platform";
-  const subject = isPlatform ? "Platform staff invitation" : "Workspace invitation";
+  const subject = isPlatform ? PLATFORM_INVITATION_SUBJECT : WORKSPACE_INVITATION_SUBJECT;
   const audience = isPlatform ? "the Teviq platform team" : "a Teviq workspace";
   let running = false;
   async function rpc(name, params) {
@@ -89,7 +91,7 @@ function createInvitationEmailWorker({ db, config, send = sendTestEmail, report 
       body: {
         from: ALERT_FROM,
         to: [config.recipient],
-        subject: `Teviq Staging · ${subject}`,
+        subject,
         text: `You were invited to ${audience}. Sign in with the invited email and paste this code at ${config.invitationUrl}.
 
 ${code}
@@ -152,6 +154,7 @@ function startPlatformInvitationEmailWorker(env = process.env) {
 }
 
 module.exports = {
+  WORKSPACE_INVITATION_SUBJECT, PLATFORM_INVITATION_SUBJECT,
   workspaceInvitationEmailConfig, platformInvitationEmailConfig, encryptInvitationCode,
   createWorkspaceInvitationEmailWorker, createPlatformInvitationEmailWorker,
   startWorkspaceInvitationEmailWorker, startPlatformInvitationEmailWorker

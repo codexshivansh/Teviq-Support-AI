@@ -56,7 +56,13 @@ $$;
 reset role;
 do $$
 begin
-  if exists (select from public.platform_invitation_email_outbox)
+  if exists (
+    select from public.platform_invitation_email_outbox outbox
+    join public.platform_team_invitations invite on invite.id = outbox.invitation_id
+    where invite.invited_by='platform-email-test-owner'
+      and (outbox.state <> 'accepted' or outbox.encrypted_code is not null
+        or outbox.lease is not null or outbox.provider_id is null)
+  )
      or has_function_privilege('authenticated','public.read_platform_invitation_email(uuid,uuid,text)','execute') then
     raise exception 'Platform invitation email queue exposed or uncleared';
   end if;

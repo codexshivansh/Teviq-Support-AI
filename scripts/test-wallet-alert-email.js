@@ -154,9 +154,23 @@ async function verifyDeliveryWebhook() {
     }]);
     assert.equal(await post({ payload: { ...walletTagged, data: { ...walletTagged.data,
       tags: { [WALLET_ALERT_EVENT_TAG]: 'invalid' } } } }), 400);
+    for (const [kind, subject] of [
+      ['workspace', 'Teviq Staging · Workspace invitation'],
+      ['platform', 'Teviq Staging · Platform staff invitation']
+    ]) {
+      const invitation = { ...event, type: 'email.bounced', data: { ...event.data, subject, to: [priorRecipient] } };
+      databaseResult = { data: 'recorded' };
+      assert.equal(await post({ payload: invitation }), 200);
+      assert.deepEqual(calls.at(-1), ['record_invitation_email_delivery_event', {
+        p_webhook_id: eventId, p_email_id: emailId, p_type: 'bounced', p_occurred_at: createdAt,
+        p_kind: kind, p_recipient: priorRecipient
+      }]);
+      assert.equal(await post({ payload: invitation, mutate: body => body + '\n' }), 400);
+      assert.equal(await post({ payload: { ...invitation, data: { ...invitation.data, to: ['real@example.invalid'] } } }), 200);
+    }
     webhookEnv.NODE_ENV = 'production';
     assert.equal(await post(), 503);
-    assert.equal(calls.length, used + 4);
+    assert.equal(calls.length, used + 6);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

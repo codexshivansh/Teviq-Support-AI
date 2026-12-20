@@ -16,11 +16,17 @@ function fixture(payload, kind) {
     requests,
     request: async (url, options) => {
       requests.push(url);
-      const member = kind === "member";
-      assert.equal(url, `${staging}/rest/v1/rpc/${member ? "workspace_member_email_delivery_review" : "wallet_alert_delivery_review"}`);
+      const expected = {
+        member: ["workspace_member_email_delivery_review", { p_brand: brandId, p_event: id }],
+        wallet: ["wallet_alert_delivery_review", { p_brand: brandId }],
+        "workspace-invitation": ["invitation_email_delivery_review", { p_brand: brandId, p_event: id, p_kind: "workspace" }],
+        "platform-invitation": ["invitation_email_delivery_review", { p_brand: null, p_event: id, p_kind: "platform" }]
+      };
+      const [rpc, args] = expected[kind];
+      assert.equal(url, `${staging}/rest/v1/rpc/${rpc}`);
       assert.equal(options.method, "POST");
       assert.equal(options.redirect, "error");
-      assert.deepEqual(JSON.parse(options.body), member ? { p_brand: brandId, p_event: id } : { p_brand: brandId });
+      assert.deepEqual(JSON.parse(options.body), args);
       return Response.json(payload);
     }
   };
@@ -37,6 +43,15 @@ async function main() {
   assert.deepEqual(await run(bounded, { kind: "wallet", eventId: id.toUpperCase(), expected: "bounced" }), {
     kind: "wallet", eventId: id, state: "accepted", attempts: 2, deliveryStatus: "bounced", deliveryAt: time
   });
+  const workspaceInvite = fixture({ ...membership, recipient: "private", provider_id: "private" }, "workspace-invitation");
+  assert.deepEqual(await run(workspaceInvite, { kind: "workspace-invitation" }), {
+    kind: "workspace-invitation", ...membership
+  });
+  const platformInvite = fixture({ ...membership, deliveryStatus: "bounced" }, "platform-invitation");
+  assert.deepEqual(await run(platformInvite, { kind: "platform-invitation", brandId: undefined, expected: "bounced" }), {
+    kind: "platform-invitation", ...membership, deliveryStatus: "bounced"
+  });
+  await assert.rejects(run(platformInvite, { kind: "platform-invitation" }), /exact QA workspace/);
 
   await assert.rejects(run(fixture(null, "member")), /No delivery record matched/);
   await assert.rejects(run(fixture({ ...membership, eventId: "other" }, "member")), /No delivery record matched/);
