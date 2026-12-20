@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const express = require('express');
-const { findBillingIssues } = require('../services/billingOperations.service');
+const { findBillingIssues, recordBillingIssueAction } = require('../services/billingOperations.service');
 const { requireInternalCronSecret } = require('../middleware/internalCron.middleware');
 const service = require('../services/subscriptionBilling.service');
 const scheduler = require('../services/billingTestScheduler.service');
@@ -664,6 +664,35 @@ service.reconcile = async row => {
     assert.equal(evidence.financial.resolutionVerified,false);
     assert.equal(JSON.stringify(evidence).includes('private@example.test'),false);
     assert.equal(rows[0].review_required,true,'inspection must not clear the unresolved issue');
+    const legacyDependencies = service.dependencies;
+    let currentPlatformRole = 'platform_owner';
+    try {
+      service.dependencies = () => {
+        const { db, gateway } = legacyDependencies();
+        return {
+          db: { ...db, async rpc(name, args) {
+            assert.equal(name, 'record_billing_issue_action_as_platform_owner');
+            assert.equal(args.p_operator, 'platform-operator');
+            assert.equal(args.p_provider_evidence.status, 'active');
+            if (currentPlatformRole !== 'platform_owner') {
+              return { error: { code: '42501', message: 'platform_owner_required' } };
+            }
+            return { data: { operator_user_id: args.p_operator, action: args.p_action } };
+          } },
+          gateway: { ...gateway, async get() {
+            currentPlatformRole = 'cofounder_admin';
+            return providerRecord;
+          } }
+        };
+      };
+      await assert.rejects(recordBillingIssueAction(service, {
+        subscriptionId: rows[0].id, reason: 'manual_payment_review', action: 'provider_checked',
+        operatorUserId: 'platform-operator', requirePlatformOwner: true
+      }), error => error.statusCode === 403);
+      assert.equal(recordedActions.length,2,'A revoked Platform Owner must leave the audit history unchanged.');
+    } finally {
+      service.dependencies = legacyDependencies;
+    }
     const history = await fetch(actionUrl, { headers: { 'x-test-user': 'admin' } });
     assert.equal(history.status, 200);
     assert.equal(history.headers.get('cache-control'), 'no-store');

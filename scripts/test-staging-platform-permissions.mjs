@@ -427,6 +427,21 @@ async function verifyTransferAudit() {
 }
 
 async function openOwnerBillingReview() {
+  const issuePath = '/issues/' + subscriptionId + '/actions';
+  const acknowledge = account => api(account, issuePath, 'POST', {
+    reason: 'manual_payment_review', action: 'acknowledged'
+  }, backend, '/api/admin/billing');
+  const auditIssue = async account => {
+    const response = await acknowledge(account);
+    assert.equal(response.status, 201);
+    assert.match(response.headers.get('cache-control'), /no-store/);
+    const { action } = await response.json();
+    assert.equal(action.subscription_id, subscriptionId);
+    assert.equal(action.operator_user_id, account.id);
+  };
+  await auditIssue(owner);
+  assert.equal((await acknowledge(staff)).status, 403);
+
   // An unallocated UUID exercises the hosted role gate without touching a payment or refund.
   const refundPath = '/wallet-auto-topup-reviews/' + randomUUID() + '/reverse-full-refund';
   const requestRefundReview = account => api(account, refundPath, 'POST', undefined, backend, '/api/admin/billing');
@@ -503,6 +518,13 @@ async function openOwnerBillingReview() {
         const successorRefund = await requestRefundReview(staff);
         assert.equal(successorRefund.status, 404, 'The new Platform Owner must reach the same isolated lookup.');
         assert.match(successorRefund.headers.get('cache-control'), /no-store/);
+        assert.equal((await acknowledge(owner)).status, 403);
+        await auditIssue(staff);
+        const actions = await api(staff, issuePath, 'GET', undefined, backend, '/api/admin/billing');
+        assert.equal(actions.status, 200);
+        assert.deepEqual((await actions.json()).actions.map(action => action.operator_user_id).sort(),
+          [owner.id, staff.id].sort());
+        console.log('PASS hosted billing issue audits follow the current Platform Owner.');
         console.log('PASS hosted Auto Top-up refund authority before and after the Platform Owner transfer.');
         console.log('PASS hosted billing review tab-return after owner transfer, with same-session denial for all three queues.');
       } finally {
@@ -849,6 +871,12 @@ try {
     insert into public.brands(id,brand_name,brand_category,support_language,is_active)
       values ('${brand}','Synthetic platform retry','fashion','English',true);
     ${finance ? ledgerFixture : ''}
+    ${billingReviewRevocation ? `
+      insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
+        amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
+        provider_status,renewal_charge_review_required)
+      values ('${subscriptionId}','${brand}','${brand}-payer','starter-test-v1','fixture-plan',
+        99900,'INR','["widget"]',30,30000,'fixture','cancelled',true);` : ''}
     ${wallet ? `insert into public.ai_credit_accounts(brand_id,available_subpaise,reserved_subpaise)
        values ('${brand}',124360000,100003);
       insert into public.ai_credit_ledger(id,brand_id,entry_type,amount_subpaise,reference)
@@ -1159,6 +1187,8 @@ try {
           delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
         ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
+          delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
+        ${billingReviewRevocation ? `delete from public.billing_issue_actions where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         ${authoritySeparation ? `
           delete from public.customer_assistant_settings_audit where brand_id='${customerBrand}';

@@ -184,7 +184,8 @@ router.post('/issues/:subscriptionId/actions', asyncHandler(async (req, res) => 
       subscriptionId: req.params.subscriptionId,
       reason: req.body?.reason,
       action: req.body?.action,
-      operatorUserId: req.auth.userId
+      operatorUserId: req.auth.userId,
+      requirePlatformOwner: req.platformTeamRole === 'platform_owner'
     });
     return res.status(201).json({ action });
   } catch (error) {

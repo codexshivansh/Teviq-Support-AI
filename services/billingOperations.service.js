@@ -79,7 +79,7 @@ async function listBillingIssues(service, limit = 200) {
 const ACTIONS = new Set(['acknowledged', 'provider_checked', 'customer_contacted', 'escalated']);
 const SUBSCRIPTION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-async function recordBillingIssueAction(service, { subscriptionId, reason, action, operatorUserId }) {
+async function recordBillingIssueAction(service, { subscriptionId, reason, action, operatorUserId, requirePlatformOwner }) {
   if (!SUBSCRIPTION_ID.test(subscriptionId || '') || !ACTIONS.has(action) || !operatorUserId) {
     const error = new Error('Invalid billing action');
     error.statusCode = 400;
@@ -116,6 +116,19 @@ async function recordBillingIssueAction(service, { subscriptionId, reason, actio
       checkedAt: new Date().toISOString(),
       financial
     };
+  }
+  if (requirePlatformOwner) {
+    const response = await db.rpc('record_billing_issue_action_as_platform_owner', {
+      p_subscription: subscriptionId, p_expected_provider: row.provider_subscription_id,
+      p_reason: reason, p_action: action, p_operator: operatorUserId, p_provider_evidence: providerEvidence
+    });
+    if (response.error?.message === 'platform_owner_required') {
+      throw Object.assign(new Error('Platform Owner access is required.'), { statusCode: 403 });
+    }
+    if (response.error?.message === 'billing_issue_changed') {
+      throw Object.assign(new Error('The billing issue changed. Refresh before recording an action.'), { statusCode: 409 });
+    }
+    return service.result(response);
   }
   return service.result(db.from('billing_issue_actions')
     .insert({ subscription_id: subscriptionId, reason, action, operator_user_id: operatorUserId, provider_evidence: providerEvidence })

@@ -977,3 +977,7 @@ Healthy Render `5f67725` and guarded dashboard `a04aa73` verified a Growth-to-St
 Isolated migration `20261220031700` uses the existing financial resolution marker when checking Auto Top-up transfer blockers. The rollback fixture reproduced the stale hold after a verified full refund on the old schema. On the deployed schema, partial refund evidence still blocked transfer. Recovery posted one exact principal reversal and kept the refund evidence and operator attribution. A new provider dispute observation restored the hold. The non-owner remained unable to read the blockers. The fixture used synthetic provider evidence.
 
 Render staging `59c08a6` reported healthy. Billing, Team and all 55 isolated Team SQL fixtures passed. The signed-in QA owner's Auto Top-up quote continued to return HTTP 503.
+
+### Billing issue action authority during provider verification
+
+Isolated migration `20261220032713` locks the current Platform Owner assignment and the selected subscription mandate during the audit insert. The controlled provider read reproduced an audit write after demotion on the old path and now receives HTTP 403 before any entry is added. The committed-schema rollback verified current-owner attribution, different-mandate denial, former-owner denial and preservation of the review hold and payment ledger. The legacy billing route retains its existing access requirements.
