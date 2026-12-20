@@ -71,6 +71,9 @@ let local;
 const db = new URL(env.DATABASE_URL);
 const ref = new URL(env.ISOLATED_TEST_SUPABASE_URL).hostname.split('.')[0];
 const tag = randomUUID().slice(0, 8);
+const financePayment = 'pay_Finance' + tag;
+const financeRefund = 'rfnd_' + tag;
+const settlementSource = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
 const marker = 'synthetic-platform-permissions-' + tag;
 const brand = 'qa-platform-scope-' + tag;
 const subscriptionId = randomUUID();
@@ -866,13 +869,13 @@ try {
       99900,'INR','["widget"]',30,30000,'fixture',now()-interval '8 days',now()-interval '5 days',now()-interval '8 days');
     insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,
       period_end,amount_paise,provider_subscription_id)
-    values ('${brand}-payment','${brand}-invoice','${subscriptionId}',now()-interval '5 days',
+    values ('${financePayment}','${brand}-invoice','${subscriptionId}',now()-interval '5 days',
       now()+interval '25 days',99900,'${brand}-mandate');
     update public.billing_subscriptions
       set paid_until=now()+interval '25 days',provider_status='active',last_checked_at=now()
       where id='${subscriptionId}' and brand_id='${brand}';
     insert into public.billing_subscription_refund_events(provider_refund_id,payment_id,amount_paise,currency)
-    values ('rfnd_${tag}','${brand}-payment',1050,'INR');
+    values ('${financeRefund}','${financePayment}',1050,'INR');
     insert into public.groq_list_rate_versions(model,applies_from,applies_until,input_picousd,
       cached_input_picousd,output_picousd,source_url)
     values ('${brand}',now()-interval '1 hour',now()+interval '1 hour',170000,90000,360000,
@@ -885,7 +888,17 @@ try {
       (gen_random_uuid(),'${brand}','${fundingCycleId}','instagram','requested-model',200,200,0,199000000,'unknown',null);
     insert into public.ai_groq_request_receipts(reservation_id,completion_id,http_status,prompt_tokens,
       completion_tokens,total_tokens,response_model)
-    values ('${reservationId}','chatcmpl-Cost${tag}',200,100,25,125,'${brand}');`;
+    values ('${reservationId}','chatcmpl-Cost${tag}',200,100,25,125,'${brand}');
+    select public.reconcile_razorpay_test_settlement_report('${settlementSource}',
+      (now() at time zone 'Asia/Kolkata')::date-1,
+      jsonb_build_array(
+        jsonb_build_object('entryType','payment','entityId','${financePayment}','currency','INR','amountMinor','99900',
+          'creditMinor','97000','debitMinor','0','feeMinor','2900','taxMinor','522','onHold',false,'settled',true,
+          'createdAt',1738380000,'settledAt',1738390000,'settlementId','setl_Finance${tag}','paymentId',null,'orderId',null),
+        jsonb_build_object('entryType','refund','entityId','${financeRefund}','currency','INR','amountMinor','1050',
+          'creditMinor','0','debitMinor','1050','feeMinor','0','taxMinor','0','onHold',false,'settled',true,
+          'createdAt',1738380000,'settledAt',1738390000,'settlementId','setl_Finance${tag}','paymentId','${financePayment}','orderId',null)
+      ),true);`;
   sql(`
     do $$ begin
       if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
@@ -961,10 +974,18 @@ try {
     const response = await api(account, portfolioPath + '?brandId=' + brand);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'private, no-store');
-    const { asOf, scopeExpiresAt, ...totals } = await response.json();
+    const { asOf, scopeExpiresAt, razorpaySettlement, ...totals } = await response.json();
     assert.ok(Number.isFinite(Date.parse(asOf)));
     if (scoped) assert.ok(Date.parse(scopeExpiresAt) > Date.parse(asOf));
     else assert.equal(scopeExpiresAt, null);
+    const indiaToday = Math.floor((Date.parse(asOf) + 330 * 60000) / 86400000) * 86400000;
+    assert.deepEqual(razorpaySettlement, {
+      mode: 'test', from: new Date(indiaToday - 30 * 86400000).toISOString().slice(0, 10),
+      through: new Date(indiaToday - 86400000).toISOString().slice(0, 10),
+      subscriptions: scoped ? [{ currency: 'INR', matchedEntries: 2, creditMinor: '97000',
+        debitMinor: '1050', feeMinor: '2900', taxMinor: '522' }] : [],
+      prepaidWallet: []
+    });
     assert.deepEqual(totals, {
       currency: 'INR', scopedWorkspaces: scoped, paidWorkspaces: scoped, renewableWorkspaces: scoped,
       mrrPaise: scoped ? '99900' : '0', arrPaise: scoped ? '1198800' : '0',
@@ -1040,9 +1061,15 @@ try {
       const cost = portfolioPanel.getByRole('region', { name: 'Groq cost estimate · Last 30 days' });
       await cost.getByText('$0.000018 – $0.000026', { exact: true }).waitFor();
       await cost.getByText('1 request lacks usage or rate evidence and is excluded.', { exact: true }).waitFor();
+      const settlement = portfolioPanel.getByRole('region', { name: 'Razorpay Test settlements' });
+      for (const amount of ['₹970.00','₹10.50','₹29.00','₹5.22']) {
+        await settlement.getByText(amount, { exact: true }).waitFor();
+      }
+      assert.equal(await settlement.getByText('Prepaid wallet', { exact: true }).count(), 0);
     } else {
       assert.equal(await portfolioPanel.getByText('₹11,988.00', { exact: true }).count(), 0);
       assert.equal(await portfolioPanel.getByText('$0.000018 – $0.000026', { exact: true }).count(), 0);
+      assert.equal(await portfolioPanel.getByRole('region', { name: 'Razorpay Test settlements' }).count(), 0);
     }
   }
   const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -1274,11 +1301,12 @@ try {
         ${fundedUsage ? `delete from public.ai_wallet_reservations where brand_id='${brand}' and id='${reservationId}';
           delete from public.ai_usage_cycles where brand_id='${brand}' and id='${fundingCycleId}';
           delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
-        ${finance ? `delete from public.ai_groq_request_receipts where reservation_id='${reservationId}';
+        ${finance ? `delete from public.razorpay_test_settlement_reports where source_key_fingerprint='${settlementSource}';
+          delete from public.ai_groq_request_receipts where reservation_id='${reservationId}';
           delete from public.ai_wallet_reservations where cycle_id='${fundingCycleId}' and brand_id='${brand}';
           delete from public.ai_usage_cycles where id='${fundingCycleId}' and brand_id='${brand}';
           delete from public.groq_list_rate_versions where model='${brand}';
-          delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
+          delete from public.billing_subscription_refund_events where payment_id='${financePayment}';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         ${billingReviewRevocation ? `delete from public.billing_issue_actions where subscription_id='${subscriptionId}';

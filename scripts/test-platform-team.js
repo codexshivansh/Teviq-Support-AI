@@ -119,14 +119,22 @@ async function main() {
   };
   const groqListCost = { ...emptyGroqCost, totalRequests: 5, pricedRequests: 2, rangedRequests: 1,
     unpricedRequests: 2, zeroTokenRequests: 1, lowerPicoUsd: "90071992547409931", upperPicoUsd: "90071992547409932" };
+  const indiaToday = Math.floor((Date.now() + 330 * 60000) / 86400000) * 86400000;
+  const settlementRow = { currency: "INR", matchedEntries: 2, creditMinor: "900719925474099301",
+    debitMinor: "1050", feeMinor: "2900", taxMinor: "522" };
+  const settlementWindow = { mode: "test", from: new Date(indiaToday - 30 * 86400000).toISOString().slice(0, 10),
+    through: new Date(indiaToday - 86400000).toISOString().slice(0, 10) };
+  const emptySettlement = { ...settlementWindow, subscriptions: [], prepaidWallet: [] };
+  const razorpaySettlement = { ...emptySettlement, subscriptions: [settlementRow] };
   const financePortfolio = {
-    groqListCost,
+    groqListCost, razorpaySettlement,
     currency: "INR", asOf: new Date().toISOString(), scopeExpiresAt: new Date(Date.now() + 600000).toISOString(),
     scopedWorkspaces: 3, paidWorkspaces: 2, renewableWorkspaces: 1, mrrPaise: "199900", arrPaise: "2398800",
     chargesPaise: "99900", refundsPaise: "120000", netPostedPaise: "-20100"
   };
   let portfolioResponse = { ...financePortfolio, workspaceIds: ["fixture-secret"],
-    groqListCost: { ...groqListCost, providerReceipt: "fixture-secret" } };
+    groqListCost: { ...groqListCost, providerReceipt: "fixture-secret" },
+    razorpaySettlement: { ...razorpaySettlement, subscriptions: [{ ...settlementRow, providerId: "fixture-secret" }] } };
 
   const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
   const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
@@ -440,11 +448,24 @@ async function main() {
       portfolioResponse = { ...financePortfolio, groqListCost: invalidCost };
       assert.equal((await fetch(portfolioUrl)).status, 503);
     }
+    for (const malformed of [null, { ...razorpaySettlement, mode: "live" },
+      { ...razorpaySettlement, through: "2000-01-01" },
+      { ...razorpaySettlement, subscriptions: [settlementRow, settlementRow] },
+      { ...razorpaySettlement, subscriptions: [{ ...settlementRow, matchedEntries: 0 }] },
+      { ...razorpaySettlement, subscriptions: [{ ...settlementRow, creditMinor: -1 }] },
+      { ...razorpaySettlement, subscriptions: [{ ...settlementRow, currency: "EUR" }] },
+      { ...razorpaySettlement, prepaidWallet: [settlementRow] }]) {
+      portfolioResponse = { ...financePortfolio, razorpaySettlement: malformed };
+      assert.equal((await fetch(portfolioUrl)).status, 503);
+    }
+    httpRole = "platform_owner";
+    portfolioResponse = { ...financePortfolio, razorpaySettlement: { ...razorpaySettlement, prepaidWallet: [settlementRow] } };
+    assert.deepEqual(await (await fetch(portfolioUrl)).json(), portfolioResponse);
     portfolioResponse = { ...financePortfolio, asOf: "2000-01-01T00:00:00Z", scopeExpiresAt: "2000-01-02T00:00:00Z" };
     assert.equal((await fetch(portfolioUrl)).status, 403);
     portfolioResponse = { ...financePortfolio, scopedWorkspaces: 0, paidWorkspaces: 0, renewableWorkspaces: 0,
       scopeExpiresAt: null, mrrPaise: "0", arrPaise: "0", chargesPaise: "0", refundsPaise: "0",
-      netPostedPaise: "0", groqListCost: emptyGroqCost };
+      netPostedPaise: "0", groqListCost: emptyGroqCost, razorpaySettlement: emptySettlement };
     assert.deepEqual(await (await fetch(portfolioUrl)).json(), portfolioResponse);
     portfolioResponse = null;
     assert.equal((await fetch(portfolioUrl)).status, 403);

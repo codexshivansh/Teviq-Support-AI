@@ -17,6 +17,27 @@ const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
 const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity", "subscription_finance", "assistant_settings"]);
 const unsignedAmountPattern = /^(0|[1-9][0-9]{0,18})$/;
 const signedAmountPattern = /^(0|-?[1-9][0-9]{0,18})$/;
+
+const settlementFields = ["creditMinor", "debitMinor", "feeMinor", "taxMinor"];
+const settlementDayPattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/;
+
+function validateSettlementTotals(rows) {
+  if (!Array.isArray(rows) || rows.length > 2) return null;
+  const seen = new Set();
+  const validated = [];
+  for (const entry of rows) {
+    const { currency, matchedEntries, creditMinor, debitMinor, feeMinor, taxMinor } = entry ?? {};
+    if (!["INR", "USD"].includes(currency) || seen.has(currency) ||
+        !Number.isSafeInteger(matchedEntries) || matchedEntries < 1 ||
+        !settlementFields.every(field => typeof entry[field] === "string" && unsignedAmountPattern.test(entry[field]))) {
+      return null;
+    }
+    seen.add(currency);
+    validated.push({ currency, matchedEntries, creditMinor, debitMinor, feeMinor, taxMinor });
+  }
+  return validated;
+}
+
 const staffRoles = new Set(["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]);
 
 function createPlatformTeamRouter({
@@ -277,7 +298,7 @@ function createPlatformTeamRouter({
       if (error) return res.status(503).json({ error: "platform_access_unavailable" });
       if (data === null) return res.status(403).json({ error: "platform_access_denied" });
       const { currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
-        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise, groqListCost } = data ?? {};
+        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise, groqListCost, razorpaySettlement } = data ?? {};
       const amounts = [mrrPaise, arrPaise, chargesPaise, refundsPaise];
       const counts = [scopedWorkspaces, paidWorkspaces, renewableWorkspaces];
       if (currency !== "INR" || typeof asOf !== "string" || !Number.isFinite(Date.parse(asOf)) ||
@@ -307,10 +328,24 @@ function createPlatformTeamRouter({
       if (scopeExpiresAt && Date.parse(scopeExpiresAt) <= Date.now()) {
         return res.status(403).json({ error: "platform_access_denied" });
       }
+      const { mode, from, through } = razorpaySettlement ?? {};
+      const subscriptions = validateSettlementTotals(razorpaySettlement?.subscriptions);
+      const prepaidWallet = validateSettlementTotals(razorpaySettlement?.prepaidWallet);
+      const reportDay = new Date(Date.parse(asOf) + 330 * 60000);
+      const endOfLastDay = Math.floor(reportDay.getTime() / 86400000) * 86400000;
+      if (mode !== "test" || !subscriptions || !prepaidWallet ||
+          ![from, through].every(day => typeof day === "string" && settlementDayPattern.test(day)) ||
+          from !== new Date(endOfLastDay - 30 * 86400000).toISOString().slice(0, 10) ||
+          through !== new Date(endOfLastDay - 86400000).toISOString().slice(0, 10) ||
+          (scopedWorkspaces === 0 && (subscriptions.length || prepaidWallet.length)) ||
+          (req.platformTeamRole !== "platform_owner" && prepaidWallet.length)) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
       return res.json({ currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
         mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise,
         groqListCost: { currency: costCurrency, basis, totalRequests, pricedRequests, rangedRequests,
-          unpricedRequests, zeroTokenRequests, lowerPicoUsd, upperPicoUsd } });
+          unpricedRequests, zeroTokenRequests, lowerPicoUsd, upperPicoUsd },
+        razorpaySettlement: { mode, from, through, subscriptions, prepaidWallet } });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
