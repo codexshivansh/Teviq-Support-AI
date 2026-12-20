@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Generated dependency and build directories"
+paths = ['(^|/)(node_modules|dist|coverage)/']
+
+[[allowlists]]
+description = "Verified migration filename in the renewal regression fixture"
+condition = "AND"
+paths = ['(^|/)scripts/test-renewal-grace-wallet\.js$']
+regexTarget = "line"
+regexes = ['^\s*\x270069_prioritize_released_included_tokens\.sql\x27,\x270072_verified_renewal_grace\.sql\x27(?:,|\]\) \{)\s*$']

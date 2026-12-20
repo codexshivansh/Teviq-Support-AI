@@ -1,0 +1,19 @@
+rules:
+  - id: javascript-tls-verification-disabled
+    languages: [generic]
+    severity: ERROR
+    message: Keep certificate verification enabled for outbound connections.
+    paths:
+      include:
+        - '**/*.js'
+        - '**/*.mjs'
+        - '**/*.cjs'
+        - '**/*.jsx'
+        - '**/*.ts'
+        - '**/*.tsx'
+      exclude:
+        - 'node_modules/**'
+        - 'dist/**'
+    pattern-either:
+      - pattern-regex: '\brejectUnauthorized\s*:\s*false\b'
+      - pattern-regex: '\bNODE_TLS_REJECT_UNAUTHORIZED\s*=\s*["\x27]?0\b'
