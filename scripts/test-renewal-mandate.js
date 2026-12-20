@@ -7,12 +7,14 @@ const s={id:'local',brand_id:'client',owner_user_id:'owner',provider_subscriptio
  provider_plan_id:'plan_fixture',plan_version:'starter-test-v1',provider_status:'completed',
  trial_ends_at:new Date(now-60*86400000).toISOString(),provider_start_at:new Date(now-60*86400000).toISOString(),
  access_started_at:new Date(now-63*86400000).toISOString(),paid_until:new Date(Math.floor(now/1000)*1000+30*86400000).toISOString(),
- review_required:false,cancel_requested_at:null,cancelled_at:null};
+ amount_paise:99900,currency:'INR',review_required:false,cancel_requested_at:null,cancelled_at:null};
 let intent=null,createCount=0,remoteStatus='created',reactivationStart=null,reactivationInvoices=[];
 let downgradeAmountPaid=99900,downgradePaidCount=0,closeActiveHandoff=false,nextPaidUntil=null;
 let recoveredRenewalPayment=null,firstRenewal=null;
 const downgradeObservations=[];
 const chargeReviewObservations=[];
+const terminalObservations=[];
+let samePlanPaidCount=0,historyComplete=true,changeIntentBeforeTerminalWrite=false;
 let downgradeShortUrl='https://rzp.io/rzp/TestRecovery';
 let workspaceClaim;
 const db={
@@ -27,6 +29,20 @@ const db={
   return q;
  },
  async rpc(name,args){
+  if(name==='record_same_plan_renewal_terminal_observation'){
+   terminalObservations.push(args);
+   assert.equal(args.p_subscription,s.id);
+   assert.equal(args.p_predecessor,s.provider_subscription_id);
+   assert.equal(args.p_provider,intent.provider_subscription_id);
+   assert.equal(args.p_replacement,intent.id);
+   if(changeIntentBeforeTerminalWrite)intent.cancel_requested_at=new Date().toISOString();
+   if(args.p_expected_cancel_requested_at!==intent.cancel_requested_at) return {data:false,error:null};
+   assert.equal(args.p_expected_status,intent.provider_status);
+   intent.provider_status=args.p_terminal_status;
+   if(args.p_requires_review)s.renewal_charge_review_required=true;
+   else intent.closed_at=new Date().toISOString();
+   return {data:true,error:null};
+  }
   if(name==='record_billing_renewal_charge_review'){
    assert.equal(args.p_subscription,s.id);
    assert.equal(args.p_expected_provider,s.provider_subscription_id);
@@ -141,11 +157,11 @@ const gateway={
    expire_by:Date.parse(intent.reactivation_checkout_expires_at)/1000,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}
   } : {id,plan_id:intent.provider_plan_id,quantity:1,status:remoteStatus,start_at:Date.parse(intent.scheduled_start_at)/1000,
-   paid_count:intent.downgrade_plan?downgradePaidCount:firstRenewal?.paidCount,
+   paid_count:intent.downgrade_plan?downgradePaidCount:firstRenewal?.paidCount??samePlanPaidCount,
    expire_by:Date.parse(intent.scheduled_start_at)/1000-72*3600,short_url:downgradeShortUrl,
    notes:{teviq_replacement_id:intent.id,teviq_subscription_id:intent.subscription_id}},
  createReactivation:async intent=>gateway.get('sub_reactivation'),
- invoices:async()=>firstRenewal?.history??{complete:true,items:reactivationInvoices},
+ invoices:async()=>firstRenewal?.history??{complete:historyComplete,items:reactivationInvoices},
  plan:async id=>({period:'monthly',interval:1,item:{amount:id==='plan_starter'?99900:249900,currency:'INR'}}),
  payment:async id=>id==='pay_firstRenewal' ? firstRenewal.payment : id==='pay_downgrade'
   ? {id,invoice_id:'inv_downgrade',order_id:'order_downgrade',amount:downgradeAmountPaid,currency:'INR',status:'captured',amount_refunded:0}
@@ -195,7 +211,7 @@ billing.reconcile=async (row,_deps,options)=>{
  const pending=await renewal.refreshProviderReplacement({subscriptionId:s.id,replacementId:intent.id},deps);
  assert.equal(pending.provider_subscription_id,'sub_recovered');
  assert.equal(s.provider_subscription_id,'sub_old','created replacement must not switch access');
- for(const status of ['active','pending','halted','completed']){
+ for(const status of ['active','pending','halted']){
   remoteStatus=status;s.review_required=false;
   await assert.rejects(renewal.refresh({brandId:'client',userId:'owner'},deps),/renewal_payment_requires_review/);
   assert.equal(s.review_required,true,'unactivated charge-capable mandate must appear in operator review');
@@ -215,20 +231,60 @@ billing.reconcile=async (row,_deps,options)=>{
  await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
  // Repair a cancellation recorded by the previous separate-write flow.
  s.cancel_requested_at=new Date().toISOString();
+ const ownerInput={brandId:'client',userId:'owner'};
+ historyComplete=false;
+ await assert.rejects(renewal.refresh(ownerInput,deps),/invoice_list_requires_review/);
+ assert.equal(intent.closed_at,null,'a cancelled mandate remains open when invoice verification is incomplete');
+ assert.equal(terminalObservations.length,0);
+ historyComplete=true;
+ samePlanPaidCount=1;
+ await assert.rejects(renewal.refresh(ownerInput,deps),/renewal_payment_evidence_pending/);
+ assert.equal(intent.closed_at,null);
+ samePlanPaidCount=0;
+ const pendingFirstInvoice={id:'inv_RenewalFirst',subscription_id:intent.provider_subscription_id,
+  status:'issued',amount:99900,amount_paid:0,payment_id:null,currency:'INR',
+  billing_start:Date.parse(intent.scheduled_start_at)/1000,
+  billing_end:Date.parse(intent.scheduled_start_at)/1000+30*86400};
+ reactivationInvoices=[pendingFirstInvoice];
+ await assert.rejects(renewal.refresh(ownerInput,deps),/renewal_invoice_closure_pending/);
+ assert.equal(intent.closed_at,null,'an outstanding recurring invoice prevents a second mandate');
+ assert.equal(terminalObservations.length,0);
+ reactivationInvoices=[{...pendingFirstInvoice,status:'cancelled'},
+  {id:'inv_RenewalAuth',subscription_id:intent.provider_subscription_id,status:'paid',amount:500,
+   amount_paid:500,payment_id:'pay_RenewalAuth',currency:'INR'}];
  const cancelled=await renewal.refresh({brandId:'client',userId:'owner'},deps);
  assert.equal(cancelled.provider_status,'cancelled');
  assert.ok(cancelled.closed_at);
  assert.equal(cancelled.cancel_requested_at,s.cancel_requested_at);
  assert.equal(s.provider_subscription_id,'sub_old','cancelling pending renewal must leave the old mandate record intact');
+ assert.equal(terminalObservations.at(-1).p_requires_review,false,'a nominal authorization does not make an unpaid renewal charge');
  intent=null;remoteStatus='created';s.review_required=false;s.cancel_requested_at=null;
  await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
- remoteStatus='completed';
+ remoteStatus='cancelled';
  await db.rpc('request_subscription_cancellation',{p_brand:'client',p_owner:'owner'});
- const completedDuringCancel=await renewal.refresh({brandId:'client',userId:'owner'},deps);
- assert.equal(completedDuringCancel.provider_status,'completed');
- assert.ok(completedDuringCancel.closed_at);
- assert.equal(s.review_required,true,'a completed unactivated renewal must enter review even during cancellation');
+ await renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps)
+  .then(()=>assert.fail('Cancellation intent allowed another checkout'),error=>assert.match(error.message,/renewal_cancellation_pending/));
+ samePlanPaidCount=1;
+ reactivationInvoices=[{...pendingFirstInvoice,subscription_id:'sub_recovered',status:'paid',amount_paid:99900,payment_id:'pay_RenewalFirst'}];
+ await assert.rejects(renewal.refresh(ownerInput,deps),/renewal_payment_requires_review/);
+ assert.equal(intent.closed_at,null,'a captured first invoice must keep the replacement in the review queue');
+ assert.equal(s.renewal_charge_review_required,true);
+ assert.equal(terminalObservations.at(-1).p_invoice,'inv_RenewalFirst');
+ assert.equal(terminalObservations.at(-1).p_payment,'pay_RenewalFirst');
  assert.equal(s.provider_subscription_id,'sub_old');
+ Object.assign(s,{renewal_charge_review_required:false,cancel_requested_at:null});
+ intent=null;remoteStatus='created';samePlanPaidCount=0;reactivationInvoices=[];
+ await assert.rejects(renewal.start({brandId:'client',userId:'owner',consentVersion:renewal.CONSENT},deps),/ambiguous_timeout/);
+ remoteStatus='expired';
+ changeIntentBeforeTerminalWrite=true;
+ await assert.rejects(renewal.refresh(ownerInput,deps),/renewal_terminal_observation_superseded/);
+ assert.equal(intent.closed_at,null,'a stale terminal observation cannot close a newer replacement state');
+ changeIntentBeforeTerminalWrite=false;
+ remoteStatus='completed';
+ await assert.rejects(renewal.refresh(ownerInput,deps),/renewal_payment_requires_review/);
+ assert.equal(intent.closed_at,null);
+ assert.equal(s.renewal_charge_review_required,true,'a completed unactivated renewal must enter review');
+ s.renewal_charge_review_required=false;
  intent=null;remoteStatus='created';s.review_required=false;s.provider_status='cancelled';
  s.cancelled_at=new Date().toISOString();
  const paidAnchor=s.paid_until;

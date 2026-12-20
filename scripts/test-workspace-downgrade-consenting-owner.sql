@@ -41,7 +41,7 @@ select public.create_workspace_owner_renewal_intent(
 from public.billing_subscriptions where brand_id = 'downgrade-consent-fixture';
 
 update public.billing_mandate_replacements
-set provider_subscription_id = 'sub_DowngradeConsentReplacement'
+set provider_subscription_id = 'sub_DowngradeConsentReplacement', created_at = now() - interval '5 seconds'
 where id = '107d1871-e9b2-4071-8dce-a6e1d5360a77';
 
 do $$
@@ -80,9 +80,9 @@ begin
   end if;
 
   if not public.observe_downgrade_provider_state(replacement, 'sub_DowngradeConsentReplacement',
-      'authenticated', clock_timestamp(), null, false)
+      'authenticated', now() - interval '3 seconds', null, false)
      or not public.observe_downgrade_provider_state(replacement, 'sub_DowngradeConsentReplacement',
-      'authenticated', clock_timestamp(), null, false) then
+      'authenticated', now() - interval '2 seconds', null, false) then
     raise exception 'Authenticated observations were not retained';
   end if;
   if (select count(*) from public.workspace_team_downgrade_notices

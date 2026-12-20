@@ -15,6 +15,7 @@ function reactivationEnabled(){
  return process.env.NODE_ENV==='staging' && process.env.BILLING_TEST_EXPIRED_REACTIVATION_ENABLED==='true';
 }
 const ID=/^sub_[a-zA-Z0-9]+$/;
+const terminalMandateStatuses=new Set(['cancelled','expired','completed']);
 
 function recordReplacementChargeReview({db,intent,expectedProvider,source,error,invoice}){
  const reportedInvoice=invoice?.subscription_id===intent.provider_subscription_id?invoice:null;
@@ -434,6 +435,29 @@ async function applyFirstSamePlanRenewal(subscription,intent,remote,{db,gateway}
  }));
  return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
 }
+async function reconcileSamePlanClosure(subscription,intent,remote,{db,gateway}){
+ const history=await gateway.invoices(intent.provider_subscription_id);
+ if(!Array.isArray(history.items)||history.complete!==true)throw new Error('invoice_list_requires_review');
+ const paid=history.items.filter(invoice=>billing.isRecurringPaidInvoice(invoice,subscription.amount_paise));
+ const unresolved=history.items.filter(invoice=>billing.renewalInvoiceUnresolved(invoice,subscription.amount_paise));
+ const issuedOnly=unresolved.every(invoice=>invoice.status==='issued' && invoice.amount_paid===0 && invoice.payment_id==null);
+ if(remote.status!=='completed' && paid.length===0 && issuedOnly){
+  if(remote.paid_count!==0)throw new Error('renewal_payment_evidence_pending');
+  if(unresolved.length)throw new Error('renewal_invoice_closure_pending');
+ }
+ const requiresReview=remote.status==='completed'||paid.length>0||unresolved.length>0;
+ const reported=paid.length===1?paid[0]:paid.length===0&&unresolved.length===1?unresolved[0]:null;
+ const invoice=reported?.subscription_id===intent.provider_subscription_id?reported:null;
+ const applied=await billing.result(db.rpc('record_same_plan_renewal_terminal_observation',{
+  p_subscription:subscription.id,p_replacement:intent.id,p_predecessor:intent.old_provider_subscription_id,
+  p_provider:intent.provider_subscription_id,p_expected_status:intent.provider_status,
+  p_expected_cancel_requested_at:intent.cancel_requested_at??null,p_terminal_status:remote.status,
+  p_requires_review:requiresReview,p_invoice:invoice?.id??null,p_payment:invoice?.payment_id??null
+ }));
+ if(!applied)throw new Error('renewal_terminal_observation_superseded');
+ if(requiresReview)throw new Error('renewal_payment_requires_review');
+ return billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
+}
 async function refresh(owner,deps=billing.dependencies()){
  const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
  const {readOwnerSubscription,assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
@@ -487,23 +511,18 @@ async function reconcileReplacement(s,deps,{expectedReplacementId,refreshActor}=
  if(remote.id!==intent.provider_subscription_id||remote.plan_id!==intent.provider_plan_id||
   remote.quantity!==1||remote.start_at*1000!==Date.parse(intent.scheduled_start_at))
   throw new Error('renewal_mismatch');
- if(intent.cancel_requested_at){
-  if(!['cancelled','expired','completed'].includes(remote.status)){
-   if(['active','pending','halted'].includes(remote.status))
-    await billing.result(db.from('billing_subscriptions').update({review_required:true}).eq('id',s.id));
-   await gateway.cancel(intent.provider_subscription_id);
-   remote=await gateway.get(intent.provider_subscription_id);
-  }
+ if(intent.cancel_requested_at&&!terminalMandateStatuses.has(remote.status)){
+  if(['active','pending','halted'].includes(remote.status))
+   await billing.result(db.from('billing_subscriptions').update({review_required:true})
+    .eq('id',s.id).eq('provider_subscription_id',intent.old_provider_subscription_id));
+  await gateway.cancel(intent.provider_subscription_id);
+  remote=await gateway.get(intent.provider_subscription_id);
   if(remote.id!==intent.provider_subscription_id||remote.plan_id!==intent.provider_plan_id||
    remote.quantity!==1||remote.start_at*1000!==Date.parse(intent.scheduled_start_at)||
-   !['cancelled','expired','completed'].includes(remote.status))
+   !terminalMandateStatuses.has(remote.status))
    throw new Error('renewal_cancellation_pending');
-  if(remote.status==='completed')
-   await billing.result(db.from('billing_subscriptions').update({review_required:true}).eq('id',s.id));
-  return billing.result(db.from('billing_mandate_replacements')
-   .update({provider_status:remote.status,closed_at:new Date().toISOString()})
-   .eq('id',intent.id).select().single());
  }
+ if(terminalMandateStatuses.has(remote.status))return reconcileSamePlanClosure(s,intent,remote,deps);
  if(remote.status==='active'){
   try{return await applyFirstSamePlanRenewal(s,intent,remote,deps);}
   catch(error){
@@ -511,22 +530,22 @@ async function reconcileReplacement(s,deps,{expectedReplacementId,refreshActor}=
       !['renewal_payment_requires_review','invoice_requires_review'].includes(error.message))throw error;
   }
  }
- if(['active','pending','halted','completed'].includes(remote.status)){
+ if(['active','pending','halted'].includes(remote.status)){
   // A charge-capable replacement before the verified switch needs a visible
   // financial review, not only a failing webhook or background request.
   await billing.result(db.from('billing_subscriptions').update({review_required:true})
    .eq('id',s.id).eq('provider_subscription_id',intent.old_provider_subscription_id));
   await billing.result(db.from('billing_mandate_replacements').update({provider_status:remote.status})
-   .eq('id',intent.id).is('activated_at',null).is('closed_at',null));
+   .eq('id',intent.id).eq('provider_subscription_id',intent.provider_subscription_id)
+   .eq('provider_status',intent.provider_status).is('activated_at',null).is('closed_at',null));
   throw new Error('renewal_payment_requires_review');
  }
  const patch={provider_status:remote.status};
- if(['cancelled','expired'].includes(remote.status))patch.closed_at=new Date().toISOString();
  intent=await billing.result(db.from('billing_mandate_replacements').update(patch)
-  .eq('id',intent.id).eq('provider_status',intent.provider_status)
+  .eq('id',intent.id).eq('provider_subscription_id',intent.provider_subscription_id).eq('provider_status',intent.provider_status)
   .is('activated_at',null).is('closed_at',null).select().maybeSingle())||
   await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
- if(remote.status==='authenticated'&&intent.provider_status==='authenticated'&&!intent.closed_at&&!intent.activated_at){
+ if(remote.status==='authenticated'&&intent.provider_status==='authenticated'&&!intent.cancel_requested_at&&!intent.closed_at&&!intent.activated_at){
   await billing.result(db.rpc('activate_renewal_mandate',{p_replacement:intent.id}));
   intent=await billing.result(db.from('billing_mandate_replacements').select('*').eq('id',intent.id).single());
  }

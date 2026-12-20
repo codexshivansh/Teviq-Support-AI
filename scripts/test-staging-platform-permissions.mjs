@@ -81,6 +81,12 @@ const settlementSource = randomUUID().replaceAll('-', '') + randomUUID().replace
 const marker = 'synthetic-platform-permissions-' + tag;
 const brand = 'qa-platform-scope-' + tag;
 const subscriptionId = randomUUID();
+const samePlanReviewId = randomUUID();
+const samePlanPredecessor = 'fixture-predecessor-' + subscriptionId;
+const samePlanMandate = 'fixture-replacement-' + subscriptionId;
+const samePlanEvidenceSuffix = subscriptionId.replaceAll('-', '');
+const samePlanInvoice = 'inv_QaRenewal' + samePlanEvidenceSuffix;
+const samePlanPayment = 'pay_QaRenewal' + samePlanEvidenceSuffix;
 const fundingCycleId = randomUUID();
 const reservationId = randomUUID();
 const customerBrand = brand + '-customer';
@@ -844,6 +850,18 @@ async function openOwnerBillingReview() {
   assert.equal(scanResponse.status(), 200);
   assert.match(scanResponse.headers()['cache-control'], /no-store/);
   await page.getByText(/subscription issues across \d+ scanned subscriptions/).waitFor();
+  const evidenceRead = page.waitForResponse(response => response.url() === backend + '/api/admin/billing' + issuePath);
+  await page.locator('article').filter({ hasText: brand }).getByRole('button', { name: 'View activity', exact: true }).click();
+  const evidence = await evidenceRead;
+  assert.equal(evidence.status(), 200);
+  assert.match(evidence.headers()['cache-control'], /no-store/);
+  const { renewalChargeReviews } = await evidence.json();
+  assert.equal(renewalChargeReviews.length, 1);
+  assert.deepEqual(renewalChargeReviews.map(({ source, replacement_id, reported_invoice_id, reported_payment_id }) =>
+    [source, replacement_id, reported_invoice_id, reported_payment_id]),
+  [['same_plan_renewal', samePlanReviewId, samePlanInvoice, samePlanPayment]]);
+  await page.getByRole('region', { name: 'Renewal charge review evidence', exact: true })
+    .getByText(/Charge review for a replacement AutoPay mandate/).waitFor();
   let reviewedHistory;
   if (legacyRenewalReview) {
     const { issues } = await scanResponse.json();
@@ -884,7 +902,7 @@ async function openOwnerBillingReview() {
         assert.equal(await page.getByLabel('Recharge ID or Razorpay payment ID').count(), 0);
         assert.equal(await page.evaluate(() => window.Clerk.session.id), sessionId);
         assert.equal(reads, originalReads);
-        for (const path of ['/issues', '/wallet-recharge-issues', '/upgrade-reviews', ...(reviewedHistory ? [reviewedHistory] : [])]) {
+        for (const path of ['/issues', '/wallet-recharge-issues', '/upgrade-reviews', issuePath, ...(reviewedHistory ? [reviewedHistory] : [])]) {
           const denied = await api(owner, path, 'GET', undefined, backend, '/api/admin/billing');
           assert.equal(denied.status, 403);
           assert.match(denied.headers.get('cache-control'), /no-store/);
@@ -899,8 +917,11 @@ async function openOwnerBillingReview() {
         await auditIssue(staff);
         const actions = await api(staff, issuePath, 'GET', undefined, backend, '/api/admin/billing');
         assert.equal(actions.status, 200);
-        assert.deepEqual((await actions.json()).actions.map(action => action.operator_user_id).sort(),
+        const successorHistory = await actions.json();
+        assert.deepEqual(successorHistory.actions.map(action => action.operator_user_id).sort(),
           [owner.id, staff.id].sort());
+        assert.deepEqual(successorHistory.renewalChargeReviews, renewalChargeReviews);
+        console.log('PASS same-plan renewal charge evidence is visible only to the current Platform Owner.');
         console.log('PASS hosted billing issue audits follow the current Platform Owner.');
         console.log('PASS hosted Auto Top-up refund authority before and after the Platform Owner transfer.');
         console.log('PASS hosted billing review tab-return after owner transfer, with same-session denial for all three queues.');
@@ -1288,10 +1309,19 @@ try {
     ${finance ? ledgerFixture : ''}
     ${billingReviewRevocation ? `
       insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,
-        amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
-        provider_status,renewal_charge_review_required)
-      values ('${subscriptionId}','${brand}','${brand}-payer','starter-test-v1','fixture-plan',
-        99900,'INR','["widget"]',30,30000,'fixture','cancelled',true);` : ''}
+        provider_subscription_id,amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
+        provider_status)
+      values ('${subscriptionId}','${brand}','${brand}-payer','starter-test-v1','fixture-plan','${samePlanPredecessor}',
+        99900,'INR','["widget"]',30,30000,'fixture','cancelled');
+      insert into public.billing_mandate_replacements(id,subscription_id,old_provider_subscription_id,provider_subscription_id,
+        provider_plan_id,plan_version,scheduled_start_at,consent_version,provider_status)
+      values ('${samePlanReviewId}','${subscriptionId}','${samePlanPredecessor}','${samePlanMandate}','fixture-plan',
+        'starter-test-v1',now()+interval '4 days','renewal-autopay-2026-11-21-v1','created');
+      do $$ begin
+        if not public.record_same_plan_renewal_terminal_observation('${subscriptionId}','${samePlanReviewId}',
+          '${samePlanPredecessor}','${samePlanMandate}','created',null,'cancelled',true,'${samePlanInvoice}','${samePlanPayment}')
+        then raise exception 'Could not seed the synthetic renewal review evidence'; end if;
+      end $$;` : ''}
     ${wallet ? `insert into public.ai_credit_accounts(brand_id,available_subpaise,reserved_subpaise)
        values ('${brand}',124360000,100003);
       insert into public.ai_credit_ledger(id,brand_id,entry_type,amount_subpaise,reference)
@@ -1720,6 +1750,8 @@ try {
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         ${billingReviewRevocation ? `delete from public.billing_issue_actions where subscription_id='${subscriptionId}';
+          delete from public.billing_renewal_charge_review_events where replacement_id='${samePlanReviewId}' and subscription_id='${subscriptionId}';
+          delete from public.billing_mandate_replacements where id='${samePlanReviewId}' and subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         ${authoritySeparation ? `
           delete from public.customer_assistant_settings_audit where brand_id='${customerBrand}';

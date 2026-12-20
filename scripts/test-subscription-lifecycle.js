@@ -1978,9 +1978,12 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261207121826_subscription_webhook_receipts.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220163845_correlate_subscription_charge_receipts.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-subscription-charge-webhook-receipts.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220165623_fence_same_plan_renewal_closure.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-same-plan-renewal-closure.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
+ console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});
