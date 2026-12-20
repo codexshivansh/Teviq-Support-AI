@@ -152,6 +152,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261218211000_workspace_transfer_billing_blockers.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218212000_workspace_transfer_billing_snapshot.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218213000_bind_paid_workspace_transfer_acceptance.sql', 'utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220034037_fence_workspace_transfer_during_manual_recharge_review.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218214000_workspace_transfer_acceptance_context.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218215000_workspace_owner_renewal_consent.sql', 'utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261218220000_list_workspace_ownership_transfers.sql', 'utf8'));
@@ -294,6 +295,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec("update billing_subscriptions set renewal_charge_review_required=true where brand_id='transfer-test'");
  assert.equal(await acceptPaid(freshDigest,checkedAt),'billing_handoff_required');
  await db.exec("update billing_subscriptions set renewal_charge_review_required=false where brand_id='transfer-test'");
+ await db.exec(`savepoint manual_recharge_dispute;
+   insert into public.ai_wallet_recharges(id,brand_id,owner_user_id,net_paise,tax_paise,total_paise,
+     currency,provider_order_id,provider_payment_id,status,paid_at,review_required,review_reason)
+   values(gen_random_uuid(),'transfer-test','transfer-original',10000,1800,11800,'INR',
+     'order_TransferRecharge','pay_TransferRecharge','paid',now(),true,'verified_recharge_dispute');`);
+ assert.equal(await acceptPaid(freshDigest,checkedAt),'billing_handoff_required');
+ assert.equal((await db.query("select owner_user_id from client_workspace_owners where brand_id='transfer-test'"))
+   .rows[0].owner_user_id,'transfer-original');
+ await db.exec('rollback to savepoint manual_recharge_dispute; release savepoint manual_recharge_dispute');
  assert.equal(await acceptPaid(freshDigest,checkedAt),'accepted');
  assert.equal(await billingAdvisory('transfer-original'),null);
  assert.equal((await db.query(`select has_function_privilege('authenticated',
