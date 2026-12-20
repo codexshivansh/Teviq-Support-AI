@@ -458,7 +458,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
           alter table billing_subscriptions add column if not exists renewal_charge_review_required boolean not null default false,
             add column if not exists subscription_refund_review_required boolean not null default false;
           create or replace function workspace_team_role(text,text) returns text language sql as
-            $$select 'owner' where $1='quantity-owner' and $2='quantity-checkout'$$;
+            $$select 'owner' where $1='quantity-owner' and $2 in ('quantity-checkout','quantity-grace')$$;
           insert into brands(id) values('quantity-checkout');
           insert into billing_subscriptions(id,brand_id,plan_version,owner_user_id,paid_until)
             values(gen_random_uuid(),'quantity-checkout','credit-subscription-inr-v1','quantity-owner',now()+interval '1 day');""")
@@ -468,10 +468,10 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                      '20261220173500_bind_manual_recharge_credit_units.sql'):
             migration(name)
 
-        def reserve_credit_order(_):
+        def reserve_credit_order(_, brand='quantity-checkout'):
             order_id = uuid.uuid4()
             state = sql("select reserve_workspace_owner_credit_recharge("
-                        f"'quantity-checkout','quantity-owner','{order_id}',9950,1791,11741,"
+                        f"'{brand}','quantity-owner','{order_id}',9950,1791,11741,"
                         "500000,'credit-recharge-inr-test-v1',1800)->>'outcome'")
             return order_id, state
 
@@ -496,5 +496,129 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
             assert sql(f"select count(*)||':'||sum(units) from ai_credit_unit_ledger "
                        f"where recharge_id='{purchased_order}'") == '2:0'
         print('PASS 12 concurrent credit orders, captures and refunds each preserve one intent and one exact ledger movement')
+
+        def buy_units(suffix, brand='quantity-checkout'):
+            identity, outcome = reserve_credit_order(None, brand)
+            assert outcome == 'reserved'
+            sql(f"update ai_wallet_recharges set provider_order_id='order_{suffix}',status='order_created' where id='{identity}'")
+            assert sql("select post_verified_wallet_recharge("
+                       f"'{identity}','{brand}','order_{suffix}','pay_{suffix}',11741,'INR')") == 'posted'
+            return identity
+
+        earlier_lot = buy_units('EarlierLot')
+        migration('20261220175000_reserve_and_settle_purchased_credit_units.sql')
+        newer_lot = buy_units('NewerLot')
+
+        def lot_balance(identity):
+            return sql(f"select available_units||':'||held_units from ai_purchased_credit_lots where recharge_id='{identity}'")
+
+        assert lot_balance(purchased_order) == '0:0'
+        assert lot_balance(earlier_lot) == lot_balance(newer_lot) == '500000:0'
+        sql("""insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,max_calls_per_day,max_tokens_per_day)
+          values('quantity-checkout',true,'paid',now()-interval '1 hour',now()+interval '1 day',100,20000000);
+          insert into billing_subscription_payments(subscription_id,payment_id,period_start,period_end)
+          select id,'pay_TestCycle',now()-interval '1 hour',paid_until from billing_subscriptions where brand_id='quantity-checkout';
+          insert into ai_usage_cycles(id,brand_id,period_start,period_end,included_allowance,cycle_kind,source_payment_id,subscription_id)
+          select gen_random_uuid(),brand_id,now()-interval '1 hour',paid_until,1000,'paid','pay_TestCycle',id
+          from billing_subscriptions where brand_id='quantity-checkout';""")
+
+        unfunded = uuid.uuid4()
+        try:
+            sql(f"select reserve_ai_usage('{unfunded}','quantity-checkout','widget','model',50,30000000)")
+            raise AssertionError('Single-plan request committed without a funding hold')
+        except subprocess.CalledProcessError as error:
+            assert 'Credit plan usage requires an atomic funded reservation' in error.stderr
+        assert sql(f"select count(*) from ai_usage_events where id='{unfunded}'") == '0'
+
+        def reserve_quantity(channel, maximum, brand='quantity-checkout'):
+            identity = uuid.uuid4()
+            state = sql(f"select reserve_funded_ai_usage('{identity}','{brand}','{channel}',"
+                        f"'model',{maximum},30000000,199000000)")
+            return identity, state
+
+        earlier_hold, state = reserve_quantity('widget',600)
+        assert state == 'allowed'
+        concurrent_hold, state = reserve_quantity('whatsapp',800)
+        assert state == 'allowed'
+        assert lot_balance(earlier_lot) == '499600:400'
+        assert sql(f"select settle_funded_ai_usage('{concurrent_hold}',500,50,550)") == 'settled'
+        assert lot_balance(earlier_lot) == '499850:0'
+        assert sql(f"select settle_funded_ai_usage('{earlier_hold}',90,10,100)") == 'settled'
+        assert lot_balance(earlier_lot) == '500000:0'
+        assert sql(f"select included_tokens_used||':'||prepaid_tokens_used from ai_wallet_reservations "
+                   f"where id='{concurrent_hold}'") == '550:0'
+        assert sql(f"select count(*)||':'||sum(units) from ai_purchased_credit_usage_movements "
+                   f"where reservation_id='{concurrent_hold}'") == '2:0'
+        assert sql(f"select returned_credit_units from ai_usage_funding_corrections "
+                   f"where source_reservation_id='{earlier_hold}'") == '150'
+
+        assert sql("select set_ai_spending_caps('quantity-checkout',1,1,'Asia/Kolkata')") == ''
+        cap_denied, state = reserve_quantity('instagram',351)
+        assert state == 'daily_spending_cap'
+        assert sql(f"select count(*) from ai_usage_events where id='{cap_denied}'") == '0'
+        assert sql("select set_ai_spending_caps('quantity-checkout',null,null,'Asia/Kolkata')") == ''
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            quantity_results = list(pool.map(lambda n: reserve_quantity(
+                ('widget','whatsapp','instagram')[n % 3], 600000), range(12)))
+        winning_hold, = [identity for identity,state in quantity_results if state == 'allowed']
+        assert sum(state == 'insufficient_credit' for _,state in quantity_results) == 11, quantity_results
+        assert lot_balance(earlier_lot) == '0:500000'
+        assert lot_balance(newer_lot) == '400350:99650'
+        assert sql(f"select settle_funded_ai_usage('{winning_hold}',null,null,null)") == 'unknown'
+        assert lot_balance(earlier_lot) == '0:500000'
+        sql("select record_verified_wallet_refund("
+            f"'{earlier_lot}','order_EarlierLot','pay_EarlierLot','rfnd_EarlierLot',11741,11741,'INR',11741)")
+        reverse_earlier = ("select reverse_verified_full_wallet_recharge_refund("
+                           f"'{earlier_lot}','quantity-checkout','order_EarlierLot','pay_EarlierLot','INR',11741,"
+                           "'quantity-operator')")
+        assert sql(reverse_earlier) == 'insufficient_available_credit'
+        assert sql(f"select settle_funded_ai_usage('{winning_hold}',400,1,401)") == 'settled'
+        assert sql(f"select settle_funded_ai_usage('{winning_hold}',400,1,401)") == 'already_settled'
+        assert lot_balance(earlier_lot) == '499949:0'
+        assert lot_balance(newer_lot) == '500000:0'
+        assert sql(reverse_earlier) == 'insufficient_available_credit'
+        review_denied, state = reserve_quantity('whatsapp',1)
+        assert state == 'insufficient_credit'
+        assert sql(f"select count(*) from ai_usage_events where id='{review_denied}'") == '0'
+        assert sql("select available_subpaise||':'||reserved_subpaise from ai_credit_accounts "
+                   "where brand_id='quantity-checkout'") == '0:0'
+        assert sql("select count(*) from ai_credit_ledger where brand_id='quantity-checkout'") == '0'
+        assert sql("select has_table_privilege('authenticated','ai_purchased_credit_lots','select')") == 'f'
+        assert sql("select has_table_privilege('service_role','ai_purchased_credit_usage_movements','update')") == 'f'
+        print('PASS purchased-credit FIFO, 12 concurrent funding attempts, settlement, correction, caps and spent or held refund fencing')
+
+        sql("""insert into brands(id) values('quantity-grace');
+          insert into billing_subscriptions(id,brand_id,plan_version,owner_user_id,paid_until,
+            access_started_at,provider_status,last_checked_at,features)
+          values(gen_random_uuid(),'quantity-grace','credit-subscription-inr-v1','quantity-owner',
+            now()-interval '1 hour',now()-interval '31 days','pending',now(),'["widget","whatsapp","instagram"]');
+          insert into billing_subscription_payments(subscription_id,payment_id,period_start,period_end)
+          select id,'pay_GraceCycle',now()-interval '31 days',paid_until
+          from billing_subscriptions where brand_id='quantity-grace';
+          insert into ai_usage_cycles(id,brand_id,cycle_kind,source_payment_id,subscription_id,
+            period_start,period_end,included_allowance)
+          select gen_random_uuid(),s.brand_id,'paid',p.payment_id,s.id,p.period_start,p.period_end,1000000
+          from billing_subscriptions s join billing_subscription_payments p on p.subscription_id=s.id
+          where s.brand_id='quantity-grace';
+          insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,max_calls_per_day,max_tokens_per_day)
+          select brand_id,true,'paid',access_started_at,paid_until,100,30000
+          from billing_subscriptions where brand_id='quantity-grace';""")
+        grace_lot = buy_units('GraceLot', 'quantity-grace')
+        assert sql("select billing_automated_channel_access('quantity-grace','instagram',199)") == 'allowed'
+        grace_hold, state = reserve_quantity('instagram',100,'quantity-grace')
+        assert state == 'allowed'
+        assert sql(f"select included_reserved||':'||purchased_units_reserved from ai_wallet_reservations "
+                   f"where id='{grace_hold}' and grace_reservation") == '0:100'
+        assert sql(f"select settle_funded_ai_usage('{grace_hold}',3,4,7)") == 'settled'
+        assert lot_balance(grace_lot) == '499993:0'
+        assert sql("select included_used from ai_usage_cycles where brand_id='quantity-grace'") == '0'
+        sql("update billing_subscriptions set paid_until=now()-interval '49 hours' where brand_id='quantity-grace'")
+        assert sql("select billing_automated_channel_access('quantity-grace','instagram',199)") == 'channel_not_in_plan'
+        expired_hold, state = reserve_quantity('instagram',100,'quantity-grace')
+        assert state == 'paid_access_inactive'
+        assert sql(f"select count(*) from ai_usage_events where id='{expired_hold}'") == '0'
+        assert lot_balance(grace_lot) == '499993:0'
+        print('PASS grace funds service using purchased units only and preserves leftovers at expiry')
     finally:
         command(str(BIN / 'pg_ctl'), '-D', str(data), '-m', 'immediate', '-w', 'stop')
