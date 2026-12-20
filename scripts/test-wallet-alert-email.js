@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const { PGlite } = require('@electric-sql/pglite');
 const express = require('express');
 const { Webhook } = require('standardwebhooks');
-const { MEMBER_EMAIL_SUBJECT } = require('../services/workspaceMemberEmail.service');
+const { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } = require('../services/workspaceMemberEmail.service');
 const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
 const { stagingConfig, sendTestEmail, createEmailWorker, ALERT_FROM, ALERT_SUBJECT } =
   require('../services/walletAlertEmail.service');
@@ -131,9 +131,23 @@ async function verifyDeliveryWebhook() {
     }]);
     assert.equal(await post({ payload: { ...memberEvent, data: { ...memberEvent.data, to: [config.to] } } }), 200);
     assert.equal(await post({ payload: memberEvent, mutate: body => body + '\n' }), 400);
+    const membershipEventId = randomUUID();
+    const priorRecipient = 'bounced+previous-member@resend.dev';
+    const tagged = { ...memberEvent, data: { ...memberEvent.data,
+      tags: { [MEMBER_EMAIL_EVENT_TAG]: membershipEventId }, to: [priorRecipient]
+    } };
+    databaseResult = { data: 'recorded' };
+    assert.equal(await post({ payload: tagged }), 200);
+    assert.deepEqual(calls.at(-1), ['record_tagged_workspace_member_email_delivery', {
+      p_webhook_id: eventId, p_email_id: emailId, p_type: 'bounced', p_occurred_at: createdAt,
+      p_outbox_event: membershipEventId, p_recipient: priorRecipient
+    }]);
+    assert.equal(await post({ payload: { ...tagged, data: { ...tagged.data, tags: { [MEMBER_EMAIL_EVENT_TAG]: 'invalid' } } } }), 400);
+    databaseResult = { data: 'ignored' };
+    assert.equal(await post({ payload: tagged }), 200);
     webhookEnv.NODE_ENV = 'production';
     assert.equal(await post(), 503);
-    assert.equal(calls.length, used + 1);
+    assert.equal(calls.length, used + 3);
   } finally {
     await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   }

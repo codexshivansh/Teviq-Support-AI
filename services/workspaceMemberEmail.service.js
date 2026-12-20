@@ -8,6 +8,7 @@ const { sendTestEmail, ALERT_FROM } = require("./walletAlertEmail.service");
 const stagingDashboard = "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app";
 const simulator = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@resend\.dev$/;
 const MEMBER_EMAIL_SUBJECT = "Teviq Staging · Workspace access update";
+const MEMBER_EMAIL_EVENT_TAG = "teviq_workspace_event";
 const summaries = {
   seat_limit_changed: "Your workspace membership was suspended after the plan changed.",
   seat_capacity_reached: "All team seats in your workspace are occupied or reserved. Review members and pending invitations in Workspace team settings.",
@@ -84,17 +85,21 @@ function createWorkspaceMemberEmailWorker({ db, clerk, config, send = sendTestEm
           p_brand: config.brand, p_recipient: config.userId, p_lease: lease
         });
         if (!event) break;
-        if (Object.hasOwn(confirmations, event.kind) &&
+        const summary = Object.hasOwn(summaries,event.kind) ? summaries[event.kind] : null;
+        const bound = summary && await rpc("bind_workspace_member_email_recipient", {
+          p_brand: config.brand, p_user: config.userId, p_id: event.id, p_lease: lease, p_email: config.recipient
+        });
+        if (bound && Object.hasOwn(confirmations, event.kind) &&
             !await rpc(confirmations[event.kind], {
               p_brand: config.brand, p_recipient: config.userId, p_id: event.id, p_lease: lease
             })) continue;
-        const summary = Object.hasOwn(summaries,event.kind) ? summaries[event.kind] : null;
-        const result = summary ? await send({
+        const result = bound ? await send({
           key: config.key,
           idempotencyKey: `teviq-staging-team-activity/${event.id}`,
           body: {
             from: ALERT_FROM, to: [config.recipient], subject: MEMBER_EMAIL_SUBJECT,
-            text: `${summary}\n\nSign in to review Team activity at ${stagingDashboard}/team/activity.`
+            text: `${summary}\n\nSign in to review Team activity at ${stagingDashboard}/team/activity.`,
+            tags: [{ name: MEMBER_EMAIL_EVENT_TAG, value: event.id }]
           }
         }) : { status: "needs_review" };
         const saved = await rpc("finish_workspace_member_email", {
@@ -125,4 +130,5 @@ function startWorkspaceMemberEmailWorker(env = process.env) {
   return () => clearInterval(timer);
 }
 
-module.exports = { MEMBER_EMAIL_SUBJECT, workspaceMemberEmailConfig, createWorkspaceMemberEmailWorker, startWorkspaceMemberEmailWorker };
+module.exports = { MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG, workspaceMemberEmailConfig,
+  createWorkspaceMemberEmailWorker, startWorkspaceMemberEmailWorker };

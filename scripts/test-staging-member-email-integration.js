@@ -11,7 +11,8 @@ const express = require('express');
 const { Webhook } = require('standardwebhooks');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { createBillingEmailWebhook } = require('../routes/billingEmailWebhook.routes');
-const { createWorkspaceMemberEmailWorker, MEMBER_EMAIL_SUBJECT } = require('../services/workspaceMemberEmail.service');
+const { createWorkspaceMemberEmailWorker, MEMBER_EMAIL_SUBJECT, MEMBER_EMAIL_EVENT_TAG } =
+  require('../services/workspaceMemberEmail.service');
 const { ALERT_FROM } = require('../services/walletAlertEmail.service');
 
 const env = parse(readFileSync(join(__dirname, '../.env.staging')));
@@ -44,7 +45,8 @@ const caller = createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY,{
 });
 const app = express();
 app.use('/email', createBillingEmailWebhook({env:{...env,NODE_ENV:'staging',BILLING_TEST_ENABLED:'true',
-  WORKSPACE_MEMBER_EMAIL_STAGING_TO:recipient,BILLING_ALERT_RESEND_WEBHOOK_SECRET:webhookSecret},getDb:()=>caller}));
+  WORKSPACE_MEMBER_EMAIL_STAGING_TO:'bounced+rotated-member@resend.dev',
+  BILLING_ALERT_RESEND_WEBHOOK_SECRET:webhookSecret},getDb:()=>caller}));
 const signer = new Webhook(webhookSecret);
 let seeded = false;
 
@@ -68,11 +70,10 @@ async function rpc(name,args) {
 async function main() {
   const server=app.listen(0,'127.0.0.1');
   await once(server,'listening');
-  async function callback(type) {
-    const id = webhookId;
+  async function callback(type, { id = webhookId, eventId = audit, to = recipient } = {}) {
     const date=new Date();
     const body=JSON.stringify({type,created_at:date.toISOString(),data:{
-      email_id:provider,from:ALERT_FROM,to:[recipient],subject:MEMBER_EMAIL_SUBJECT
+      email_id:provider,from:ALERT_FROM,to:[to],subject:MEMBER_EMAIL_SUBJECT,tags:{[MEMBER_EMAIL_EVENT_TAG]:eventId}
     }});
     const response=await fetch('http://127.0.0.1:'+server.address().port+'/email',{
       method:'POST',body,signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json',
@@ -89,12 +90,24 @@ async function main() {
   }
   const args={p_brand:brand,p_event:audit};
   const events=[];
+  let serviceError;
   const options={
-    db:caller,config:{brand,recipient,userId,key:'mock-only'},
+    db:{rpc:async (name, params)=>{
+      const result=await caller.rpc(name,params);
+      if(result.error) serviceError=new Error(name+' failed: '+result.error.code);
+      return result;
+    }},config:{brand,recipient,userId,key:'mock-only'},
     clerk:{users:{getUser:async id=>({id,primaryEmailAddressId:'qa',
       emailAddresses:[{id:'qa',emailAddress:recipient,verification:{status:'verified'}}]})}},
-    report:message=>{throw Error(message);}
+    report:message=>{throw serviceError || Error(message);}
   };
+  const fixtureWorker = send => createWorkspaceMemberEmailWorker({
+    ...options,
+    async send(message) {
+      try { return await send(message); }
+      catch (error) { serviceError=error; throw error; }
+    }
+  });
   try {
     sql(`
       insert into public.brands(id,brand_name,brand_category,support_language,is_active)
@@ -104,28 +117,35 @@ async function main() {
       values ('${audit}','${brand}','system:billing_seat_reconciliation','${userId}','active','suspended',now());
     `);
     seeded=true;
-    const first=createWorkspaceMemberEmailWorker({...options,send:async message=>{
+    const first=fixtureWorker(async message=>{
       events.push(message.idempotencyKey);
       assert.deepEqual(message.body.to,[recipient]);
+      assert.deepEqual(message.body.tags,[{name:MEMBER_EMAIL_EVENT_TAG,value:audit}]);
       assert.match(message.body.text,/suspended after the plan changed/);
       const contender=await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()});
       assert.equal(contender,null);
       return {status:'queued'};
-    }});
+    });
     await first.drain();
     assert.deepEqual(await rpc('workspace_member_email_delivery_review',args),{
       eventId:audit,state:'queued',attempts:1,deliveryStatus:null,deliveryAt:null
     });
     sql(`update public.workspace_member_email_outbox set next_attempt_at=now()-interval '1 second' where event_id='${audit}';`);
-    const second=createWorkspaceMemberEmailWorker({...options,send:async message=>{
+    const second=fixtureWorker(async message=>{
       events.push(message.idempotencyKey);
+      const badRecipient='bounced+wrong-member@resend.dev';
+      const incorrectRecipient=await callback('email.bounced',{id:'msg_'+randomUUID(),to:badRecipient});
+      const incorrectEvent=await callback('email.bounced',{id:'msg_'+randomUUID(),eventId:randomUUID()});
+      assert.equal(incorrectRecipient.status,200);
+      assert.equal(incorrectEvent.status,200);
+      assert.equal(sql(`select count(*) from public.workspace_member_email_delivery_events where provider_email_id='${provider}';`),'0');
       const evidence=await callback('email.delivered');
       assert.equal(evidence.status,200);
       assert.equal(await repeat(evidence),200);
       assert.equal(await (await callback('email.bounced')).status,409);
       assert.equal((await rpc('workspace_member_email_delivery_review',args)).deliveryStatus,null);
       return {status:'accepted',providerId:provider};
-    }});
+    });
     await second.drain();
     const review=await rpc('workspace_member_email_delivery_review',args);
     assert.equal(review.state,'accepted');
@@ -134,7 +154,7 @@ async function main() {
     assert.equal(await rpc('workspace_member_email_delivery_review',{p_brand:brand+'-foreign',p_event:audit}),null);
     assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
     assert.deepEqual(events,Array(2).fill('teviq-staging-team-activity/'+audit));
-    console.log('PASS real isolated PostgREST: fenced claims, uncertain retry, identical idempotency key, signed early webhook, replay and exact scoped delivery evidence.');
+    console.log('PASS real isolated PostgREST: fenced claims, uncertain retry, identical idempotency key, signed early webhook after recipient rotation, replay and exact scoped delivery evidence.');
 
     sql(`
       insert into public.workspace_team_invitations
@@ -147,12 +167,12 @@ async function main() {
         now()-interval '25 hours',now()-interval '1 hour');
     `);
     const expiryNotices = [];
-    const expiryWorker = createWorkspaceMemberEmailWorker({...options,send:async message=>{
+    const expiryWorker = fixtureWorker(async message=>{
       assert.deepEqual(message.body.to,[recipient]);
       assert.ok(!message.body.text.includes('expiry-target@example.invalid'));
       expiryNotices.push(message.body.text.split('\n')[0]);
       return {status:'accepted',providerId:randomUUID()};
-    }});
+    });
     await expiryWorker.drain();
     await expiryWorker.drain();
     assert.deepEqual(expiryNotices.sort(),[
@@ -187,12 +207,12 @@ async function main() {
     assert.match(capacity,/^[a-f0-9-]{36}$/);
     const capacityProvider = randomUUID();
     const notices = [];
-    const capacityWorker = createWorkspaceMemberEmailWorker({...options,send:async message=>{
+    const capacityWorker = fixtureWorker(async message=>{
       assert.deepEqual(message.body.to,[recipient]);
       assert.match(message.body.text,/All team seats in your workspace are occupied or reserved/);
       notices.push(message.idempotencyKey);
       return {status:'accepted',providerId:capacityProvider};
-    }});
+    });
     await capacityWorker.drain();
     await capacityWorker.drain();
     assert.deepEqual(notices,['teviq-staging-team-activity/'+capacity]);

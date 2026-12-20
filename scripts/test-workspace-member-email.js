@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
-const { createWorkspaceMemberEmailWorker, workspaceMemberEmailConfig } = require("../services/workspaceMemberEmail.service");
+const { createWorkspaceMemberEmailWorker, workspaceMemberEmailConfig, MEMBER_EMAIL_EVENT_TAG } =
+  require("../services/workspaceMemberEmail.service");
 
 const env = {
   NODE_ENV: "staging",
@@ -33,6 +34,7 @@ async function main() {
   let currentNomination = true;
   let currentDowngrade = true;
   let currentCapacity = true;
+  let recipientBound = true;
   const worker = createWorkspaceMemberEmailWorker({
     config,
     clerk: { users: { getUser: async id => ({
@@ -45,6 +47,7 @@ async function main() {
       if (name === "confirm_workspace_transfer_email_lease") return { data: currentNomination };
       if (name === "confirm_workspace_downgrade_email_lease") return { data: currentDowngrade };
       if (name === "confirm_workspace_capacity_email_lease") return { data: currentCapacity };
+      if (name === "bind_workspace_member_email_recipient") return { data: recipientBound };
       if (name !== "claim_workspace_member_email") return { data: true };
       const claimed = event;
       event = nextEvent;
@@ -69,10 +72,14 @@ async function main() {
   assert.deepEqual(sent[0].body.to, [config.recipient]);
   assert.match(sent[0].body.text, /suspended after the plan changed/);
   assert.equal(sent[0].idempotencyKey, `teviq-staging-team-activity/${id}`);
+  assert.deepEqual(sent[0].body.tags, [{ name: MEMBER_EMAIL_EVENT_TAG, value: id }]);
   assert.equal(calls[0].args.p_brand, config.brand);
   assert.equal(calls[0].args.p_recipient, config.userId);
-  assert.equal(calls[1].args.p_lease, calls[0].args.p_lease);
-  assert.equal(calls[1].args.p_state, "accepted");
+  assert.deepEqual(calls[1], { name: "bind_workspace_member_email_recipient", args: {
+    p_brand: config.brand, p_user: config.userId, p_id: id, p_lease: calls[0].args.p_lease, p_email: config.recipient
+  } });
+  assert.equal(calls[2].args.p_lease, calls[0].args.p_lease);
+  assert.equal(calls[2].args.p_state, "accepted");
   const transferId = "0520c8fb-208d-4460-a204-53179f9c67a4";
   event = { id: transferId, kind: "ownership_transfer_received" };
   await worker.drain();
@@ -127,6 +134,11 @@ async function main() {
   await worker.drain();
   assert.equal(sent.length, 5);
   assert.ok(!calls.some(call => call.name === "finish_workspace_member_email" && call.args.p_id === staleCapacityId));
+  recipientBound = false;
+  event = { id, kind: "membership_status_changed" };
+  await worker.drain();
+  assert.equal(sent.length, 5, "a mismatched recipient cannot reuse the send");
+  assert.equal(calls.at(-2).args.p_state, "needs_review");
   console.log("PASS staging member email gates, verified recipient, serialized drain, idempotency and redaction");
 }
 
