@@ -15,7 +15,7 @@
     "test:conversation-delivery-status": "node scripts/test-conversation-delivery-status.js",
     "test:channel-review-access": "node scripts/test-channel-review-access.js",
     "test:retrieval-regression": "node scripts/evaluate-retrieval.js",
-    "test:widget-session-security": "node scripts/test-widget-session-security.js",
+    "test:widget-session-security": "node scripts/test-widget-session-security.js && node scripts/test-widget-chat-replay.js",
     "test:brand-sales-scope": "node scripts/test-brand-sales-scope.js",
     "test:analytics": "node scripts/test-analytics-escalation.js",
     "test:escalation": "node scripts/test-escalation-routing.js",

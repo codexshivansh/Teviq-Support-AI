@@ -1,5 +1,5 @@
 const express = require("express");
-const { handleChat } = require("../controllers/chat.controller");
+const { handleChat, openWidgetSession } = require("../controllers/chat.controller");
 const { requireClerkAuth } = require("../middleware/clerkAuth.middleware");
 const { isWorkspaceTeamMode, requireWorkspacePermission } = require("../middleware/workspacePermission.middleware");
 const { asyncHandler } = require("../middleware/asyncHandler");
@@ -10,6 +10,7 @@ const playgroundAccess = requireWorkspacePermission("workspace.settings", {
 });
 
 router.post("/", asyncHandler(handleChat));
+router.post("/session", asyncHandler(openWidgetSession));
 
 function playgroundEnabled(_req, res, next) {
   res.set("Cache-Control", "private, no-store");

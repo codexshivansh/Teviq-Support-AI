@@ -735,6 +735,27 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql(f"select settle_funded_ai_usage('{primary}',80,20,100)") == 'settled'
         assert sql(f"select included_used||':'||included_reserved from ai_usage_cycles where subscription_id='{winner}'") == '100:0'
         print('PASS 12 concurrent copies of one chat attempt consume one daily hold and one wallet reservation')
+
+        sql("""create function public.erase_customer_support_records(text,text,boolean)
+          returns jsonb language sql as $$select '{}'::jsonb$$;""")
+        migration('20261220203000_fence_widget_request_replays.sql')
+        request = uuid.uuid4()
+        visitor = f"widget_{uuid.uuid4()}"
+        expiry = sql("select date_trunc('second',now())+interval '1 hour'")
+        claim = ("select public.claim_widget_chat_operation("
+                 f"'{trial_brand}','{visitor}','{request}',repeat('a',64),'{expiry}')")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            widget_claims = [json.loads(body) for body in pool.map(lambda _: sql(claim), range(12))]
+        widget_operation, = [body['id'] for body in widget_claims if body['state'] == 'started']
+        assert sum(body['state'] == 'processing' for body in widget_claims) == 11
+        finish = ("select public.finish_widget_chat_operation("
+                  f"'{widget_operation}','{trial_brand}','{visitor}',"
+                  "jsonb_build_object('reply','Test reply'),200)")
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            completions = list(pool.map(lambda _: sql(finish), range(12)))
+        assert completions.count('t') == 1 and completions.count('f') == 11
+        assert json.loads(sql(claim)) == {'state': 'completed', 'status': 200, 'body': {'reply':'Test reply'}}
+        print('PASS 12 concurrent Website request claims and completions preserve one operation and response')
     except subprocess.CalledProcessError as error:
         if error.stderr:
             print(error.stderr)
