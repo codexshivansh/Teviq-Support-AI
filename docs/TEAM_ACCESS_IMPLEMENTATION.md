@@ -1213,3 +1213,8 @@ The prior dashboard left a renewal dialog open after a confirmed loss of access.
 
 
 Canonical staging Preview `dpl_Bb29fuVs2ivdSDVcqaRnyKECNcnc` at dashboard `cdc4198` and healthy Render `0c4cf7a` passed the pinned `customer:billing-owner` scenario. The former owner opened a controlled wallet checkout in Brave at 320 px before their synthetic workspace ownership changed. Their original Clerk session received HTTP 403 from the real billing access endpoint, the dialog closed and the late callback produced no status call. The successor saw the original wallet balance and saved one audited spending-limit update. The exact fixture had zero recharge rows, and the browser called no Razorpay endpoint. The checkout itself used a controlled response and mocked dialog.
+
+
+### Ownership transfer and same-plan renewal charge review
+
+Canonical staging dashboard `45698a8` and Render `072b264` verified the Billing Review evidence after a Platform Owner transfer with fresh Clerk Development MFA. The former Owner's active session lost the issue history, and the successor read the exact same synthetic charge evidence under the original replacement. The role test exercised the hosted authorization and used controlled financial records. [Same-plan charge review](SUBSCRIPTION_WALLET_IMPLEMENTATION.md#same-plan-replacement-cancellation-and-invoice-review)
