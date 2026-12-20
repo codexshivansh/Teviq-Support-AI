@@ -377,6 +377,20 @@ Hosted invitation reservation contention now covers all three seat tiers. On iso
 
 The workspace permission, team route, Instagram manual reply, channel inbox, conversation delivery status and delivery-review regression suites passed, as did all 16 dashboard tests. The embedded inbox suite covers ordering and contention in its local database harness. Multi-process hosted inbox contention and live sandbox messaging delivery still require their own acceptance evidence. The local staging configuration has no Resend credential for the email simulator. Hosted delivery remains open.
 
+## Staging owner readiness
+
+Confirm the intended Platform Owner against authoritative Teviq ownership records and record the founder's approval and evidence reference. In the Clerk Development Users directory, locate that approved primary email, confirm the exact User ID and have the intended owner enroll MFA on their own account. The two values below are the verified subject and primary email from that approval. [Clerk Backend User fields](https://clerk.com/docs/reference/backend/types/backend-user)
+
+```sh
+node scripts/check-staging-owner-readiness.js \
+  --owner-user-id "$APPROVED_TEVIQ_OWNER_ID" \
+  --primary-email "$APPROVED_TEVIQ_OWNER_EMAIL"
+```
+
+The command reads only the isolated staging project and its exact Clerk Development instance. It checks an active subject, verified primary email and MFA enrollment, then reports existing Platform membership and the official workspace's owner match. The response omits email addresses and Clerk IDs. MFA enrollment is a preflight signal. After the approved operator migration, use the protected staging dashboard to verify the real owner's fresh MFA session and verify separately scoped workspace access. Apply the existing last-owner protections for all later changes.
+
+The read-only check accepted the exact verified email of an existing synthetic Clerk Development QA user, rejected a different email, and reported MFA unenrolled, no Platform membership and no official workspace. No grant or workspace was created during the readiness check.
+
 ## Team access help and support draft
 
 Release this copy alongside verified Team access. Stage and test retrieval in the official Teviq workspace after its owner and workspace ID are verified. Keep revised prices and flexible channel copy in the Goal 3 release. The access policy statements below are draft copy for review.
