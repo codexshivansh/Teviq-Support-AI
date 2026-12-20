@@ -1749,6 +1749,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await assert.rejects(db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7)',[id,'pay_gap','inv_gap',99900,'INR',new Date(end*1000+86400000).toISOString(),new Date(end*1000+31*86400000).toISOString()]),'a later invoice cannot grant an unpaid service gap');
  assert.equal((await db.query('select paid_until from billing_subscriptions where id=$1',[id])).rows[0].paid_until.getTime(),end*1000);
  assert.equal((await db.query('select apply_subscription_payment($1,$2,$3,$4,$5,$6,$7) as state',[id,'pay_next','inv_next',99900,'INR',new Date(end*1000).toISOString(),new Date(end*1000+30*86400000).toISOString()])).rows[0].state,'paid');
+ // The first two payments model historical records created before the timestamp guard.
+ await db.exec(fs.readFileSync('supabase/migrations/20261220151802_verify_scheduled_first_subscription_charge_time.sql','utf8'));
  await db.exec('begin');
  const renewalStart=new Date((end+30*86400)*1000);
  const renewalEnd=new Date((end+60*86400)*1000);
@@ -1971,6 +1973,10 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  assert.equal(await retentionOf('other-owner'),null);
  await db.query("update ai_trial_limits set enabled=true,ends_at=now()+interval '1 hour' where brand_id='retention-qa'");
  assert.equal(await channelAllowed(),false,'previously revoked trial cannot use a stale enabled access row');
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-scheduled-first-subscription-charge.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS retention window starts at verified access end, owner scope and immediate provider revocation');
  console.log('PASS full authorized trial, mandate archive, plan channels, cancellation/payment race and role isolation');
 }finally{await db.close();}})().catch(e=>{console.error(e);process.exitCode=1});

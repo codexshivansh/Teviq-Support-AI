@@ -80,6 +80,13 @@ Migration 0055 enforces a recorded full 72-hour trial at the database payment bo
 
 Migration 0056 requires each new verified recurring invoice to start exactly where the last paid period (or trial) ended. Reconciliation sorts provider invoices oldest-first. A gap or overlap enters manual review instead of silently extending access. A rejected payment RPC is surfaced in the operator queue; confirm the merchant account's real invoice period fields in hosted test mode before release.
 
+## Scheduled first trial debit acceptance
+
+1. In the isolated Razorpay Test Mode account, confirm a supported subscription test instrument that remains authorized through the scheduled date. The documented test card token lasts three days. A test authorization during the first six hours reaches the token lifetime by the 78-hour billing anchor. [Razorpay Test Subscriptions](https://razorpay.com/docs/payments/subscriptions/test/)
+2. Record the exact QA workspace, consent, provider subscription and start date, plus the provider-confirmed authorization time. Verify 72 usable hours and the original start date before the first recurring debit.
+3. After the scheduled provider run, read the invoice and captured payment for that mandate. Verify the agreed plan amount and currency, the exact billing start and end, and an invoice `paid_at` at or after the scheduled start. A simulated debit can cover webhook handling. The scheduled-debit check also needs evidence of the actual provider run. [Fetch subscription invoices](https://razorpay.com/docs/api/payments/subscriptions/fetch-invoices/)
+4. Match the signed charge receipt, exactly one posted payment and one funded usage cycle for that invoice. Rerun reconciliation and verify the recorded payment and cycle remain singular. A captured recurring invoice with early, missing or future provider payment time goes through the existing billing review queue. The original trial history stays available for reconciliation.
+
 ## Scheduled Standard-to-Starter acceptance
 
 Run these checks from the backend checkout with the isolated `.env.staging`. The checker reads the exact QA fixture, the authenticated staging dashboard APIs and Razorpay Test Mode. It revokes its temporary Clerk Development session after the read.
