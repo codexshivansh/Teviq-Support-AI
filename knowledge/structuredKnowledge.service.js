@@ -431,6 +431,28 @@ async function updatePolicy({ brandId, policyId, updates, actorId }) {
   return { item: updated };
 }
 
+async function publishFaqRelease({ brandId, actorId, plan }) {
+  const entries = [];
+  for (const { before, after } of plan) {
+    if (validateFaqInput(after) || (before && (before.brandId !== brandId || before.type !== "faq" || !before.updatedAt))) {
+      throw new Error("Invalid FAQ release plan.");
+    }
+    const now = new Date().toISOString();
+    const item = {
+      id: before?.id || createId("faq"), brandId, type: "faq", source: before?.source || "manual",
+      question: normalizeString(after.question), answer: normalizeString(after.answer), tags: normalizeTags(after.tags),
+      metadata: before?.metadata || { sourceType: "manual" },
+      createdAt: before?.createdAt || now, updatedAt: now
+    };
+    entries.push({ item: toRow(item), expectedUpdatedAt: before?.updatedAt, chunks: await prepareStructuredChunks(item) });
+  }
+  const result = await vectorStore.publishWorkspaceFaqRelease({ brandId, actorId, entries });
+  if (result?.status === "conflict") throw new Error("A release FAQ changed after planning. Review the latest workspace content before retrying.");
+  if (result?.status === "denied") throw new Error("The approved subject is no longer the current workspace owner.");
+  if (result?.status !== "ok" || !Array.isArray(result.changes)) throw new Error("The FAQ release was rejected.");
+  return result.changes;
+}
+
 async function createFaq({ brandId, question, answer, tags, actorId }) {
   const validationError = validateFaqInput({ question, answer });
   if (validationError) return { error: validationError };
@@ -587,6 +609,7 @@ module.exports = {
   createPolicy,
   updatePolicy,
   createFaq,
+  publishFaqRelease,
   updateFaq,
   deleteItem,
   deleteStructuredIndex,

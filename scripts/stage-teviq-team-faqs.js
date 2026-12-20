@@ -56,10 +56,13 @@ async function main(args) {
     console.log(JSON.stringify(await verifyTeamFaqRetrieval({ brandId }), null, 2));
     return;
   }
+  const service = require("../knowledge/structuredKnowledge.service");
   const result = await syncFaqs({
     brandId,
     desired,
-    service: require("../knowledge/structuredKnowledge.service"),
+    service,
+    publishBatch: plan => service.publishFaqRelease({ brandId, actorId: ownerId, plan }),
+    verifyPublication: () => verifyTeamFaqRetrieval({ brandId }),
     apply: values.apply,
     backupDir: values["backup-dir"]
   });

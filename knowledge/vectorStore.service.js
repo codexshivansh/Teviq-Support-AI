@@ -265,6 +265,17 @@ async function mutateWorkspaceStructuredKnowledge({ actorId, brandId, type, item
   });
 }
 
+function publishWorkspaceFaqRelease({ actorId, brandId, entries }) {
+  return request("rpc/publish_workspace_faq_release", {
+    redactErrors: true,
+    method: "POST",
+    body: JSON.stringify({ p_actor: actorId, p_brand_id: brandId, p_batch: entries.map(entry => ({
+      id: entry.item.id, expected_updated_at: entry.expectedUpdatedAt ?? null,
+      item: entry.item, chunks: entry.chunks.map(toChunkRow)
+    })) })
+  });
+}
+
 function reserveWorkspaceKnowledgeFile({ actorId, brandId, storedFileName }) {
   return request("rpc/reserve_workspace_knowledge_file", {
     method: "POST", redactErrors: true,
@@ -428,6 +439,7 @@ module.exports = {
   upsertDocument,
   upsertSourceChunks,
   mutateWorkspaceStructuredKnowledge,
+  publishWorkspaceFaqRelease,
   reserveWorkspaceKnowledgeFile,
   mutateWorkspaceKnowledgeDocument,
   claimWorkspaceKnowledgeFileCleanup,
