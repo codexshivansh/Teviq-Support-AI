@@ -21,6 +21,13 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  const sid=id=>{if(!/^sub_[a-zA-Z0-9]+$/.test(id||''))throw new Error('invalid_subscription');return id;};
  const paymentLinkId=id=>{if(!/^plink_[A-Za-z0-9]+$/.test(id||''))throw new Error('invalid_payment_link');return id;};
  return {keyId,
+  async recurringMethods(){
+   const response=await fetchImpl('https://api.razorpay.com/v1/methods',{method:'GET',redirect:'error',
+    headers:{Authorization:`Basic ${Buffer.from(`${keyId}:`).toString('base64')}`},
+    signal:AbortSignal.timeout(8000)});
+   if(!response.ok)throw new Error('payment_methods_unavailable');
+   return response.json();
+  },
   settlementReport: day => fetchRazorpaySettlementReport(request,day),
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
   listPlans:skip=>{
@@ -131,6 +138,10 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   order:id=>request(`orders/${encodeURIComponent(id)}`),
   dispute:id=>request(`disputes/${encodeURIComponent(id)}`),
   payment:id=>request(`payments/${encodeURIComponent(id)}`),
+  paymentWithCard(id){
+   if(!/^pay_[A-Za-z0-9]+$/.test(id||''))throw new Error('invalid_payment');
+   return request(`payments/${id}?expand%5B%5D=card`);
+  },
   refundsForPayment:paymentId=>fetchRefundsForPayment(request,paymentId),
   refund:(paymentId,refundId)=>request(`payments/${encodeURIComponent(paymentId)}/refunds/${encodeURIComponent(refundId)}`)
  };

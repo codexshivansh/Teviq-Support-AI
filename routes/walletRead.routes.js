@@ -5,6 +5,7 @@ const requireBillingOwner=requireWorkspacePermission('billing.owner');
 const wallet=require('../services/walletRead.service');
 const analytics=require('../services/walletAnalytics.service');
 const {readCreditInvoice}=require('../services/creditInvoiceRead.service');
+const {readCreditPaymentMethod,prepareCreditCardChange}=require('../services/creditPaymentMethod.service');
 router.use((req,res,next)=>{
  if(!wallet.enabled())return res.status(503).json({message:'Wallet summary is unavailable.'});
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
@@ -94,4 +95,19 @@ function creditNotificationRoute(operation){
 }
 router.get('/:brandId/credit-notifications',requireCreditRead,requireBillingOwner,creditNotificationRoute(wallet.creditNotifications));
 router.put('/:brandId/credit-notifications',requireCreditRead,requireBillingOwner,creditNotificationRoute(wallet.updateCreditNotifications));
+function creditPaymentMethodRoute(operation){
+ return async(req,res)=>{
+  try{return res.json(await operation({brandId:req.params.brandId,userId:req.auth.userId}));}
+  catch(error){
+   if(error.message==='workspace_access_denied')return res.status(403).json({error:'workspace_access_denied'});
+   if(error.message==='subscription_not_found')return res.sendStatus(404);
+   if(error.message==='card_change_unavailable'||error.message==='payment_method_details_changed')
+    return res.status(409).json({error:error.message});
+   return res.status(503).json({message:'Could not verify the subscription payment method.'});
+  }
+ };
+}
+router.get('/:brandId/credit-payment-method',requireCreditRead,requireBillingOwner,creditPaymentMethodRoute(readCreditPaymentMethod));
+router.post('/:brandId/credit-payment-method/card-checkout',requireCreditRead,requireBillingOwner,
+ creditPaymentMethodRoute(prepareCreditCardChange));
 module.exports=router;

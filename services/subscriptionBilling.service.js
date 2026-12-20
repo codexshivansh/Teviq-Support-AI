@@ -97,12 +97,16 @@ function verifiedCreditFailureInvoice(subscription,invoices){
   invoice.amount_paid===0&&invoice.amount_due===subscription.amount_paise&&invoice.paid_at==null&&
   Number.isSafeInteger(invoice.billing_end)&&invoice.billing_end>invoice.billing_start ? invoice.id : null;
 }
+function matchesPostedSubscriptionInvoice(row,invoice,providerSubscriptionId,currency){
+ return Boolean(invoice&&row.provider_subscription_id===providerSubscriptionId&&invoice.id===row.invoice_id&&
+  invoice.subscription_id===providerSubscriptionId&&invoice.payment_id===row.payment_id&&invoice.status==='paid'&&
+  invoice.amount===row.amount_paise&&invoice.amount_paid===row.amount_paise&&invoice.currency===currency&&
+  Number.isSafeInteger(invoice.billing_start)&&Number.isSafeInteger(invoice.billing_end)&&
+  invoice.billing_end>invoice.billing_start&&invoice.billing_start*1000===Date.parse(row.period_start)&&
+  invoice.billing_end*1000===Date.parse(row.period_end));
+}
 function verifiedInvoiceUrl(row, invoice, providerSubscriptionId, currency) {
- if(!invoice || row.provider_subscription_id!==providerSubscriptionId || invoice.id!==row.invoice_id || invoice.subscription_id!==providerSubscriptionId || invoice.payment_id!==row.payment_id || invoice.status!=='paid' || invoice.amount!==row.amount_paise || invoice.amount_paid!==row.amount_paise || invoice.currency!==currency)return null;
- if (!Number.isSafeInteger(invoice.billing_start) || !Number.isSafeInteger(invoice.billing_end) ||
-     invoice.billing_end <= invoice.billing_start ||
-     invoice.billing_start * 1000 !== Date.parse(row.period_start) ||
-     invoice.billing_end * 1000 !== Date.parse(row.period_end)) return null;
+ if(!matchesPostedSubscriptionInvoice(row,invoice,providerSubscriptionId,currency))return null;
  try {
   const url=new URL(invoice.short_url);
   return url.origin==='https://rzp.io' && /^\/(?:i|rzp)\/[A-Za-z0-9]+$/.test(url.pathname) &&
@@ -126,26 +130,17 @@ function renewalRecoveryEligible(s, now=Date.now()) {
   !s.subscription_refund_review_required && Boolean(s.provider_subscription_id);
 }
 async function renewalRecoveryLink({brandId,userId},{db,gateway}) {
- const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
- const {readOwnerSubscription}=require('./subscriptionOwnerRead.service');
- const teamMode=isWorkspaceTeamMode();
+ const {readOwnerSubscription,mandateBelongsToBillingOwner}=require('./subscriptionOwnerRead.service');
  const readCurrent=()=>result(readOwnerSubscription(db,{brandId,userId},'*'));
- const mandateBelongsToOwner=async subscription=>{
-  if(!teamMode)return true;
-  const replacement=await result(db.from('billing_mandate_replacements')
-   .select('consenting_user_id,downgrade_owner_user_id').eq('subscription_id',subscription.id)
-   .eq('provider_subscription_id',subscription.provider_subscription_id).not('activated_at','is',null).maybeSingle());
-  return (replacement?.consenting_user_id||replacement?.downgrade_owner_user_id||subscription.owner_user_id)===userId;
- };
  const snapshot=await readCurrent();
- if(!renewalRecoveryEligible(snapshot)||!await mandateBelongsToOwner(snapshot))return null;
+ if(!renewalRecoveryEligible(snapshot)||!await mandateBelongsToBillingOwner(db,snapshot,userId))return null;
  const remote=await readMandate(gateway,snapshot);
  if(!['pending','halted'].includes(remote.status))return null;
  const current=await readCurrent();
  if(!renewalRecoveryEligible(current)||current.id!==snapshot.id||current.provider_subscription_id!==snapshot.provider_subscription_id||
   current.provider_plan_id!==snapshot.provider_plan_id||current.paid_until!==snapshot.paid_until||
   (current.provider_start_at||current.trial_ends_at)!==(snapshot.provider_start_at||snapshot.trial_ends_at)||
-  !await mandateBelongsToOwner(current))return null;
+  !await mandateBelongsToBillingOwner(db,current,userId))return null;
  return verifiedRenewalRecoveryUrl(remote);
 }
 function verifiedRenewalRecoveryUrl(remote){
@@ -490,4 +485,7 @@ async function restart({brandId,userId,consentVersion,planId,expectedTrialCredit
  next=await result(db.from('billing_subscriptions').update({provider_subscription_id:created.id,provider_status:created.status}).eq('id',s.id).is('provider_subscription_id',null).select().single());
  return next;
 }
-module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,verifiedRenewalRecoveryUrl,reconcile,start,restart,trialEligibility};
+module.exports={CONSENT,FULL_TRIAL_MS,AUTHORIZATION_WINDOW_MS,newTrialWindow,trialAccessEnd,enabled,dependencies,result,publicState,
+ verifyInvoice,isPartialSubscriptionRefund,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,matchesPostedSubscriptionInvoice,
+ verifiedInvoiceUrl,verifiedProviderPlan,isRecurringPaidInvoice,renewalInvoiceUnresolved,renewalRecoveryLink,
+ renewalRecoveryEligible,verifiedRenewalRecoveryUrl,verifiedCreditFailureInvoice,readMandate,reconcile,start,restart,trialEligibility};
