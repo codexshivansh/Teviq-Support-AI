@@ -1,3 +1,4 @@
+const { fetchRazorpaySettlementReport } = require('./razorpaySettlementEvidence.service');
 const { fetchRefundsForPayment } = require('./razorpayRefundEvidence.service');
 
 function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
@@ -20,6 +21,7 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  const sid=id=>{if(!/^sub_[a-zA-Z0-9]+$/.test(id||''))throw new Error('invalid_subscription');return id;};
  const paymentLinkId=id=>{if(!/^plink_[A-Za-z0-9]+$/.test(id||''))throw new Error('invalid_payment_link');return id;};
  return {keyId,
+  settlementReport: day => fetchRazorpaySettlementReport(request,day),
   plan:id=>request(`plans/${encodeURIComponent(id)}`),
   listWebhooks:()=>request('webhooks?count=100'),
   create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),

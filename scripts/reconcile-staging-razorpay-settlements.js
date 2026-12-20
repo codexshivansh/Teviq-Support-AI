@@ -1,0 +1,53 @@
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const { createHash } = require('node:crypto');
+const { parse } = require('dotenv');
+const { createClient } = require('@supabase/supabase-js');
+const { isBillingTestDatabaseConfigured } = require('../config/env');
+const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
+const { settlementReportDay } = require('../services/razorpaySettlementEvidence.service');
+
+const isolatedOrigin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+const usage = 'Usage: node scripts/reconcile-staging-razorpay-settlements.js YYYY-MM-DD [--record]';
+
+async function main() {
+  const [day, recordArgument, ...extra] = process.argv.slice(2);
+  if (day === '--help' && recordArgument === undefined) {
+    console.log(usage);
+    return;
+  }
+  if (!day || (recordArgument !== undefined && recordArgument !== '--record') || extra.length) {
+    throw new Error(usage);
+  }
+  const recorded = recordArgument === '--record';
+  const reportDay = settlementReportDay(day);
+  const env = parse(readFileSync(join(__dirname, '../.env.staging')));
+  if (!isBillingTestDatabaseConfigured(env) || env.SUPABASE_URL !== isolatedOrigin ||
+      !env.SUPABASE_SERVICE_ROLE_KEY) {
+    throw new Error('Expected the isolated staging Supabase project.');
+  }
+
+  const gateway = createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });
+  const keyFingerprint = createHash('sha256').update(gateway.keyId).digest('hex');
+  const entries = await gateway.settlementReport(reportDay);
+  const db = createClient(isolatedOrigin, env.SUPABASE_SERVICE_ROLE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false }
+  });
+  const { data, error } = await db.rpc('reconcile_razorpay_test_settlement_report', {
+    p_source_key_fingerprint: keyFingerprint, p_day: reportDay, p_entries: entries, p_record: recorded
+  }).abortSignal(AbortSignal.timeout(30000));
+  if (error) throw new Error('Isolated settlement reconciliation failed.', { cause: error });
+  if (data?.mode !== 'test' || data.reportDay !== reportDay || data.rows !== entries.length ||
+      typeof data.reportNeedsReview !== 'boolean' || !Array.isArray(data.currencies) ||
+      (recorded ? !Number.isSafeInteger(data.recordedRevision) || data.recordedRevision < 1 :
+        data.recordedRevision !== null)) {
+    throw new Error('Unexpected settlement report response.');
+  }
+  console.log(JSON.stringify(data, null, 2));
+  if (data.reportNeedsReview) process.exitCode = 2;
+}
+
+main().catch(error => {
+  console.error(error.message);
+  process.exitCode = 1;
+});
