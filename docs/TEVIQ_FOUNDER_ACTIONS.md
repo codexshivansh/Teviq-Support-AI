@@ -112,3 +112,6 @@ G2-04 staging invitation delegation passed on Render `dd314de` and canonical Pre
 
 
 G2-04 scoped wallet refund delegation passed in signed-in Brave on Render `de5d1ea` and canonical Preview `dpl_AoSkRU2Q9L7bmyt8UBDrvdNotLcY`. The test verified exact workspace access, a ₹118.00 lookup, refund replay, Owner-attributed revocation and same-session denial. Two historic Razorpay Test Mode refunds were already reconciled. The positive new-reversal branch passed with controlled evidence. An eligible, unreconciled Test Mode refund remains necessary for a new provider-backed delegated reversal. No new provider transaction was initiated. [Goal 2 acceptance](TEAM_ACCESS_IMPLEMENTATION.md#delegated-manual-wallet-refund-reconciliation)
+
+
+G2-04 now includes the Owner-facing delegated refund audit timeline. Render `e94156f` and canonical Preview `dpl_D2KX7R5ze8VhXoE7Kd1TNcJsh1i3` verified the 320 px grant, evidence lookup and revoke trail. Co-founder access was denied. The same Preview passed the separate transfer regression and denied audit access to the former Owner in the existing session. Real owner provenance, official Teviq Knowledge and the provider effective-date checks retain their existing acceptance gates. [Refund audit history](TEAM_ACCESS_IMPLEMENTATION.md#platform-audit-history-for-delegated-refunds)

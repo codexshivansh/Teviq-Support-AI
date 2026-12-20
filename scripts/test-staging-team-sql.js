@@ -50,13 +50,18 @@ rollback;
 
 function main() {
   const env = stagingConnection();
-  const fixtures = readdirSync(__dirname)
+  const discovered = readdirSync(__dirname)
     .filter(name => /^test-(?:platform|workspace)-[a-z0-9-]+\.sql$/.test(name))
     .sort();
-  if (!fixtures.length) throw new Error("No Team SQL fixtures found.");
+  if (!discovered.length) throw new Error("No Team SQL fixtures found.");
+  const selected = [...new Set(process.argv.slice(2))];
+  if (selected.some(name => !discovered.includes(name))) throw new Error("Unknown Team SQL fixture.");
+  const fixtures = selected.length ? selected : discovered;
   const input = fixtures.map(rollbackFixture).join("\n") + "\n";
+  // A full suite spans multiple isolated transactions over the staging link.
+  // Individual fixture statements retain their tighter local timeout.
   const psql = spawn("psql", ["-X", "-w", "-q", "-v", "ON_ERROR_STOP=1"], {
-    env, stdio: ["pipe", "inherit", "pipe"], timeout: 180000
+    env, stdio: ["pipe", "inherit", "pipe"], timeout: 300000
   });
   let errors = "";
   psql.stderr.setEncoding("utf8").on("data", chunk => { errors += chunk; });
