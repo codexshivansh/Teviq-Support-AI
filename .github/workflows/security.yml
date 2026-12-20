@@ -1,0 +1,82 @@
+name: Security checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, staging]
+  schedule:
+    - cron: '34 3 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  security-scan:
+    name: Security scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Install verified scanners
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="$RUNNER_TEMP/teviq-security-bin"
+          mkdir -p "$bin"
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb' "$archive" | sha256sum --check
+          tar -xOzf "$archive" gitleaks > "$bin/gitleaks"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64 \
+            --output "$bin/osv-scanner"
+          printf '%s  %s\n' '8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494' "$bin/osv-scanner" | sha256sum --check
+          chmod 700 "$bin/gitleaks" "$bin/osv-scanner"
+          python3.12 -m venv "$RUNNER_TEMP/teviq-semgrep"
+          "$RUNNER_TEMP/teviq-semgrep/bin/pip" install --only-binary=:all: --require-hashes -r .github/semgrep-requirements.txt
+          printf '%s\n' "$bin" "$RUNNER_TEMP/teviq-semgrep/bin" >> "$GITHUB_PATH"
+      - name: Scan committed history, working tree, source and dependencies
+        run: bash scripts/security-check.sh
+
+  database-regressions:
+    name: Database regressions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run test:ai-access-sql
+      - run: npm run test:support-data-erasure
+      - run: npm run test:knowledge-storage
+
+  staging-health:
+    name: Staging revision check
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/staging'
+    needs: [security-scan, database-regressions]
+    environment: security-staging
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Check the exact Render staging revision
+        env:
+          EXPECTED_REVISION: ${{ github.sha }}
+        run: |
+          response="$(mktemp)"
+          trap 'rm -f -- "$response"' EXIT
+          status="$(curl --silent --show-error --max-time 15 --output "$response" --write-out '%{http_code}' https://teviq-support-ai-staging.onrender.com/health)"
+          test "$status" = 200
+          python3 -c 'import json, os, sys; result=json.load(open(sys.argv[1])); sys.exit(0 if result.get("ok") is True and result.get("revision")==os.environ["EXPECTED_REVISION"] else "Expected staging revision not verified")' "$response"
