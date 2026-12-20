@@ -1,5 +1,7 @@
 const assert = require("node:assert/strict");
-const { beginOauth, completeOauth, REQUIRED_SCOPES } = require("../integrations/instagram/instagramOAuth.service");
+const { beginOauth, completeOauth, isInstagramOauthConfigured, REQUIRED_SCOPES } =
+  require("../integrations/instagram/instagramOAuth.service");
+const { oauthCallback } = require("../controllers/instagram.controller");
 
 process.env.INSTAGRAM_APP_ID = "test-app-id";
 process.env.INSTAGRAM_APP_SECRET = "test-app-secret";
@@ -56,6 +58,61 @@ global.fetch = async (input, options = {}) => {
   throw new Error(`Unexpected mocked fetch: ${options.method || "GET"} ${url.origin}${url.pathname}`);
 };
 
+async function verifyStagingIsolation() {
+  const isolatedApi = "https://teviq-support-ai-staging.onrender.com";
+  const isolatedDashboard = "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app";
+  const isolatedDatabase = "https://supabase.example.test";
+  Object.assign(process.env, {
+    NODE_ENV: "staging", ISOLATED_TEST_BACKEND_URL: isolatedApi, ISOLATED_TEST_DASHBOARD_URL: isolatedDashboard,
+    SUPABASE_URL: isolatedDatabase, ISOLATED_TEST_SUPABASE_URL: isolatedDatabase,
+    PRODUCTION_SUPABASE_URL: "https://apiqffvbwumuwgiutexr.supabase.co"
+  });
+  delete process.env.PUBLIC_API_URL;
+  delete process.env.DASHBOARD_URL;
+  delete process.env.INSTAGRAM_REDIRECT_URI;
+
+  assert.equal(isInstagramOauthConfigured(), true);
+  const { authorizationUrl } = await beginOauth({ brandId: "qa-instagram", clerkUserId: "user-1" });
+  assert.equal(new URL(authorizationUrl).searchParams.get("redirect_uri"), `${isolatedApi}/api/instagram/oauth/callback`);
+  const callback = async () => {
+    const response = {};
+    await oauthCallback({ query: {} }, {
+      status(code) { response.status = code; return this; },
+      json(body) { response.body = body; },
+      redirect(code, location) { response.status = code; response.location = location; }
+    });
+    return response;
+  };
+  const cancelled = await callback();
+  assert.equal(cancelled.status, 303);
+  assert.equal(new URL(cancelled.location).origin, isolatedDashboard);
+
+  const originalState = savedState;
+  const originalExchanges = exchanges;
+  for (const [variable, value] of [
+    ["INSTAGRAM_REDIRECT_URI", "https://teviq-support-ai-backend.onrender.com/api/instagram/oauth/callback"],
+    ["INSTAGRAM_REDIRECT_URI", `${isolatedApi}/api/instagram/oauth/callback?return=foreign`],
+    ["PUBLIC_API_URL", "https://teviq-support-ai-backend.onrender.com"],
+    ["DASHBOARD_URL", "https://dashboard.teviq.in"],
+    ["ISOLATED_TEST_BACKEND_URL", "https://teviq-support-ai-backend.onrender.com"],
+    ["ISOLATED_TEST_DASHBOARD_URL", "https://dashboard.teviq.in"],
+    ["SUPABASE_URL", process.env.PRODUCTION_SUPABASE_URL]
+  ]) {
+    const prior = process.env[variable];
+    process.env[variable] = value;
+    assert.equal(isInstagramOauthConfigured(), false, variable);
+    await assert.rejects(beginOauth({ brandId: "qa-instagram", clerkUserId: "user-1" }), { code: "instagram_oauth_not_configured" });
+    await assert.rejects(completeOauth({ state: "ignored", code: "ignored" }), { code: "instagram_oauth_not_configured" });
+    if (/DASHBOARD_URL$/.test(variable)) {
+      assert.deepEqual(await callback(), { status: 503, body: { error: "instagram_oauth_not_configured" } });
+    }
+    if (prior === undefined) delete process.env[variable]; else process.env[variable] = prior;
+  }
+  assert.equal(savedState, originalState);
+  assert.equal(exchanges, originalExchanges);
+  console.log("PASS Instagram staging OAuth stays on isolated origins and rejects mismatched targets before state or token exchange.");
+}
+
 async function run() {
   try {
     const started = await beginOauth({ brandId: "teviq", clerkUserId: "user-1" });
@@ -85,6 +142,7 @@ async function run() {
     }), error => error.code === "workspace_access_denied");
     assert.equal(exchanges, 1, "A former owner must be denied before exchange.");
     console.log("Instagram OAuth state, exchange, account identity, and encrypted persistence tests passed.");
+    await verifyStagingIsolation();
   } finally {
     global.fetch = originalFetch;
   }

@@ -1,29 +1,54 @@
 const { isWorkspaceTeamMode } = require("../../middleware/workspacePermission.middleware");
 const { assertCanConnectWorkspaceChannel, connectWorkspaceTeamChannel } = require("../../services/workspaceChannelOwnership.service");
+const { isBillingTestDatabaseConfigured } = require("../../config/env");
 const crypto = require("node:crypto");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./instagramConnection.store");
 
 const REQUIRED_SCOPES = ["instagram_business_basic", "instagram_business_manage_messages"];
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+const CALLBACK_PATH = "/api/instagram/oauth/callback";
+const PRODUCTION_API = "https://teviq-support-ai-backend.onrender.com";
+const PRODUCTION_DASHBOARD = "https://dashboard.teviq.in";
+const PRODUCTION_ORIGINS = new Set([
+  PRODUCTION_API, PRODUCTION_DASHBOARD, "https://teviq.in", "https://www.teviq.in",
+  "https://teviq-support-ai-dashboard-ph9p.vercel.app"
+]);
+
+function isolatedOrigin(value) {
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash &&
+        url.pathname === "/" && !PRODUCTION_ORIGINS.has(url.origin)) return url.origin;
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function getInstagramConfig({ required = false } = {}) {
   const appId = String(process.env.INSTAGRAM_APP_ID || "").trim();
   const appSecret = String(process.env.INSTAGRAM_APP_SECRET || "").trim();
-  const apiBaseUrl = String(process.env.PUBLIC_API_URL || "https://teviq-support-ai-backend.onrender.com").replace(/\/$/, "");
-  const dashboardUrl = String(process.env.DASHBOARD_URL || "https://dashboard.teviq.in").replace(/\/$/, "");
-  const redirectUri = String(
-    process.env.INSTAGRAM_REDIRECT_URI || `${apiBaseUrl}/api/instagram/oauth/callback`
-  ).trim();
+  const staging = process.env.NODE_ENV === "staging";
+  const stagingApi = staging ? isolatedOrigin(process.env.ISOLATED_TEST_BACKEND_URL) : null;
+  const stagingDashboard = staging ? isolatedOrigin(process.env.ISOLATED_TEST_DASHBOARD_URL) : null;
+  const apiBaseUrl = (process.env.PUBLIC_API_URL || (staging ? stagingApi : PRODUCTION_API) || "").trim().replace(/\/$/, "");
+  const dashboardUrl = (process.env.DASHBOARD_URL || (staging ? stagingDashboard : PRODUCTION_DASHBOARD) || "").trim().replace(/\/$/, "");
+  const redirectUri = (process.env.INSTAGRAM_REDIRECT_URI || (apiBaseUrl ? `${apiBaseUrl}${CALLBACK_PATH}` : "")).trim();
   const hasCredentialSecret = Boolean(String(process.env.SHOPIFY_CREDENTIALS_SECRET || process.env.CLERK_SECRET_KEY || "").trim());
+  const safeDashboard = !staging || Boolean(stagingDashboard && dashboardUrl === stagingDashboard);
+  const isolatedStaging = !staging || (safeDashboard && stagingApi && stagingApi !== stagingDashboard &&
+    apiBaseUrl === stagingApi && redirectUri === `${stagingApi}${CALLBACK_PATH}` && isBillingTestDatabaseConfigured());
+  const configured = Boolean(appId && appSecret && redirectUri && hasCredentialSecret && isolatedStaging);
 
-  if (required && (!appId || !appSecret || !redirectUri || !hasCredentialSecret)) {
+  if (required && !configured) {
     const error = new Error("Instagram Login is not configured yet. Contact Teviq support.");
     error.statusCode = 503;
     error.code = "instagram_oauth_not_configured";
     throw error;
   }
-  return { appId, appSecret, apiBaseUrl, dashboardUrl, redirectUri, hasCredentialSecret };
+  return { appId, appSecret, apiBaseUrl, dashboardUrl: safeDashboard ? dashboardUrl : null,
+    redirectUri, hasCredentialSecret, configured };
 }
 
 function hashState(state) {
@@ -36,6 +61,7 @@ function safeReturnPath(value) {
 
 function buildDashboardRedirect(returnPath, params = {}) {
   const { dashboardUrl } = getInstagramConfig();
+  if (!dashboardUrl) return null;
   const url = new URL(safeReturnPath(returnPath), `${dashboardUrl}/`);
   Object.entries(params).forEach(([key, value]) => {
     if (value != null && value !== "") url.searchParams.set(key, String(value));
@@ -185,8 +211,7 @@ async function completeOauth(query) {
 }
 
 function isInstagramOauthConfigured() {
-  const config = getInstagramConfig();
-  return Boolean(config.appId && config.appSecret && config.redirectUri && config.hasCredentialSecret);
+  return getInstagramConfig().configured;
 }
 
 module.exports = {

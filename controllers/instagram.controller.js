@@ -157,18 +157,21 @@ async function sendManualReply(req, res) {
 }
 
 async function oauthCallback(req, res) {
+  let redirect;
   try {
     const result = await instagramOAuthService.completeOauth(req.query);
-    return res.redirect(303, instagramOAuthService.buildDashboardRedirect(result.returnPath, {
+    redirect = instagramOAuthService.buildDashboardRedirect(result.returnPath, {
       instagram: "connected"
-    }));
+    });
   } catch (error) {
     console.error("[instagram-oauth] Callback failed", { code: error.code, message: error.message });
-    return res.redirect(303, instagramOAuthService.buildDashboardRedirect(error.returnPath, {
+    redirect = instagramOAuthService.buildDashboardRedirect(error.returnPath, {
       instagram: "error",
       code: error.code || "instagram_connection_failed"
-    }));
+    });
   }
+  if (!redirect) return res.status(503).json({ error: "instagram_oauth_not_configured" });
+  return res.redirect(303, redirect);
 }
 
 module.exports = { connect, disconnect, getStatus, oauthCallback, sendManualReply };

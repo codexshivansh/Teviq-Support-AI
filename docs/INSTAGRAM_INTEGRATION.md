@@ -65,6 +65,12 @@ Configure these server-side environment values after the app is created:
 
 The webhook endpoint also needs a public HTTPS backend URL. Do not enable it in Meta until the matching environment values and migration are deployed.
 
+### Isolated staging connection
+
+Use a dedicated Meta test app and an Instagram Professional account authorized in that app. Register `https://teviq-support-ai-staging.onrender.com/api/instagram/oauth/callback` as a valid OAuth redirect and configure the same staging backend's `/api/instagram/webhook` for `messages`. Keep the App ID, App Secret and matching webhook verification token in Render staging. [Meta Business Login for Instagram](https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login)
+
+The staging OAuth configuration derives its callback and return targets from `ISOLATED_TEST_BACKEND_URL` and `ISOLATED_TEST_DASHBOARD_URL`. If supplied, `PUBLIC_API_URL`, `INSTAGRAM_REDIRECT_URI` and `DASHBOARD_URL` must match the isolated origins and the exact callback path. The status endpoint reports OAuth unavailable when the staging targets or database do not match. A callback with no safe staging dashboard returns HTTP 503. The application checks these values before it creates OAuth state or exchanges a provider code.
+
 ### OAuth endpoints
 
 - `POST /api/instagram/:brandId/connect` (Clerk-authenticated and brand-authorized): returns an Instagram authorization URL. Only a real Clerk session can initiate linking; local demo sessions are rejected.
