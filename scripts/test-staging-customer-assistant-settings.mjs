@@ -220,6 +220,17 @@ async function verifyConversationRevocation() {
   const memberPath = '/' + brand + '/members/' + admin.id;
   const conversationApi = (account, suffix, method = 'GET', body) =>
     api(account, '/' + brand + suffix, method, body, '/api/conversations');
+  const targetHandoff = '/widget/qa-first/handoff';
+  const paused = await conversationApi(owner, targetHandoff, 'PUT', { paused: true });
+  assert.equal(paused.status, 200);
+  const ownerView = await conversationApi(owner, targetHandoff);
+  assert.equal(ownerView.status, 200);
+  assert.match(ownerView.headers.get('cache-control'), /no-store/);
+  const handoff = await ownerView.json();
+  assert.equal(handoff.paused, true);
+  assert.equal(handoff.owner_id, owner.id);
+  assert.equal((await conversationApi(admin, targetHandoff)).status, 403);
+  assert.equal((await conversationApi(owner, '/whatsapp/qa-first/handoff')).status, 403);
   const { page } = admin;
   await page.setViewportSize({ width: 1440, height: 920 });
   await page.addInitScript(() => {

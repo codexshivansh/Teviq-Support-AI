@@ -2,7 +2,8 @@ const express = require("express");
 const { getConversations } = require("../controllers/conversations.controller");
 const { asyncHandler } = require("../middleware/asyncHandler");
 const { requireWorkspacePermission, isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
-const { getConversationHandoff, setConversationHandoff, assignConversation, listConversationAssignees } = require('../services/conversationHandoff.service');
+const { getConversationHandoff, getWorkspaceConversationHandoff, setConversationHandoff, assignConversation,
+  listConversationAssignees } = require('../services/conversationHandoff.service');
 
 const router = express.Router();
 const readConversation = requireWorkspacePermission("conversation.read");
@@ -22,6 +23,11 @@ function validateHandoff(req, res, next) {
   next();
 }
 router.get('/:brandId/:channel/:customerId/handoff', validateHandoff, readConversation, asyncHandler(async (req, res) => {
+  if (isWorkspaceTeamMode()) {
+    const handoff = await getWorkspaceConversationHandoff({ ...req.params, actorId: req.auth.userId });
+    if (!handoff) return res.status(403).json({ error: 'workspace_access_denied' });
+    return res.json(handoff);
+  }
   res.json(await getConversationHandoff(req.params));
 }));
 router.put('/:brandId/:channel/:customerId/handoff', validateHandoff, changeHandoff, asyncHandler(async (req, res) => {

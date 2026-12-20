@@ -17,6 +17,12 @@ async function getConversationHandoff({ brandId, channel, customerId }) {
   return rows?.[0] || { paused: false, owner_id: null };
 }
 
+function getWorkspaceConversationHandoff({ brandId, channel, customerId, actorId }) {
+  return request('rpc/get_workspace_team_conversation_handoff', { method: 'POST', body: JSON.stringify({
+    p_brand_id: brandId, p_channel: channel, p_customer_id: customerId, p_actor_id: actorId
+  }) });
+}
+
 function setConversationHandoff({ brandId, channel, customerId, actorId, paused }, { verifyTeamAccess = false, manualReply = false } = {}) {
   const rpc = verifyTeamAccess ? 'set_workspace_team_conversation_handoff' : 'set_conversation_handoff';
   return request(`rpc/${rpc}`, { method: 'POST', body: JSON.stringify({
@@ -41,4 +47,5 @@ function listConversationAssignees({ brandId, actorId }) {
   });
 }
 
-module.exports = { getConversationHandoff, setConversationHandoff, assignConversation, listConversationAssignees };
+module.exports = { getConversationHandoff, getWorkspaceConversationHandoff, setConversationHandoff, assignConversation,
+  listConversationAssignees };

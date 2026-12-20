@@ -794,6 +794,8 @@ Migration `20261220020821` records the original simulator recipient for each out
 
 The isolated PostgREST integration used the real worker and signed webhook handler with simulated Clerk and Resend. It verified the original recipient after configuration rotated, rejection of a different recipient or outbox event, early delivery evidence held until provider acceptance, and consistent idempotency across a retry. Native PostgreSQL also verified a callback received by the previous handler can be linked on exact tagged replay. No provider credential was loaded and no email was sent. Provider-backed delivery and bounce remain open under G2-03.
 
+Render staging `b6c6c79` deployed the callback binding. All 51 isolated Team SQL fixtures passed. The hosted email webhook still returns HTTP 503 under the current signing configuration. The isolated QA owner's billing read still succeeded and the Auto Top-up quote returned private HTTP 503. The temporary session was revoked.
+
 ### Pending transfer email revalidation
 
 Isolated migration `20261219211607` checks the current ownership claim and nominee membership when the worker claims a pending transfer email. Before handing a pending notice to the transport, the worker confirms the exact workspace, recipient and unexpired lease under the workspace lock. A stale queued notice is parked for review without a provider receipt. Membership suspension notices and terminal transfer notices keep their existing delivery paths.
@@ -911,6 +913,12 @@ Canonical Preview `dpl_2T49pYC2gJ7bHDiGQiFRaS6E8mgo` with dashboard `6b85b39` pa
 ### Final access before funded reply delivery
 
 Migration `20261219231300` and Render `fc1b2c4` require a staged automated WhatsApp or Instagram worker to recheck the exact conversation's human takeover and billing entitlement when it claims the saved reply for delivery. Controlled worker and isolated database cases verified saved-reply recovery, lease ownership, exact grace and reply-window cutoff, and rejection after handoff or a changed workspace connection. The Website Playground returned a funded reply, with its permission check and billing deadline applied before response. Manual replies still use their distinct workspace and provider checks. Actual Meta delivery remains open under G1-09.
+
+### Conversation handoff reads after revocation
+
+Migration `20261220021736` makes the Team handoff read check the current role and exact workspace, channel and customer transcript in the same database snapshot as the response. A missing transcript or revoked role returns the same private HTTP 403. An authorized transcript without a handoff still returns the existing unpaused state. The widget's internal handoff read stays on its established path.
+
+The HTTP regression reproduced the earlier separation between the route permission check and the database read. It now verifies that denial in the scoped lookup conceals the status even when the route check originally allowed the request. Native isolated PostgreSQL verified cross-workspace and wrong-channel denial, denial for a removed transcript or Agent, an authorized empty handoff and concealment after suspension. Billing, Team, Delivery Review, conversation delivery and signed widget session regressions passed.
 
 ### Automated channel send receipts
 

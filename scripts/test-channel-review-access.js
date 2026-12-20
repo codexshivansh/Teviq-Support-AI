@@ -2,8 +2,10 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const storeCalls = [];
 const handoffs = [];
+const scopedHandoffReads = [];
 let teamRole;
 let resolveResult = 'resolved';
+let scopedHandoff = { paused: true, owner_id: 'support-manager' };
 stub('@supabase/supabase-js', {
   createClient: () => ({
     async rpc(name, params) {
@@ -25,6 +27,7 @@ stub('../services/channelMessageInbox.service', {
 });
 stub('../services/conversationHandoff.service', {
   getConversationHandoff: async value => { handoffs.push(value); return { paused: false }; },
+  getWorkspaceConversationHandoff: async value => { scopedHandoffReads.push(value); return scopedHandoff; },
   setConversationHandoff: async value => { handoffs.push(value); }
 });
 const router = require('../routes/channelInbox.routes');
@@ -70,6 +73,12 @@ async function run() {
     assert.equal(await change('brand-a'), 200);
     assert.equal(handoffs[0].actorId, 'client');
     assert.equal(handoffs[0].paused, true);
+    const readHandoff = (brandId, customerId = 'customer') => fetch(`${handoffUrl}/${brandId}/whatsapp/${customerId}/handoff`, {
+      headers: { 'x-test-user': 'client', 'x-test-session': 'clerk' }
+    });
+    const legacyHandoff = await readHandoff('brand-a');
+    assert.equal(legacyHandoff.status, 200);
+    assert.deepEqual(await legacyHandoff.json(), { paused: false });
     process.env.NODE_ENV = 'test';
     process.env.WORKSPACE_TEAM_STAGING_ENABLED = 'true';
     process.env.SUPABASE_URL = 'http://127.0.0.1';
@@ -79,6 +88,16 @@ async function run() {
       assert.equal(await request('/brand-a'), 200);
       assert.equal(await request('/brand-a/1/review', { body: resolve }), 200);
     }
+    const scopedView = await readHandoff('brand-a');
+    assert.equal(scopedView.status, 200);
+    assert.match(scopedView.headers.get('cache-control'), /no-store/);
+    assert.deepEqual(await scopedView.json(), scopedHandoff);
+    assert.deepEqual(scopedHandoffReads.at(-1), { brandId: 'brand-a', channel: 'whatsapp', customerId: 'customer', actorId: 'client' });
+    scopedHandoff = null;
+    const revokedView = await readHandoff('brand-a');
+    assert.equal(revokedView.status, 403, 'a revocation after the route permission check conceals the handoff');
+    assert.deepEqual(await revokedView.json(), { error: 'workspace_access_denied' });
+    assert.equal(handoffs.length, 3, 'Team reads never reach the legacy handoff store');
     assert.deepEqual(storeCalls.at(-1), { id: '1', brandId: 'brand-a', actorId: 'client', reason: resolve.reason });
     resolveResult = 'denied';
     assert.equal(await request('/brand-a/1/review', { body: resolve }), 403);
