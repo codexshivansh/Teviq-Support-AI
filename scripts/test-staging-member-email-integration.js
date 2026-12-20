@@ -38,6 +38,8 @@ const expiredTransfer = randomUUID();
 const capacitySubscription = randomUUID();
 const transferCounterparty = 'user_'+randomUUID().replaceAll('-','');
 const webhookId = 'msg_'+randomUUID();
+const lostSend = randomUUID();
+const conflictingSend = randomUUID();
 const recipient = 'delivered+member-qa@resend.dev';
 const webhookSecret = 'whsec_'+randomBytes(32).toString('base64');
 const caller = createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY,{
@@ -70,10 +72,10 @@ async function rpc(name,args) {
 async function main() {
   const server=app.listen(0,'127.0.0.1');
   await once(server,'listening');
-  async function callback(type, { id = webhookId, eventId = audit, to = recipient } = {}) {
+  async function callback(type, { id = webhookId, eventId = audit, to = recipient, providerId = provider } = {}) {
     const date=new Date();
     const body=JSON.stringify({type,created_at:date.toISOString(),data:{
-      email_id:provider,from:ALERT_FROM,to:[to],subject:MEMBER_EMAIL_SUBJECT,tags:{[MEMBER_EMAIL_EVENT_TAG]:eventId}
+      email_id:providerId,from:ALERT_FROM,to:[to],subject:MEMBER_EMAIL_SUBJECT,tags:{[MEMBER_EMAIL_EVENT_TAG]:eventId}
     }});
     const response=await fetch('http://127.0.0.1:'+server.address().port+'/email',{
       method:'POST',body,signal:AbortSignal.timeout(10000),headers:{'content-type':'application/json',
@@ -143,6 +145,8 @@ async function main() {
       assert.equal(evidence.status,200);
       assert.equal(await repeat(evidence),200);
       assert.equal(await (await callback('email.bounced')).status,409);
+      assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
+      assert.equal((await rpc('workspace_member_email_delivery_review',args)).state,'queued');
       assert.equal((await rpc('workspace_member_email_delivery_review',args)).deliveryStatus,null);
       return {status:'accepted',providerId:provider};
     });
@@ -155,6 +159,43 @@ async function main() {
     assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand,p_recipient:userId,p_lease:randomUUID()}),null);
     assert.deepEqual(events,Array(2).fill('teviq-staging-team-activity/'+audit));
     console.log('PASS real isolated PostgREST: fenced claims, uncertain retry, identical idempotency key, signed early webhook after recipient rotation, replay and exact scoped delivery evidence.');
+
+    sql(`insert into public.workspace_team_member_audit
+      (id,brand_id,actor_user_id,member_user_id,previous_status,new_status,occurred_at)
+      values ('${lostSend}','${brand}','${userId}','${userId}','active','suspended',now()),
+        ('${conflictingSend}','${brand}','${userId}','${userId}','active','suspended',now());`);
+    const unknownAcceptance = fixtureWorker(async message => {
+      const eventId = message.body.tags[0].value;
+      assert.ok([lostSend,conflictingSend].includes(eventId));
+      if (eventId === conflictingSend) {
+        assert.equal((await callback('email.bounced',{id:'msg_'+randomUUID(),eventId,providerId:randomUUID()})).status,200);
+        assert.equal((await callback('email.delivered',{id:'msg_'+randomUUID(),eventId,providerId:randomUUID()})).status,200);
+      }
+      return {status:'queued'};
+    });
+    await unknownAcceptance.drain();
+    const lostSendArgs={p_brand:brand,p_event:lostSend};
+    const conflictArgs={p_brand:brand,p_event:conflictingSend};
+    assert.equal((await rpc('workspace_member_email_delivery_review',lostSendArgs)).state,'queued');
+    const recoveredProvider = randomUUID();
+    assert.equal((await callback('email.delivery_delayed',{id:'msg_'+randomUUID(),eventId:lostSend,providerId:recoveredProvider})).status,200);
+    assert.equal((await callback('email.bounced',{id:'msg_'+randomUUID(),eventId:lostSend,providerId:recoveredProvider})).status,200);
+    assert.equal(await rpc('claim_workspace_member_email',{p_brand:brand+'-foreign',p_recipient:userId,p_lease:randomUUID()}),null);
+    assert.equal((await rpc('workspace_member_email_delivery_review',lostSendArgs)).state,'queued');
+    let resumedSends=0;
+    const resumed=fixtureWorker(async ()=>{resumedSends++;throw Error('A provider receipt must prevent resending.');});
+    await resumed.drain();
+    const recovered=await rpc('workspace_member_email_delivery_review',lostSendArgs);
+    assert.equal(recovered.state,'accepted');
+    assert.equal(recovered.attempts,1);
+    assert.equal(recovered.deliveryStatus,'bounced');
+    const conflict=await rpc('workspace_member_email_delivery_review',conflictArgs);
+    assert.equal(conflict.state,'needs_review');
+    assert.equal(conflict.attempts,1);
+    assert.equal(conflict.deliveryStatus,null);
+    await resumed.drain();
+    assert.equal(resumedSends,0);
+    console.log('PASS isolated signed delivery recovers a lost acceptance, quarantines conflicting receipts and never resends.');
 
     sql(`
       insert into public.workspace_team_invitations
@@ -227,7 +268,7 @@ async function main() {
       if(seeded){
         const remaining=sql(`
           delete from public.workspace_member_email_delivery_events where webhook_id='${webhookId}' and provider_email_id='${provider}';
-          delete from public.workspace_team_member_audit where id='${audit}' and brand_id='${brand}';
+          delete from public.workspace_team_member_audit where id in ('${audit}','${lostSend}','${conflictingSend}') and brand_id='${brand}';
           delete from public.workspace_team_invitations where brand_id='${brand}';
           delete from public.workspace_ownership_transfer_requests where id='${expiredTransfer}' and brand_id='${brand}';
           delete from public.ai_usage_cycles where brand_id='${brand}' and subscription_id='${capacitySubscription}';
@@ -235,8 +276,9 @@ async function main() {
           delete from public.client_workspace_owners where brand_id='${brand}' and owner_user_id='${userId}';
           delete from public.brands where id='${brand}';
           select
-            (select count(*) from public.workspace_member_email_outbox where event_id='${audit}')
-            + (select count(*) from public.workspace_member_email_delivery_events where webhook_id='${webhookId}')
+            (select count(*) from public.workspace_member_email_outbox where brand_id='${brand}')
+            + (select count(*) from public.workspace_member_email_delivery_events
+               where webhook_id='${webhookId}' or outbox_event_id in ('${audit}','${lostSend}','${conflictingSend}'))
             + (select count(*) from public.brands where id='${brand}');
         `);
         assert.equal(remaining,'0');
