@@ -920,6 +920,10 @@ The billing dashboard sends the paid-through date the owner reviewed when consen
 
 Render `039ff41` and canonical Preview `dpl_GwzDAEVBNzZdaB2jLBTmMXRDmrtt` at dashboard `d2bcc47` passed the signed-in billing-owner, retention-owner and downgrade-seat scenarios. These cases verify scoped access, private receipts, payer and wallet continuity, and effective seat changes with synthetic billing evidence. The first billing-owner fixture collided with the existing legacy payer uniqueness constraint. A unique synthetic historical payer let both targeted owner cases run without changing the existing payer or any verified payment. The browser harness removed synthetic workspaces and revoked all temporary sessions.
 
+### Auto Top-up refund authority during provider reads
+
+Isolated migration `20261220030410` applies the existing current Platform Owner lock before recovering missing refund evidence or posting a full reversal. The signed-provider adjustment path retains its independent authorization. The rollback fixture verified that a Co-founder and a suspended Owner could neither recover evidence nor reverse credit, authorized settlement posted one exact principal reversal, and replay preserved the original audit actor. Controlled provider reads also covered losing authority after order verification and after fetching the refund list.
+
 ### Current owner at renewal setup
 
 In Team mode renewal setup now resolves the current workspace claim for every eligible workspace. The service-only transaction rechecks the same actor while claiming the replacement under the subscription lock. Existing checkouts remain bound to the recorded consenting actor, and the route rechecks ownership before returning the checkout. Historical billing payer attribution and the transfer pilot scope are preserved.

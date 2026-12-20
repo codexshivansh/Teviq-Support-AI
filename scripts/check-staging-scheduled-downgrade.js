@@ -239,12 +239,21 @@ async function main() {
   assert.ok(team.ownerUserId === fixture.owner && team.paidEntitlements?.planVersion === tier.plan &&
     team.paidEntitlements?.seatLimit === tier.seats && history.payments.length === fixture.payments.length &&
     !status.activeDowngradeConsentVersion, 'Hosted billing, seats or the active-downgrade flag did not match.');
+  for (const ledger of fixture.payments) {
+    const receipts = history.payments.filter(receipt => receipt.invoiceId === ledger.invoice_id);
+    assert.ok(receipts.length === 1 && receipts[0].amount === ledger.amount_paise && receipts[0].currency === 'INR' &&
+      Date.parse(receipts[0].periodStart) === Date.parse(ledger.period_start) &&
+      Date.parse(receipts[0].periodEnd) === Date.parse(ledger.period_end),
+    'Hosted payment history did not show the exact verified invoice.');
+  }
   assert.ok(Number.isSafeInteger(fixture.claimedSeats) && fixture.claimedSeats >= 1 && fixture.claimedSeats <= tier.seats,
     'Active team members and seat reservations exceed the current plan limit.');
   if (mode === '--authorized') {
     assert.ok(status.renewal?.providerSubscriptionId === replacement.provider_subscription_id &&
       status.renewal.mandateAuthorized === true && status.renewal.authorized === false &&
-      team.scheduledDowngrade?.replacementId === replacement.id && team.scheduledDowngrade.seatLimit === starter.seats,
+      status.renewal.planId === starter.plan && status.renewal.amount === starter.amount &&
+      team.scheduledDowngrade?.replacementId === replacement.id && team.scheduledDowngrade.seatLimit === starter.seats &&
+      Date.parse(team.scheduledDowngrade.effectiveAt) === boundary,
     'Hosted status must show authorization and the future Starter seat limit while Standard remains effective.');
   } else {
     assert.ok(status.renewal === null && team.scheduledDowngrade === null, 'Unexpected hosted pending downgrade.');

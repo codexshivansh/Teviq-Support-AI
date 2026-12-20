@@ -99,7 +99,10 @@ router.post('/wallet-auto-topup-reviews/:reservationId/reverse-full-refund', asy
   const { reservationId } = req.params;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(reservationId)) return res.sendStatus(400);
   const { reverseFullRefund } = require('../services/walletAutoTopupFinancialReview.service');
-  const state = await reverseFullRefund({ reservationId, operatorUserId: req.auth.userId }, service.dependencies());
+  const state = await reverseFullRefund({
+    reservationId, operatorUserId: req.auth.userId, requirePlatformOwner: req.platformTeamRole === 'platform_owner'
+  }, service.dependencies());
+  if (state === 'platform_owner_required') return res.status(403).json({ error: state });
   if (state === 'not_found') return res.sendStatus(404);
   if (!['reversed','already_reversed'].includes(state)) return res.status(409).json({ error: state });
   return res.json({ status: state });

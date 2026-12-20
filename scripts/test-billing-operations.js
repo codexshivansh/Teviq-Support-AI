@@ -532,6 +532,7 @@ service.reconcile = async row => {
       const baseDependencies = service.dependencies;
       const fixture = autoTopupReviews[0];
       let fullPaymentRefund = false, reversalWrites = 0, availableCredit = false, evidenceRecorded = true, refundReads = 0;
+      let authorityRevokedAt, platformOwnerActive = true;
       let refunds = [
         {id:'rfnd_SplitOne',payment_id:fixture.provider_payment_id,status:'processed',currency:'INR',amount:25000},
         {id:'rfnd_SplitTwo',payment_id:fixture.provider_payment_id,status:'processed',currency:'INR',amount:34000}
@@ -546,10 +547,12 @@ service.reconcile = async row => {
         async refundsForPayment(id) {
           assert.equal(id,fixture.provider_payment_id);
           refundReads++;
+          if (authorityRevokedAt==='refunds') platformOwnerActive = false;
           return refunds;
         },
         async order(id) {
           assert.equal(id,fixture.provider_order_id);
+          if (authorityRevokedAt==='order') platformOwnerActive = false;
           return { id,receipt:'wa_'+fixture.id.replaceAll('-',''),status:'paid',amount:59000,amount_paid:59000,
             amount_due:0,currency:'INR' };
         }
@@ -560,6 +563,13 @@ service.reconcile = async row => {
           const {p_refund_ids,p_refund_paise,...scope}=args;
           assert.deepEqual(scope,{p_id:fixture.id,p_brand:fixture.brand_id,p_order:'order_Topup',
             p_payment:'pay_Topup',p_currency:'INR',p_gross_refunded_paise:59000,p_operator:'admin'});
+          if (name.endsWith('_as_platform_owner') && !platformOwnerActive) {
+            const expected = authorityRevokedAt==='order'
+              ? 'reverse_wallet_auto_topup_refund_as_platform_owner'
+              : 'recover_posted_wallet_auto_topup_refund_as_platform_owner';
+            assert.equal(name,expected);
+            return {data:'platform_owner_required'};
+          }
           if (name==='recover_and_reverse_posted_wallet_auto_topup_refund') {
             assert.deepEqual(p_refund_ids,['rfnd_SplitOne','rfnd_SplitTwo']);
             assert.deepEqual(p_refund_paise,[25000,34000]);
@@ -598,6 +608,20 @@ service.reconcile = async row => {
         assert.deepEqual(await applied.json(),{status:'reversed'});
         assert.deepEqual(await (await execute()).json(),{status:'already_reversed'});
         assert.equal(refundReads,2);
+        const scopedReverse = () => require('../services/walletAutoTopupFinancialReview.service').reverseFullRefund({
+          reservationId:fixture.id,operatorUserId:'admin',requirePlatformOwner:true
+        }, service.dependencies());
+        const priorReversals = reversalWrites;
+        authorityRevokedAt = 'order';
+        assert.equal(await scopedReverse(),'platform_owner_required');
+        assert.equal(refundReads,2,'A denied direct reversal must not attempt another provider read.');
+        delete fixture.financial_review_at;
+        platformOwnerActive = true;
+        evidenceRecorded = false;
+        authorityRevokedAt = 'refunds';
+        assert.equal(await scopedReverse(),'platform_owner_required');
+        assert.equal(evidenceRecorded,false,'A revoked operator cannot add provider evidence.');
+        assert.equal(reversalWrites,priorReversals,'Revocation must leave wallet credit unchanged.');
       } finally {
         service.dependencies = baseDependencies;
       }

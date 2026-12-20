@@ -76,7 +76,7 @@ async function reconcile(event, deps = configuredDependencies()) {
   return true;
 }
 
-async function reverseFullRefund({ reservationId, operatorUserId }, { db, gateway }) {
+async function reverseFullRefund({ reservationId, operatorUserId, requirePlatformOwner }, { db, gateway }) {
   const row = await result(db.from('ai_wallet_auto_topup_reservations')
     .select('id,brand_id,provider_order_id,provider_payment_id,dispatch_claimed_at,completed_at,currency,total_paise,financial_review_at')
     .eq('id', reservationId).maybeSingle());
@@ -94,16 +94,20 @@ async function reverseFullRefund({ reservationId, operatorUserId }, { db, gatewa
     p_id: row.id, p_brand: row.brand_id, p_order: order.id, p_payment: payment.id,
     p_currency: payment.currency, p_gross_refunded_paise: payment.amount_refunded, p_operator: operatorUserId
   };
+  const reverse = requirePlatformOwner
+    ? 'reverse_wallet_auto_topup_refund_as_platform_owner' : 'reverse_verified_full_wallet_auto_topup_refund';
   let state = row.financial_review_at
-    ? await result(db.rpc('reverse_verified_full_wallet_auto_topup_refund', evidence))
+    ? await result(db.rpc(reverse, evidence))
     : 'incomplete_processed_refunds';
   if (state === 'incomplete_processed_refunds') {
     const refunds = fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id), payment);
     if (!refunds) return state;
-    state = await result(db.rpc('recover_and_reverse_posted_wallet_auto_topup_refund', { ...evidence, ...refunds }));
+    const recover = requirePlatformOwner
+      ? 'recover_posted_wallet_auto_topup_refund_as_platform_owner' : 'recover_and_reverse_posted_wallet_auto_topup_refund';
+    state = await result(db.rpc(recover, { ...evidence, ...refunds }));
   }
   if (!['reversed', 'already_reversed', 'review_required', 'dispute_requires_review',
-    'incomplete_processed_refunds', 'insufficient_available_credit'].includes(state)) {
+    'incomplete_processed_refunds', 'insufficient_available_credit', 'platform_owner_required'].includes(state)) {
     throw new Error('wallet_auto_topup_refund_reversal_unconfirmed');
   }
   return state;
