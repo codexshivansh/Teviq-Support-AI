@@ -4,6 +4,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
 const { plans } = require('../services/billingCatalog.service');
+const { creditSubscriptionPlan, creditTrialOffer } = require('../services/creditBillingCatalog.service');
 const { verifyCapturedPayment } = require('../services/billingVerification.service');
 const { createRazorpayCheckout } = require('../services/razorpayCheckout.service');
 
@@ -20,6 +21,14 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
   });
 
   router.get('/checkout-plans', (req, res) => {
+    if (req.query.offer !== undefined) {
+      res.set('Cache-Control', 'no-store');
+      if (req.query.offer !== creditSubscriptionPlan.id) return res.sendStatus(404);
+      const offer = creditTrialOffer(process.env.CREDIT_SUBSCRIPTION_TEST_BRAND);
+      if (!offer) return res.status(503).json({ error: 'credit_offer_unavailable' });
+      const { version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays } = offer;
+      return res.json({ offer: { version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays } });
+    }
     res.json({ plans });
   });
 

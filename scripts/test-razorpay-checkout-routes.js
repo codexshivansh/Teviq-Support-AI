@@ -171,6 +171,34 @@ const gateway = {
     delete process.env.BILLING_TEST_ENABLED;
     delete process.env.NODE_ENV;
     console.log('PASS verified checkout, current Team owner scope, tenant denial and legacy creation blocked in Team mode');
+
+    const offerId = 'credit-subscription-inr-v1';
+    const offerUrl = `${base}/checkout-plans?offer=${offerId}`;
+    const isolated = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+    const snapshots = [gatewayCreates, gatewayVerifications];
+    assert.equal((await fetch(offerUrl)).status, 503);
+    Object.assign(process.env, {
+      NODE_ENV: 'staging', SUPABASE_URL: isolated, ISOLATED_TEST_SUPABASE_URL: isolated,
+      PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', BILLING_TEST_ENABLED: 'true',
+      WORKSPACE_TEAM_STAGING_ENABLED: 'true', AI_TRIAL_METERING_ENABLED: 'true',
+      AI_WALLET_FOUNDATION_ENABLED: 'true', AI_FUNDED_USAGE_ENABLED: 'true',
+      CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', CREDIT_SUBSCRIPTION_TEST_ENABLED: 'true',
+      CREDIT_SUBSCRIPTION_TEST_BRAND: 'pilot-brand', CREDIT_SUBSCRIPTION_TEST_TRIAL_CREDITS: '27',
+      RAZORPAY_KEY_ID: 'rzp_test_fixture', RAZORPAY_KEY_SECRET: 'fixture',
+      RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [offerId]: 'plan_Credit' })
+    });
+    response = await fetch(offerUrl);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.deepEqual(await response.json(), { offer: { version: offerId, name: 'Teviq',
+      amountMinor: 99900, currency: 'INR', interval: 'month', monthlyCredits: 1000,
+      channels: ['widget', 'whatsapp', 'instagram'], trialDays: 3 } });
+    assert.equal((await fetch(`${offerUrl}&offer=${offerId}`)).status, 404);
+    assert.deepEqual(await (await fetch(`${base}/checkout-plans`)).json(), { plans });
+    process.env.NODE_ENV = 'production';
+    assert.equal((await fetch(offerUrl)).status, 503);
+    assert.deepEqual([gatewayCreates, gatewayVerifications], snapshots);
+    console.log('PASS public preview only shows general credit offer terms in isolated staging');
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
