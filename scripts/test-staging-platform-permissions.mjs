@@ -427,6 +427,16 @@ async function verifyTransferAudit() {
 }
 
 async function openOwnerBillingReview() {
+  // An unallocated UUID exercises the hosted role gate without touching a payment or refund.
+  const refundPath = '/wallet-auto-topup-reviews/' + randomUUID() + '/reverse-full-refund';
+  const requestRefundReview = account => api(account, refundPath, 'POST', undefined, backend, '/api/admin/billing');
+  const absentRefund = await requestRefundReview(owner);
+  assert.equal(absentRefund.status, 404, 'The authenticated Platform Owner must reach the isolated lookup.');
+  assert.match(absentRefund.headers.get('cache-control'), /no-store/);
+  const deniedStaffRefund = await requestRefundReview(staff);
+  assert.equal(deniedStaffRefund.status, 403);
+  assert.match(deniedStaffRefund.headers.get('cache-control'), /no-store/);
+
   const page = await owner.page.context().newPage();
   await configurePreview(page);
   await page.addInitScript(() => {
@@ -487,6 +497,13 @@ async function openOwnerBillingReview() {
           assert.equal(denied.status, 403);
           assert.match(denied.headers.get('cache-control'), /no-store/);
         }
+        const deniedRefund = await requestRefundReview(owner);
+        assert.equal(deniedRefund.status, 403);
+        assert.match(deniedRefund.headers.get('cache-control'), /no-store/);
+        const successorRefund = await requestRefundReview(staff);
+        assert.equal(successorRefund.status, 404, 'The new Platform Owner must reach the same isolated lookup.');
+        assert.match(successorRefund.headers.get('cache-control'), /no-store/);
+        console.log('PASS hosted Auto Top-up refund authority before and after the Platform Owner transfer.');
         console.log('PASS hosted billing review tab-return after owner transfer, with same-session denial for all three queues.');
       } finally {
         await page.close();

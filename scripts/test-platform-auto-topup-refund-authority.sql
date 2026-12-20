@@ -2,6 +2,7 @@ do $$
 declare
   suffix text := replace(gen_random_uuid()::text,'-','');
   brand text := 'qa-topup-refund-authority-' || suffix;
+  workspace_owner text := brand || '-payer';
   operator text := brand || '-operator';
   subscription uuid := gen_random_uuid();
   cycle uuid := gen_random_uuid();
@@ -26,12 +27,15 @@ begin
 
   insert into public.brands(id,brand_name,brand_category,support_language,is_active)
     values (brand,'Auto Top-up refund authority QA','fashion','English',true);
+  insert into public.client_workspace_owners(brand_id,owner_user_id,provisioned_by_user_id)
+    values (brand,workspace_owner,'qa-fixture');
   insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
     values (operator,'cofounder_admin','active','qa-fixture','rollback fixture',clock_timestamp());
   insert into public.billing_subscriptions(id,brand_id,owner_user_id,plan_version,provider_plan_id,amount_paise,
-    currency,features,max_calls_per_day,max_tokens_per_day,consent_version,provider_start_at)
-    values (subscription,brand,brand || '-payer','starter-test-v1','plan_Starter',99900,
-      'INR','["widget"]',30,30000,'fixture',boundary);
+    currency,features,max_calls_per_day,max_tokens_per_day,consent_version,provider_start_at,
+    provider_subscription_id,provider_status,last_checked_at)
+    values (subscription,brand,workspace_owner,'starter-test-v1','plan_Starter',99900,
+      'INR','["widget"]',30,30000,'fixture',boundary,'sub_' || suffix,'cancelled',boundary);
   insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,included_allowance)
     values (cycle,brand,subscription,boundary,boundary + interval '1 day',100000);
   insert into public.ai_wallet_auto_topup_consents(id,subscription_id,brand_id,owner_user_id,currency,
@@ -58,6 +62,9 @@ begin
   if public.record_verified_wallet_auto_topup_adjustment(
     debit,brand,provider_order,provider_payment,11800,'INR',first_refund,'refund',100,100,null,null,null
   ) is distinct from 'recorded' then raise exception 'Synthetic provider adjustment failed'; end if;
+  if public.workspace_transfer_billing_blockers(brand,workspace_owner)
+    is distinct from array['auto_topup_unresolved']::text[]
+  then raise exception 'Unreconciled refund did not block workspace transfer'; end if;
   update public.platform_team_members set role='platform_owner',status='suspended' where user_id=operator;
   set local role service_role;
   if public.reverse_wallet_auto_topup_refund_as_platform_owner(
@@ -94,4 +101,16 @@ begin
       is distinct from operator
     or (select count(*) from public.ai_wallet_auto_topup_adjustments where reservation_id=debit and kind='refund') <> 2
   then raise exception 'Recovery did not reverse exactly the verified principal with actor attribution'; end if;
+  if public.workspace_transfer_billing_blockers(brand,workspace_owner) is distinct from '{}'::text[]
+  then raise exception 'A fully reconciled refund blocked workspace transfer'; end if;
+  if public.workspace_transfer_billing_blockers(brand,operator) is not null
+  then raise exception 'Non-owner read the workspace transfer blockers'; end if;
+
+  if public.record_verified_wallet_auto_topup_adjustment(
+    debit,brand,provider_order,provider_payment,11800,'INR','disp_' || suffix,
+    'dispute',11800,null,'open','chargeback',0
+  ) is distinct from 'recorded' then raise exception 'Synthetic dispute observation failed'; end if;
+  if public.workspace_transfer_billing_blockers(brand,workspace_owner)
+    is distinct from array['auto_topup_unresolved']::text[]
+  then raise exception 'A new dispute after refund reconciliation did not block workspace transfer'; end if;
 end $$;
