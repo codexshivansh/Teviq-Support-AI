@@ -90,8 +90,16 @@ function createPlatformTeamRouter({
     windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
     standardHeaders: true, legacyHeaders: false
   });
+  const recordAllocationLimit = rateLimit({
+    windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
+    standardHeaders: true, legacyHeaders: false
+  });
   router.get("/groq-billing-evidence", groqBillingEvidence.read);
   router.post("/groq-billing-evidence", requireRecentPlatformOwner, recordExpenseLimit, groqBillingEvidence.record);
+  router.get("/groq-billing-evidence/:invoiceId/workspace-allocations", groqBillingEvidence.readAllocation);
+  router.post("/groq-billing-evidence/:invoiceId/workspace-allocations",
+    requireRecentPlatformOwner, recordAllocationLimit, groqBillingEvidence.recordAllocation);
+  router.get("/workspaces/:brandId/groq-billed-cost", groqBillingEvidence.readWorkspaceCost);
 
   async function issueInvitation(req, res) {
     const { invitationId } = req.params;

@@ -319,7 +319,7 @@ function customerTeamApi(account, path, method = 'GET', payload) {
 
 async function verifyGroqInvoiceEvidence(owner, cofounder) {
   const pathname = '/groq-billing-evidence';
-  const issue = '2002-01-19';
+  const issue = new Date().toISOString().slice(0, 10);
   const query = pathname + '?from=' + issue + '&through=' + issue;
   const invoice = {
     accountRef: expenseAccount, invoiceRef: 'qa-invoice-' + tag, currency: 'USD', issuedOn: issue,
@@ -392,6 +392,53 @@ async function verifyGroqInvoiceEvidence(owner, cofounder) {
     assert.equal(current.revision, 3);
     assert.equal(current.reviewedBy, owner.id);
     assert.equal(current.totalMinor, next[results.findIndex(response => response.status === 201)].totalMinor);
+    const allocationPath = pathname + '/' + recorded.invoiceId + '/workspace-allocations';
+    const scopedPath = '/workspaces/' + brand + '/groq-billed-cost?from=' + issue + '&through=' + issue;
+    assert.equal((await api(cofounder, allocationPath)).status, 403);
+    assert.equal((await api(cofounder, scopedPath)).status, 403);
+    const writeScope = randomUUID();
+    const readScope = randomUUID();
+    sql(`insert into public.platform_team_workspace_scopes(id,user_id,brand_id,granted_by,evidence_reference,granted_at,expires_at)
+      values ('${writeScope}','${owner.id}','${brand}','${owner.id}','${marker}',now(),now()+interval '15 minutes'),
+        ('${readScope}','${cofounder.id}','${brand}','${owner.id}','${marker}',now(),now()+interval '15 minutes');`);
+
+    await page.getByRole('button', { name: 'Load invoices', exact: true }).click();
+    await invoiceCard.getByText('Revision 3', { exact: false }).waitFor();
+    await invoiceCard.getByRole('button', { name: 'Workspace allocations', exact: true }).click();
+    const panel = invoiceCard.getByRole('region', { name: 'Groq workspace allocations', exact: true });
+    await panel.getByRole('button', { name: 'Edit reviewed allocations', exact: true }).click();
+    await panel.getByRole('button', { name: 'Add workspace allocation', exact: true }).click();
+    const allocationSha = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
+    const allocationFields = {
+      'Allocation archive reference': 'qa-allocation-' + tag, 'Allocation document SHA-256': allocationSha,
+      'Workspace ID': brand, 'Groq project reference': 'qa-project', 'Allocated subtotal': '101.02',
+      'Allocated tax': '0.05', 'Allocated applied credits': '0.02'
+    };
+    for (const [label, value] of Object.entries(allocationFields)) await panel.getByLabel(label, { exact: true }).fill(value);
+    await panel.getByRole('button', { name: 'Save reviewed allocations', exact: true }).click();
+    await panel.getByText('Allocation revision 1 saved.', { exact: true }).waitFor();
+    const ownerReview = await api(owner, allocationPath);
+    assert.equal(ownerReview.status, 200);
+    const { lines, unallocated } = await ownerReview.json();
+    assert.deepEqual(lines, [{ brandId: brand, projectRef: 'qa-project', subtotalMinor: '10102', taxMinor: '5', creditsMinor: '2' }]);
+    assert.equal(unallocated.totalMinor, (BigInt(current.totalMinor) - 10105n).toString());
+
+    const scopedCost = await api(cofounder, scopedPath);
+    assert.equal(scopedCost.status, 200);
+    assert.equal(scopedCost.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual((await scopedCost.json()).currencies,
+      [{ currency: 'USD', invoices: 1, subtotalMinor: '10102', taxMinor: '5', creditsMinor: '2', totalMinor: '10105' }]);
+    const competingAllocations = await Promise.all([0, 1].map(number => api(owner, allocationPath, 'POST', {
+      invoiceRevision: 3, expectedAllocationRevision: 1, archiveRef: 'qa-correction-' + tag + '-' + number,
+      archiveSha256: randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', ''),
+      lines: [lines[0]]
+    })));
+    assert.deepEqual(competingAllocations.map(response => response.status).sort(), [201, 409]);
+    sql(`update public.platform_team_workspace_scopes set revoked_at=clock_timestamp() where id in ('${writeScope}','${readScope}');`);
+    assert.equal((await api(cofounder, scopedPath)).status, 403);
+    assert.equal((await api(owner, allocationPath)).status, 403);
+    console.log('PASS hosted allocation form at 320px, exact unallocated remainder, scoped costs, concurrent correction and same-session revocation.');
+
     sql(`do $$ begin
       if (select count(*) from public.groq_billing_invoice_revisions where invoice_id='${recorded.invoiceId}')<>3
         or not exists(select from public.groq_billing_evidence_reads where actor_user_id='${owner.id}' and issued_from='${issue}')
@@ -1386,7 +1433,13 @@ try {
         where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
         ${finance || billingReviewRevocation ? `delete from public.groq_billing_evidence_reads
           where actor_user_id in ('${owner.id}','${staff.id}');` : ''}
-        ${finance ? `delete from public.groq_billing_invoice_revisions where invoice_id in
+        ${finance ? `delete from public.groq_invoice_allocation_reads where actor_user_id in ('${owner.id}','${staff.id}');
+          delete from public.groq_invoice_allocation_lines where batch_id in (
+            select b.id from public.groq_invoice_allocation_batches b join public.groq_billing_invoices i on i.id=b.invoice_id
+            where i.account_ref='${expenseAccount}');
+          delete from public.groq_invoice_allocation_batches where invoice_id in
+            (select id from public.groq_billing_invoices where account_ref='${expenseAccount}');
+          delete from public.groq_billing_invoice_revisions where invoice_id in
             (select id from public.groq_billing_invoices where account_ref='${expenseAccount}');
           delete from public.groq_billing_invoices where account_ref='${expenseAccount}';` : ''}
         delete from public.platform_workspace_read_restrictions where brand_id='${brand}';

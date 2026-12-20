@@ -155,6 +155,20 @@ async function main() {
     invoices: invoiceResponse.invoices.map(invoice => ({ ...invoice, rawFile: "fixture-secret" })) };
   let invoiceWrite = { invoiceId, revision: 1, status: "recorded", rawFile: "fixture-secret" };
   let removeDuringInvoiceRead = false;
+  const allocationLine = { brandId: "assigned", projectRef: "qa-project", subtotalMinor: "90071992547409932",
+    taxMinor: "3", creditsMinor: "4" };
+  const allocationSource = { archiveRef: "qa-cost-archive", archiveSha256: "b".repeat(64) };
+  const allocationRequest = { invoiceRevision: 1, expectedAllocationRevision: 0, ...allocationSource, lines: [allocationLine] };
+  const grantExpiry = new Date(Date.now() + 600000).toISOString();
+  const allocationReview = { invoiceId, invoiceRevision: 1, allocationRevision: 1, currency: "USD",
+    scopeExpiresAt: grantExpiry, ...allocationSource, reviewedBy: "user_QaReviewer", reviewedAt: new Date().toISOString(),
+    lines: [allocationLine], unallocated: { subtotalMinor: "0", taxMinor: "0", creditsMinor: "0", totalMinor: "0" } };
+  const { subtotalMinor, taxMinor, creditsMinor } = allocationLine;
+  const workspaceCost = { basis: "reviewed_invoice_allocation", brandId: "assigned", from: invoiceDate, through: invoiceDate,
+    scopeExpiresAt: grantExpiry, currencies: [{ currency: "USD", invoices: 1, subtotalMinor, taxMinor, creditsMinor, totalMinor: "90071992547409931" }] };
+  let allocationStatus = "recorded";
+  let workspaceCostAllowed = true;
+  let demoteWhileReadingCost = false;
 
   const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
   const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
@@ -195,6 +209,14 @@ async function main() {
         return { data: invoiceRead };
       }
       if (name === "record_platform_groq_billing_invoice") return { data: invoiceWrite };
+      if (name === "record_groq_workspace_allocation") return { data: { status: allocationStatus, allocationRevision: 1 } };
+      if (name === "read_groq_workspace_allocation_review") return { data: { ...allocationReview, rawDocument: "fixture-secret",
+        lines: [{ ...allocationLine, rawProviderLine: "fixture-secret" }] } };
+      if (name === "read_workspace_groq_billed_cost") {
+        if (demoteWhileReadingCost) httpRole = "support_staff";
+        return { data: workspaceCostAllowed && args.p_brand === "assigned" ? { ...workspaceCost, foreign: "fixture-secret" } : null };
+      }
+
       if (name === "read_platform_subscription_portfolio") return { data: portfolioResponse };
       if (name === "read_platform_subscription_financial_summary") {
         return { data: args.p_brand_id === "assigned" ? {
@@ -746,6 +768,44 @@ async function main() {
     invoiceRead = invoiceResponse;
     removeDuringInvoiceRead = true;
     assert.equal((await fetch(invoiceRange)).status, 403);
+
+    const allocationPath = invoicePath + "/" + invoiceId + "/workspace-allocations";
+    const scopeCostPath = name => `${base}/workspaces/${name}/groq-billed-cost?from=${invoiceDate}&through=${invoiceDate}`;
+    const recordAllocation = (body = allocationRequest) => fetch(allocationPath, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+    });
+    assert.equal((await fetch(allocationPath)).status, 403);
+    assert.equal((await recordAllocation()).status, 403);
+    const scopedCosts = await fetch(scopeCostPath("assigned"));
+    assert.equal(scopedCosts.status, 200);
+    assert.match(scopedCosts.headers.get("cache-control"), /no-store/);
+    assert.deepEqual(await scopedCosts.json(), workspaceCost);
+    assert.equal((await fetch(scopeCostPath("foreign"))).status, 403);
+    workspaceCostAllowed = false;
+    assert.equal((await fetch(scopeCostPath("assigned"))).status, 403);
+    workspaceCostAllowed = true;
+    demoteWhileReadingCost = true;
+    assert.equal((await fetch(scopeCostPath("assigned"))).status, 403);
+    httpRole = "platform_owner";
+    age = 20;
+    assert.equal((await recordAllocation()).status, 403);
+    age = 0;
+    const readAllocation = await fetch(allocationPath);
+    assert.equal(readAllocation.status, 200);
+    assert.deepEqual(await readAllocation.json(), allocationReview);
+    assert.equal((await recordAllocation({ ...allocationRequest, actor: "spoofed" })).status, 400);
+    assert.equal((await recordAllocation({ ...allocationRequest, lines: [allocationLine, allocationLine] })).status, 400);
+    assert.equal((await recordAllocation({ ...allocationRequest, lines: [{ ...allocationLine, creditsMinor: "999999999999999999" }] })).status, 400);
+    const savedAllocation = await recordAllocation();
+    assert.equal(savedAllocation.status, 201);
+    assert.deepEqual(await savedAllocation.json(), { status: "recorded", invoiceId, invoiceRevision: 1, allocationRevision: 1 });
+    assert.deepEqual(actorLookups.findLast(entry => entry.name === "record_groq_workspace_allocation").args,
+      { p_actor: "actor", p_invoice: invoiceId, p_invoice_revision: 1, p_expected_allocation_revision: 0,
+        p_archive: allocationSource.archiveRef, p_sha256: allocationSource.archiveSha256, p_lines: [allocationLine] });
+    allocationStatus = "replayed";
+    assert.equal((await recordAllocation()).status, 200);
+    allocationStatus = "invoice_revision_conflict";
+    assert.equal((await recordAllocation()).status, 409);
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
