@@ -53,7 +53,7 @@ begin
 
   set local role service_role;
   payload := public.read_platform_subscription_portfolio(owner_id);
-  if payload - array['asOf','scopeExpiresAt'] is distinct from jsonb_build_object('currency','INR',
+  if payload - array['asOf','scopeExpiresAt','groqListCost'] is distinct from jsonb_build_object('currency','INR',
     'scopedWorkspaces',5,'paidWorkspaces',3,'renewableWorkspaces',2,'mrrPaise','419800','arrPaise','5037600',
     'chargesPaise','599700','refundsPaise','10000','netPostedPaise','589700')
     or (payload->>'scopeExpiresAt')::timestamptz is distinct from moment+interval '2 hours'

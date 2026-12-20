@@ -113,12 +113,20 @@ async function main() {
     next();
   });
   const actorLookups = [];
+  const emptyGroqCost = {
+    currency: "USD", basis: "groq_on_demand_list", totalRequests: 0, pricedRequests: 0, rangedRequests: 0,
+    unpricedRequests: 0, zeroTokenRequests: 0, lowerPicoUsd: null, upperPicoUsd: null
+  };
+  const groqListCost = { ...emptyGroqCost, totalRequests: 5, pricedRequests: 2, rangedRequests: 1,
+    unpricedRequests: 2, zeroTokenRequests: 1, lowerPicoUsd: "90071992547409931", upperPicoUsd: "90071992547409932" };
   const financePortfolio = {
+    groqListCost,
     currency: "INR", asOf: new Date().toISOString(), scopeExpiresAt: new Date(Date.now() + 600000).toISOString(),
     scopedWorkspaces: 3, paidWorkspaces: 2, renewableWorkspaces: 1, mrrPaise: "199900", arrPaise: "2398800",
     chargesPaise: "99900", refundsPaise: "120000", netPostedPaise: "-20100"
   };
-  let portfolioResponse = { ...financePortfolio, workspaceIds: ["fixture-secret"] };
+  let portfolioResponse = { ...financePortfolio, workspaceIds: ["fixture-secret"],
+    groqListCost: { ...groqListCost, providerReceipt: "fixture-secret" } };
 
   const reviewTimestamp = "2026-12-19T08:15:20.123456+00:00";
   const reviewId = index => `612ff868-7467-4f6e-9ae0-${String(index).padStart(12, "0")}`;
@@ -425,10 +433,18 @@ async function main() {
       portfolioResponse = { ...financePortfolio, ...change };
       assert.equal((await fetch(portfolioUrl)).status, 503);
     }
+    for (const invalidCost of [null, { ...groqListCost, currency: "INR" },
+      { ...groqListCost, totalRequests: 4 }, { ...groqListCost, pricedRequests: 1.5 },
+      { ...groqListCost, lowerPicoUsd: "90071992547409933" }, { ...groqListCost, rangedRequests: 0 },
+      { ...emptyGroqCost, lowerPicoUsd: "0" }]) {
+      portfolioResponse = { ...financePortfolio, groqListCost: invalidCost };
+      assert.equal((await fetch(portfolioUrl)).status, 503);
+    }
     portfolioResponse = { ...financePortfolio, asOf: "2000-01-01T00:00:00Z", scopeExpiresAt: "2000-01-02T00:00:00Z" };
     assert.equal((await fetch(portfolioUrl)).status, 403);
     portfolioResponse = { ...financePortfolio, scopedWorkspaces: 0, paidWorkspaces: 0, renewableWorkspaces: 0,
-      scopeExpiresAt: null, mrrPaise: "0", arrPaise: "0", chargesPaise: "0", refundsPaise: "0", netPostedPaise: "0" };
+      scopeExpiresAt: null, mrrPaise: "0", arrPaise: "0", chargesPaise: "0", refundsPaise: "0",
+      netPostedPaise: "0", groqListCost: emptyGroqCost };
     assert.deepEqual(await (await fetch(portfolioUrl)).json(), portfolioResponse);
     portfolioResponse = null;
     assert.equal((await fetch(portfolioUrl)).status, 403);

@@ -872,7 +872,20 @@ try {
       set paid_until=now()+interval '25 days',provider_status='active',last_checked_at=now()
       where id='${subscriptionId}' and brand_id='${brand}';
     insert into public.billing_subscription_refund_events(provider_refund_id,payment_id,amount_paise,currency)
-    values ('rfnd_${tag}','${brand}-payment',1050,'INR');`;
+    values ('rfnd_${tag}','${brand}-payment',1050,'INR');
+    insert into public.groq_list_rate_versions(model,applies_from,applies_until,input_picousd,
+      cached_input_picousd,output_picousd,source_url)
+    values ('${brand}',now()-interval '1 hour',now()+interval '1 hour',170000,90000,360000,
+      'https://console.groq.com/docs/model/openai/gpt-oss-20b');
+    insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance)
+    values ('${fundingCycleId}','${brand}','${subscriptionId}',now()-interval '5 days',now()+interval '25 days','paid',100000);
+    insert into public.ai_wallet_reservations(id,brand_id,cycle_id,channel,model,max_tokens,included_reserved,
+      credit_reserved_subpaise,rate_subpaise_per_million,status,actual_tokens)
+    values ('${reservationId}','${brand}','${fundingCycleId}','widget','requested-model',200,200,0,199000000,'settled',125),
+      (gen_random_uuid(),'${brand}','${fundingCycleId}','instagram','requested-model',200,200,0,199000000,'unknown',null);
+    insert into public.ai_groq_request_receipts(reservation_id,completion_id,http_status,prompt_tokens,
+      completion_tokens,total_tokens,response_model)
+    values ('${reservationId}','chatcmpl-Cost${tag}',200,100,25,125,'${brand}');`;
   sql(`
     do $$ begin
       if exists(select from public.platform_team_members) then raise exception 'Expected empty isolated platform roster'; end if;
@@ -955,7 +968,10 @@ try {
     assert.deepEqual(totals, {
       currency: 'INR', scopedWorkspaces: scoped, paidWorkspaces: scoped, renewableWorkspaces: scoped,
       mrrPaise: scoped ? '99900' : '0', arrPaise: scoped ? '1198800' : '0',
-      chargesPaise: scoped ? '99900' : '0', refundsPaise: scoped ? '1050' : '0', netPostedPaise: scoped ? '98850' : '0'
+      chargesPaise: scoped ? '99900' : '0', refundsPaise: scoped ? '1050' : '0', netPostedPaise: scoped ? '98850' : '0',
+      groqListCost: { currency: 'USD', basis: 'groq_on_demand_list', totalRequests: scoped * 2,
+        pricedRequests: scoped, rangedRequests: scoped, unpricedRequests: scoped, zeroTokenRequests: 0,
+        lowerPicoUsd: scoped ? '18000000' : null, upperPicoUsd: scoped ? '26000000' : null }
     });
   }
   if (finance) {
@@ -1021,8 +1037,12 @@ try {
     if (scoped) {
       await portfolioPanel.getByText('₹11,988.00', { exact: true }).waitFor();
       await portfolioPanel.getByText('₹988.50', { exact: true }).waitFor();
+      const cost = portfolioPanel.getByRole('region', { name: 'Groq cost estimate · Last 30 days' });
+      await cost.getByText('$0.000018 – $0.000026', { exact: true }).waitFor();
+      await cost.getByText('1 request lacks usage or rate evidence and is excluded.', { exact: true }).waitFor();
     } else {
       assert.equal(await portfolioPanel.getByText('₹11,988.00', { exact: true }).count(), 0);
+      assert.equal(await portfolioPanel.getByText('$0.000018 – $0.000026', { exact: true }).count(), 0);
     }
   }
   const button = (page, name) => page.getByRole('button', { name, exact: true });
@@ -1254,7 +1274,11 @@ try {
         ${fundedUsage ? `delete from public.ai_wallet_reservations where brand_id='${brand}' and id='${reservationId}';
           delete from public.ai_usage_cycles where brand_id='${brand}' and id='${fundingCycleId}';
           delete from public.ai_credit_accounts where brand_id='${brand}';` : ''}
-        ${finance ? `delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
+        ${finance ? `delete from public.ai_groq_request_receipts where reservation_id='${reservationId}';
+          delete from public.ai_wallet_reservations where cycle_id='${fundingCycleId}' and brand_id='${brand}';
+          delete from public.ai_usage_cycles where id='${fundingCycleId}' and brand_id='${brand}';
+          delete from public.groq_list_rate_versions where model='${brand}';
+          delete from public.billing_subscription_refund_events where payment_id='${brand}-payment';
           delete from public.billing_subscription_payments where subscription_id='${subscriptionId}';
           delete from public.billing_subscriptions where id='${subscriptionId}' and brand_id='${brand}';` : ''}
         ${billingReviewRevocation ? `delete from public.billing_issue_actions where subscription_id='${subscriptionId}';

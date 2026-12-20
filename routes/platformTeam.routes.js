@@ -277,7 +277,7 @@ function createPlatformTeamRouter({
       if (error) return res.status(503).json({ error: "platform_access_unavailable" });
       if (data === null) return res.status(403).json({ error: "platform_access_denied" });
       const { currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
-        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise } = data ?? {};
+        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise, groqListCost } = data ?? {};
       const amounts = [mrrPaise, arrPaise, chargesPaise, refundsPaise];
       const counts = [scopedWorkspaces, paidWorkspaces, renewableWorkspaces];
       if (currency !== "INR" || typeof asOf !== "string" || !Number.isFinite(Date.parse(asOf)) ||
@@ -292,11 +292,25 @@ function createPlatformTeamRouter({
           (scopedWorkspaces === 0 && (chargesPaise !== "0" || refundsPaise !== "0"))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
+      const { currency: costCurrency, basis, totalRequests, pricedRequests, rangedRequests, unpricedRequests,
+        zeroTokenRequests, lowerPicoUsd, upperPicoUsd } = groqListCost ?? {};
+      const costCounts = [totalRequests, pricedRequests, rangedRequests, unpricedRequests, zeroTokenRequests];
+      if (costCurrency !== "USD" || basis !== "groq_on_demand_list" ||
+          !costCounts.every(count => Number.isSafeInteger(count) && count >= 0) ||
+          totalRequests - zeroTokenRequests - pricedRequests !== unpricedRequests ||
+          rangedRequests > pricedRequests || (scopedWorkspaces === 0 && totalRequests !== 0) ||
+          (pricedRequests === 0 ? lowerPicoUsd !== null || upperPicoUsd !== null :
+            ![lowerPicoUsd, upperPicoUsd].every(amount => typeof amount === "string" && unsignedAmountPattern.test(amount)) ||
+            BigInt(lowerPicoUsd) > BigInt(upperPicoUsd) || (rangedRequests > 0) !== (lowerPicoUsd !== upperPicoUsd))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
       if (scopeExpiresAt && Date.parse(scopeExpiresAt) <= Date.now()) {
         return res.status(403).json({ error: "platform_access_denied" });
       }
       return res.json({ currency, asOf, scopeExpiresAt, scopedWorkspaces, paidWorkspaces, renewableWorkspaces,
-        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise });
+        mrrPaise, arrPaise, chargesPaise, refundsPaise, netPostedPaise,
+        groqListCost: { currency: costCurrency, basis, totalRequests, pricedRequests, rangedRequests,
+          unpricedRequests, zeroTokenRequests, lowerPicoUsd, upperPicoUsd } });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
