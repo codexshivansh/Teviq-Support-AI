@@ -195,7 +195,9 @@ renewal.refreshProviderReplacement = async ({ subscriptionId, replacementId }) =
 
     process.env.NODE_ENV = 'staging';
     process.env.AI_TRIAL_METERING_ENABLED = 'true';
-    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED = 'true';
+    Object.assign(process.env,{BILLING_TEST_PAID_UPGRADE_ENABLED:'false',
+      SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture',
+      RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'});
     const predecessor = {
       kind:'paid_upgrade_predecessor', provider_id:'sub_StarterQA', subscription_id:'local',
       plan_id:'plan_Starter', start_at:archivedEnd, ended_at:'2026-11-25T00:00:00Z',

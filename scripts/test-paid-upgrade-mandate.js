@@ -49,10 +49,26 @@ function fixture() {
   const db = {
     from(table) {
       const filters = {};
+      let unboundCheckout = false;
       return {
         select() { return this; },
         order() { return this; },
-        limit() { return this; },
+        not(key, operator, value) {
+          assert.deepEqual([table,key,operator,value], ['billing_paid_upgrade_intents','proration_claimed_at','is',null]);
+          unboundCheckout = true;
+          return this;
+        },
+        is(key, value) {
+          assert.deepEqual([table,key,value], ['billing_paid_upgrade_intents','proration_payment_id',null]);
+          return this;
+        },
+        limit(count) {
+          if (unboundCheckout) {
+            assert.equal(count,1);
+            return { data: state.intent?.proration_claimed_at && !state.intent.proration_payment_id ? [{quote_id:quoteId}] : [] };
+          }
+          return this;
+        },
         eq(col,value) { filters[col]=value; return this; },
         async upsert(receipt) {
           assert.equal(table,'billing_subscription_webhook_receipts');
@@ -385,7 +401,8 @@ function fixture() {
   process.env.RAZORPAY_TEST_PLAN_IDS=JSON.stringify({'standard-test-v1':'plan_Standard'});
   const fresh = fixture();
   await assert.rejects(fresh.run(), /paid_upgrade_unavailable/);
-  process.env.NODE_ENV='staging';
+  Object.assign(process.env,{NODE_ENV:'staging',SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',
+    SUPABASE_SERVICE_ROLE_KEY:'fixture',RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'});
   await assert.rejects(fresh.run({...owner,userId:'other-owner'}), /fixture_not_found/);
   assert.deepEqual(fresh.state.requests, []);
   const live = fixture();
@@ -801,10 +818,13 @@ function fixture() {
     assert.equal((await post('subscription.authenticated',authEvent)).status,503,'read-back must confirm authorization');
     assert.equal(current.state.subscriptionReceipts.size,0);
     current.state.remote={...authenticated};
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
     assert.equal((await post('subscription.authenticated',authEvent)).status,200);
     assert.equal((await post('subscription.authenticated',authEvent)).status,200);
     assert.ok(current.state.intent.mandate_authorization_verified_at);
     assert.equal(current.state.subscriptionReceipts.size,1);
+    assert.deepEqual(await (await customer()).json(),{available:false,upgrade:null});
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='true';
     assert.equal((await (await customer()).json()).upgrade.stage,'payment');
     assert.equal(current.state.paymentLink,undefined);
     console.log('PASS signed and recovered upgrade mandate authorization requires Razorpay read-back and separate payment consent');
@@ -866,6 +886,8 @@ function fixture() {
     current.state.prorationPayment.amount_refunded=100;
     current.state.prorationRefund={id:'rfnd_Proration',payment_id:'pay_Proration',status:'processed',amount:100,currency:'INR'};
     const refundPayload={refund:{entity:{...current.state.prorationRefund}}};
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    const beforeRefundEvidence=current.state.requests.length;
     assert.equal((await post('refund.processed',{payload:refundPayload,signed:false})).status,401);
     assert.equal((await post('refund.processed',{payload:refundPayload})).status,200);
     assert.equal(current.state.intent.proration_outcome,'captured');
@@ -876,6 +898,8 @@ function fixture() {
     current.state.prorationRefund.amount=101;
     assert.equal((await post('refund.processed',{payload:refundPayload})).status,503);
     assert.equal(current.state.dbWrites.filter(w=>w.name==='record_verified_paid_upgrade_refund').length,2);
+    assert.ok(current.state.requests.slice(beforeRefundEvidence).every(req=>req.method==='GET'));
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='true';
     await assert.rejects(applyVerifiedUpgrade(owner,current.deps),/paid_upgrade_application_requires_review/);
     assert.equal(await recover(owner,current.deps),'review');
     assert.ok(current.state.intent.paid_handoff_candidate_closed_at);
@@ -894,6 +918,8 @@ function fixture() {
     current.state.prorationDispute={id:'disp_Proration',payment_id:'pay_Proration',amount:100,
       phase:'chargeback',status:'lost',amount_deducted:100,currency:'INR'};
     const disputePayload={dispute:{entity:{id:'disp_Proration',payment_id:'pay_Proration',status:'open',amount:1}}};
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    const beforeDisputeEvidence=current.state.requests.length;
     assert.equal((await post('payment.dispute.created',{payload:disputePayload,signed:false})).status,401);
     assert.equal((await post('payment.dispute.created',{payload:disputePayload})).status,200);
     const observation=current.state.dbWrites.find(w=>w.name==='record_verified_paid_upgrade_dispute');
@@ -901,8 +927,27 @@ function fixture() {
     assert.equal(observation.args.p_amount,100);
     assert.equal(current.state.intent.proration_financial_review_reason,'dispute');
     assert.equal(current.state.intent.applied_at,undefined);
+    assert.ok(current.state.requests.slice(beforeDisputeEvidence).every(req=>req.method==='GET'));
+    process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='true';
+    current=await capturedWithoutWebhook();
     process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    const requestsBeforePause=current.state.requests.length;
+    assert.deepEqual(await (await customer()).json(),{available:false,upgrade:null});
+    assert.equal((await customer(path+'/payment',payConsent)).status,404);
+    await assert.rejects(applyVerifiedUpgrade(owner,current.deps),/paid_upgrade_unavailable/);
+    await assert.rejects(recoverClaimedUpgrade({ quoteId },current.deps),/paid_upgrade_unavailable/);
+    assert.equal((await post('payment_link.paid',{signed:false})).status,401);
     assert.equal((await post('payment_link.paid')).status,200);
+    assert.equal(current.state.intent.proration_outcome,'captured','pausing checkout must preserve late capture evidence');
+    assert.equal(current.state.receipts.size,1);
+    assert.equal((await post('payment_link.paid')).status,200);
+    assert.equal(current.state.receipts.size,1);
+    assert.equal(current.state.intent.applied_at,undefined);
+    assert.ok(current.state.requests.slice(requestsBeforePause).every(req=>req.method==='GET'));
+    current=fixture();
+    const adjustments=require('../services/paidUpgradeFinancialReview.service');
+    assert.equal(await adjustments.recordRefund({event:'refund.processed',payload:refundPayload}),false);
+    assert.deepEqual(current.state.requests,[],'unrelated paid adjustments must bypass paused upgrade callbacks');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve=>server.close(resolve));

@@ -4,7 +4,6 @@ const billing = require('./subscriptionBilling.service');
 const upgrade = require('./paidUpgradeMandate.service');
 const { createSubscriptionGateway } = require('./subscriptionGateway.service');
 
-const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const WORK_PER_TICK = 3;
 const OVERDUE_REVIEW_MS = 5 * 60 * 1000;
 const REVIEW_PAGE_SIZE = 50;
@@ -12,11 +11,15 @@ const REVIEW_FILTER = 'recovery_review_at.not.is.null,paid_handoff_hold_at.not.i
   'proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null';
 
 function stagingEnabled(env) {
-  return env.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
-    env.AI_TRIAL_METERING_ENABLED === 'true' && env.AI_WALLET_FOUNDATION_ENABLED === 'true' &&
-    env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true' && env.SUPABASE_URL?.replace(/\/$/, '') === STAGING_SUPABASE &&
-    Boolean(env.SUPABASE_SERVICE_ROLE_KEY) && /^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') &&
-    Boolean(env.RAZORPAY_KEY_SECRET);
+  return upgrade.providerEvidenceEnabled(env) && env.AI_WALLET_FOUNDATION_ENABLED === 'true' &&
+    env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true';
+}
+
+function reviewFilter() {
+  if (upgrade.providerEvidenceEnabled() && !stagingEnabled(process.env)) {
+    return `${REVIEW_FILTER},and(proration_outcome.eq.captured,applied_at.is.null)`;
+  }
+  return REVIEW_FILTER;
 }
 
 function createRecoveryWorker({ db, gateway, recover = upgrade.recoverClaimedUpgrade, now = Date.now, report = console.error }) {
@@ -56,7 +59,7 @@ function createRecoveryWorker({ db, gateway, recover = upgrade.recoverClaimedUpg
 async function listRecoveryReviews(db) {
   const rows = await billing.result(db.from('billing_paid_upgrade_intents')
     .select('quote_id,subscription_id,proration_outcome,proration_financial_review_at,proration_financial_review_reason,proration_provider_refunded_paise,proration_partial_review_at,paid_handoff_hold_reason,paid_handoff_candidate_closed_at,recovery_review_at')
-    .or(REVIEW_FILTER)
+    .or(reviewFilter())
     .order('recovery_review_at', { ascending: true, nullsFirst: true })
     .order('paid_handoff_hold_at', { ascending: true })
     .order('quote_id', { ascending: true })
@@ -67,7 +70,7 @@ async function listRecoveryReviews(db) {
 async function readRecoveryReviewEvidence(db, quoteId) {
   const intent = await billing.result(db.from('billing_paid_upgrade_intents')
     .select('quote_id,subscription_id,proration_link_id,proration_payment_id,proration_provider_refunded_paise,applied_at')
-    .eq('quote_id', quoteId).or(REVIEW_FILTER).maybeSingle());
+    .eq('quote_id', quoteId).or(reviewFilter()).maybeSingle());
   if (!intent) return null;
 
   const [quote, refunds, observations] = await Promise.all([
@@ -92,7 +95,7 @@ async function readRecoveryReviewEvidence(db, quoteId) {
 function startPaidUpgradeRecoveryWorker() {
   const env = process.env;
   if (!stagingEnabled(env)) return () => {};
-  const db = createClient(STAGING_SUPABASE, env.SUPABASE_SERVICE_ROLE_KEY, {
+  const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
   });
   const gateway = createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });

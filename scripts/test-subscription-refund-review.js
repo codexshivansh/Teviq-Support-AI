@@ -102,7 +102,9 @@ const { recordProcessedRefund } = require('../services/subscriptionRefundReview.
   process.env.NODE_ENV='staging';
   process.env.BILLING_TEST_ENABLED='true';
   process.env.AI_TRIAL_METERING_ENABLED='true';
-  process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='true';
+  Object.assign(process.env,{BILLING_TEST_PAID_UPGRADE_ENABLED:'false',
+    SUPABASE_URL:'https://eqhuiejxacgjmgrbubgw.supabase.co',SUPABASE_SERVICE_ROLE_KEY:'fixture',
+    RAZORPAY_KEY_ID:'rzp_test_fixture',RAZORPAY_KEY_SECRET:'fixture'});
   row=null;
   replacement=null;
   pendingOutcome='recorded';

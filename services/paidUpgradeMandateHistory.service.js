@@ -10,7 +10,7 @@ function evidenceError(message) {
 }
 
 async function listMandates({ db, result, subscriptionId = null, providerId = null, transfer = false }) {
-  if (!transfer && !upgrade.enabled()) return [];
+  if (!transfer && !upgrade.providerEvidenceEnabled()) return [];
   const mandates = await result(db.rpc('list_paid_upgrade_mandates', {
     p_subscription: subscriptionId, p_provider: providerId
   }));

@@ -30,7 +30,7 @@ async function findIntent(db, linkId, reference) {
 
 // Called only from the raw-body signature-verified billing webhook.
 async function reconcile({ event, rawBody, eventId }) {
-  if (!upgrade.enabled()) return 200;
+  if (!upgrade.providerEvidenceEnabled()) return 200;
   const link = event.payload?.payment_link?.entity;
   if (typeof link?.id !== 'string' || !LINK_ID.test(link.id)) return 400;
   const deps = billing.dependencies();
@@ -54,7 +54,7 @@ async function reconcile({ event, rawBody, eventId }) {
 }
 
 async function matchesVerifiedOrder(db, event, orderId) {
-  if (!upgrade.enabled() || typeof orderId !== 'string' || !ORDER_ID.test(orderId)) return false;
+  if (!upgrade.providerEvidenceEnabled() || typeof orderId !== 'string' || !ORDER_ID.test(orderId)) return false;
   const intent = await billing.result(db.from('billing_paid_upgrade_intents').select('proration_payment_id')
     .eq('proration_order_id', orderId).eq('proration_outcome', 'captured').maybeSingle());
   if (!intent) return false;

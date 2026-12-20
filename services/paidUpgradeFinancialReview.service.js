@@ -16,6 +16,11 @@ const DISPUTE_PHASES = new Set(['fraud', 'retrieval', 'chargeback', 'pre_arbitra
 async function resolveTarget(paymentId, { db, gateway }) {
   const intent = await billing.result(db.from('billing_paid_upgrade_intents').select('quote_id,proration_link_id,proration_order_id')
     .eq('proration_payment_id', paymentId).maybeSingle());
+  if (!intent && !upgrade.enabled()) {
+    const unresolved = await billing.result(db.from('billing_paid_upgrade_intents').select('quote_id')
+      .not('proration_claimed_at', 'is', null).is('proration_payment_id', null).limit(1));
+    if (!unresolved.length) return null;
+  }
   const payment = await gateway.payment(paymentId);
   if (payment?.id !== paymentId) throw new Error('paid_upgrade_adjustment_payment_mismatch');
   if (intent) {
@@ -30,11 +35,8 @@ async function resolveTarget(paymentId, { db, gateway }) {
     .eq('quote_id', quoteId).maybeSingle());
   if (!claimed?.proration_claimed_at) return null;
 
-  const owner = await billing.result(db.from('billing_subscriptions').select('brand_id,owner_user_id')
-    .eq('id', claimed.subscription_id).single());
-  const link = await upgrade.readFinancialAdjustmentLink({
-    quoteId, brandId: owner.brand_id, userId: owner.owner_user_id
-  }, order, payment, { db, gateway });
+  const link = await upgrade.readFinancialAdjustmentLink({ quoteId, subscriptionId: claimed.subscription_id },
+    order, payment, { db, gateway });
   return { quoteId, payment, ...link };
 }
 
@@ -47,7 +49,7 @@ function adjustmentArgs({ quoteId, linkId, payment, paymentCreated, linkUpdated 
 }
 
 async function recordRefund(event) {
-  if (!upgrade.enabled()) return false;
+  if (!upgrade.providerEvidenceEnabled()) return false;
   const claimed = processedRefund(event);
   if (!claimed) return false;
   const deps = billing.dependencies();
@@ -87,7 +89,7 @@ function verifyDispute(claim, payment, dispute) {
 }
 
 async function recordDispute(event) {
-  if (!upgrade.enabled()) return false;
+  if (!upgrade.providerEvidenceEnabled()) return false;
   const claim = disputeClaim(event);
   if (!claim) return false;
   const deps = billing.dependencies();

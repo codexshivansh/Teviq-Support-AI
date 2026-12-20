@@ -8,6 +8,7 @@ const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const PRE_AUTHORIZATION_STATES = new Set(['created', 'expired', 'cancelled']);
 const CLOSED_STATES = new Set(['expired', 'cancelled']);
+const STAGING_SUPABASE = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const MAX_TEST_AUTHORIZATION_PAISE = 500;
 const iso = seconds => new Date(seconds * 1000).toISOString();
 
@@ -70,8 +71,25 @@ function enabled() {
   return process.env.NODE_ENV === 'staging' && process.env.BILLING_TEST_PAID_UPGRADE_ENABLED === 'true' && billing.enabled();
 }
 
-async function loadUpgrade({ brandId, userId, quoteId }, deps, subscriptionId) {
+function providerEvidenceEnabled(env = process.env) {
+  return env.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
+    env.AI_TRIAL_METERING_ENABLED === 'true' && env.SUPABASE_URL?.replace(/\/$/, '') === STAGING_SUPABASE &&
+    Boolean(env.SUPABASE_SERVICE_ROLE_KEY) && /^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') &&
+    Boolean(env.RAZORPAY_KEY_SECRET);
+}
+
+function loadUpgrade(owner, deps, subscriptionId) {
   if (!enabled()) throw new Error('paid_upgrade_unavailable');
+  return readUpgrade(owner, deps, { subscriptionId });
+}
+
+function loadUpgradeEvidence({ quoteId, subscriptionId }, deps) {
+  if (!providerEvidenceEnabled()) throw new Error('paid_upgrade_unavailable');
+  if (!subscriptionId) throw new Error('paid_upgrade_provider_binding_required');
+  return readUpgrade({ quoteId }, deps, { subscriptionId });
+}
+
+async function readUpgrade({ brandId, userId, quoteId }, deps, { subscriptionId }) {
   if (!UUID.test(quoteId || '')) throw new Error('invalid_upgrade_quote');
   const { db, gateway } = deps || billing.dependencies();
   if (!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId || '')) throw new Error('test_credentials_required');
@@ -247,7 +265,7 @@ async function verifyAuthorization(owner, deps) {
 
 async function verifyProviderAuthorization({ subscriptionId, quoteId, providerId }, deps) {
   if (!subscriptionId || !SUBSCRIPTION_ID.test(providerId || '')) throw new Error('paid_upgrade_provider_binding_required');
-  const context = await loadUpgrade({ quoteId }, deps, subscriptionId);
+  const context = await loadUpgradeEvidence({ quoteId, subscriptionId }, deps);
   return readAndRecordAuthorization({
     brandId: context.subscription.brand_id, userId: context.quote.owner_user_id
   }, context, providerId);
@@ -423,10 +441,10 @@ async function captureProration(context, identity, link) {
   }));
 }
 
-async function readFinancialAdjustmentLink(owner, order, payment, deps) {
-  const context = await loadUpgrade(owner, deps);
-  const { gateway, quote, readIntent } = context;
-  const identity = { p_quote: quote.id, p_brand: owner.brandId, p_owner: owner.userId };
+async function readFinancialAdjustmentLink(binding, order, payment, deps) {
+  const context = await loadUpgradeEvidence(binding, deps);
+  const { gateway, quote, readIntent, subscription } = context;
+  const identity = { p_quote: quote.id, p_brand: subscription.brand_id, p_owner: quote.owner_user_id };
   const intent = await readIntent();
   const terms = prorationTerms(quote, intent);
   if (!intent.proration_claimed_at || order.id !== payment.order_id || order.receipt !== terms.reference ||
@@ -532,8 +550,7 @@ function prorationClosureArgs(identity, link) {
 }
 
 async function reconcileProrationEvent({ subscriptionId, quoteId, linkId, isPaymentEvent }, deps) {
-  if (!subscriptionId) throw new Error('paid_upgrade_provider_binding_required');
-  const context = await loadUpgrade({ quoteId }, deps, subscriptionId);
+  const context = await loadUpgradeEvidence({ quoteId, subscriptionId }, deps);
   const { db, gateway, quote, readIntent, subscription } = context;
   const identity = { p_quote: quote.id, p_brand: subscription.brand_id, p_owner: quote.owner_user_id };
   const intent = await readIntent();
@@ -757,7 +774,7 @@ async function recoverLoadedUpgrade(owner, context) {
 }
 
 module.exports = {
-  enabled, prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, authorizationSession, prepareProration,
+  enabled, providerEvidenceEnabled, prepare, preparePredecessorHold, verifyAuthorization, verifyProviderAuthorization, authorizationSession, prepareProration,
   prorationCheckoutUrl, verifyProrationCapture,
   readFinancialAdjustmentLink, reconcileProrationEvent, abort, applyVerifiedUpgrade, recover, recoverClaimedUpgrade
 };

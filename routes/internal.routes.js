@@ -85,11 +85,11 @@ router.get('/billing-issues', asyncHandler(async (req, res) => {
   if (!service.enabled()) return res.status(503).json({ message: 'Subscription billing is not enabled.' });
   const { listBillingIssues } = require('../services/billingOperations.service');
   const upgradeRecovery = require('../services/paidUpgradeRecoveryWorker.service');
+  const { providerEvidenceEnabled } = require('../services/paidUpgradeMandate.service');
+  const upgradeDb = providerEvidenceEnabled() ? service.dependencies().db : null;
   const [report, recovery] = await Promise.all([
     listBillingIssues(service),
-    upgradeRecovery.stagingEnabled(process.env)
-      ? upgradeRecovery.listRecoveryReviews(service.dependencies().db)
-      : null
+    upgradeDb ? upgradeRecovery.listRecoveryReviews(upgradeDb) : null
   ]);
   res.set('Cache-Control', 'no-store');
   if (res.locals.billingScheduler) {

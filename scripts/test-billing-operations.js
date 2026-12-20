@@ -42,6 +42,9 @@ const upgradeReviews = [{
   quote_id:reviewQuote,subscription_id:'own-fixture',proration_outcome:'captured',
   paid_handoff_hold_reason:'customer_cancelled',paid_handoff_candidate_closed_at:null,recovery_review_at:null
 }];
+const pausedCapture = { quote_id:'12345678-abcd-abcd-abcd-123456789013', subscription_id:'paused-fixture',
+  proration_outcome:'captured', applied_at:null };
+let showPausedCapture=false;
 const dispute = { id:'observation-1',provider_dispute_id:'disp_fixture',status:'open',phase:'fraud',
   amount_paise:900,amount_deducted_paise:null,observed_at:new Date(now).toISOString() };
 const upgradeRefund = { provider_refund_id:'rfnd_fixture',provider_payment_id:'pay_fixture',
@@ -82,6 +85,10 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
           return Promise.resolve({ data: issueCandidates });
         }
       };
+    }
+    if (name === 'list_paid_upgrade_mandates') {
+      assert.deepEqual(args, { p_subscription: rows[0].id, p_provider: null });
+      return { data: [] };
     }
     assert.equal(name, 'wallet_alert_delivery_review');
     assert.deepEqual(args, { p_brand: 'email-fixture' });
@@ -128,7 +135,10 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
       return this;
     }
     if (table==='billing_paid_upgrade_intents') {
-      assert.equal(filter,'recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null');
+      const recoveryFilter='recovery_review_at.not.is.null,paid_handoff_hold_at.not.is.null,proration_financial_review_at.not.is.null,proration_partial_review_at.not.is.null';
+      this.includePausedCapture=filter!==recoveryFilter;
+      if (this.includePausedCapture) assert.equal(filter,`${recoveryFilter},and(proration_outcome.eq.captured,applied_at.is.null)`);
+      if (showPausedCapture) assert.equal(this.includePausedCapture,true);
       return this;
     }
     assert.fail('Unexpected filter on ' + table);
@@ -189,7 +199,8 @@ service.dependencies = () => ({ gateway: { get: async () => providerRecord, invo
     }
     if (table==='billing_paid_upgrade_intents') {
       assert.equal(count,51);
-      return Promise.resolve({data:upgradeReviews,error:null});
+      const data=this.includePausedCapture && showPausedCapture ? [...upgradeReviews,pausedCapture] : upgradeReviews;
+      return Promise.resolve({data,error:null});
     }
     if (table==='ai_wallet_refund_events') {
       assert.equal(count,51);
@@ -297,11 +308,19 @@ service.reconcile = async row => {
     const protectedRecovery=await fetch(url,{headers:{Authorization:'Bearer synthetic-test-secret'}});
     assert.deepEqual((await protectedRecovery.json()).paidUpgradeRecovery,{reviews:upgradeReviews,truncated:false});
     process.env.BILLING_TEST_PAID_UPGRADE_ENABLED='false';
+    showPausedCapture=true;
+    const pausedResponse=await fetch(url,{headers:schedulerHeaders});
+    assert.equal(pausedResponse.status,200);
+    assert.deepEqual((await pausedResponse.json()).issues,[...data.issues.map(({severity})=>({severity})),
+      {severity:'critical'},{severity:'critical'}]);
+    const pausedReview=await fetch(url,{headers:{Authorization:'Bearer synthetic-test-secret'}});
+    assert.deepEqual((await pausedReview.json()).paidUpgradeRecovery,{reviews:[...upgradeReviews,pausedCapture],truncated:false});
+    showPausedCapture=false;
     process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED = 'true';
     process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND = 'qa-mandate-brand';
     const mandateScan = await fetch(url, { headers: schedulerHeaders });
     assert.deepEqual(await mandateScan.json(), {
-      scanned: data.scanned, truncated: false, issues: [...data.issues.map(({severity}) => ({severity})),{severity:'warning'}]
+      scanned: data.scanned, truncated: false, issues: [...data.issues.map(({severity}) => ({severity})),{severity:'warning'},{severity:'critical'}]
     });
     assert.equal((await fetch(adminUrl)).status,403);
     const adminMandateScan = await fetch(adminUrl,{headers:{'x-test-user':'admin'}});
@@ -315,10 +334,11 @@ service.reconcile = async row => {
     checkoutReviews = Array(51).fill(unresolvedCheckout);
     const bounded = await fetch(url,{headers:schedulerHeaders}).then(response=>response.json());
     assert.equal(bounded.truncated,true);
-    assert.equal(bounded.issues.length,data.issues.length+50);
+    assert.equal(bounded.issues.length,data.issues.length+51);
     checkoutReviews = [];
     const cleared = await fetch(url,{headers:schedulerHeaders}).then(response=>response.json());
-    assert.deepEqual(cleared,{scanned:data.scanned,truncated:false,issues:data.issues.map(({severity})=>({severity}))});
+    assert.deepEqual(cleared,{scanned:data.scanned,truncated:false,
+      issues:[...data.issues.map(({severity})=>({severity})),{severity:'critical'}]});
     delete process.env.WALLET_AUTO_TOPUP_REGISTRATION_TEST_BRAND;
     delete process.env.WALLET_AUTO_TOPUP_RECONCILIATION_TEST_ENABLED;
     const schedulerRun = await fetch(reconciliationUrl, { method: 'POST', headers: schedulerHeaders });
@@ -724,6 +744,7 @@ service.reconcile = async row => {
         const { db, gateway } = legacyDependencies();
         return {
           db: { ...db, async rpc(name, args) {
+            if (name === 'list_paid_upgrade_mandates') return db.rpc(name, args);
             assert.equal(name, 'record_billing_issue_action_as_platform_owner');
             assert.equal(args.p_operator, 'platform-operator');
             assert.equal(args.p_provider_evidence.status, 'active');
