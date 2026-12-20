@@ -180,15 +180,16 @@ async function callGemini(prompt) {
   throw error;
 }
 
-async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
+async function callGroq(prompt, { brandId, channel = "widget", operation } = {}) {
   if (!process.env.GROQ_API_KEY) {
     throw new Error("GROQ_API_KEY is not configured");
   }
 
   const supportsReasoningControls = /^openai\/gpt-oss-(?:20b|120b)$/i.test(GROQ_MODEL);
 
-  async function requestCompletion(maxCompletionTokens) {
-    const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt, maxCompletionTokens });
+  async function requestCompletion(maxCompletionTokens, attempt) {
+    const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt,
+      maxCompletionTokens, operation, attempt });
     let data, receipt;
     let rejectedBeforeInference = false;
     try {
@@ -252,9 +253,9 @@ async function callGroq(prompt, { brandId, channel = "widget" } = {}) {
     return data?.choices?.[0] || null;
   }
 
-  let choice = await requestCompletion(1024);
+  let choice = await requestCompletion(1024, 1);
   if (isIncompleteReply(choice?.message?.content, choice?.finish_reason)) {
-    choice = await requestCompletion(1600);
+    choice = await requestCompletion(1600, 2);
   }
 
   const reply = choice?.message?.content?.trim();
@@ -335,7 +336,9 @@ async function generateSupportReply(context) {
   const prompt = buildPrompt(context);
 
   try {
-    const reply = await callGroq(prompt, { brandId: context.brand?.brandId, channel: context.channel });
+    const reply = await callGroq(prompt, {
+      brandId: context.brand?.brandId, channel: context.channel, operation: context.operation
+    });
     return {
       reply,
       source: "groq",

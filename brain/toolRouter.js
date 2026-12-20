@@ -100,7 +100,7 @@ function getIntentFallbackReply(brand, intent) {
   return null;
 }
 
-async function routeTools({ brand, intent, entities, message, channel = "widget" }) {
+async function routeTools({ brand, intent, entities, message, channel = "widget", operation }) {
   const hardEscalation = detectEscalation(message, brand);
   if (hardEscalation.escalated) {
     return {
@@ -302,7 +302,7 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
   }
 
   if (SALES_OBJECTION_INTENTS.includes(intent)) {
-    const objectionResult = await resolveSalesObjection({ intent, message, brand, channel });
+    const objectionResult = await resolveSalesObjection({ intent, message, brand, channel, operation });
     return {
       allowAI: false,
       source: objectionResult.source,
@@ -316,7 +316,7 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
   }
 
   if (B2B_OBJECTION_INTENTS.includes(intent) && isTeviqSalesBrand(brand?.brandId)) {
-    const b2bObjectionResult = await resolveB2bObjection({ intent, message, brand, channel });
+    const b2bObjectionResult = await resolveB2bObjection({ intent, message, brand, channel, operation });
     return {
       allowAI: false,
       source: b2bObjectionResult.source,

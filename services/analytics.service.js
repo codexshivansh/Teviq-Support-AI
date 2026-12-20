@@ -47,9 +47,11 @@ async function request(path, options = {}) {
 }
 
 async function appendChatLog(entry) {
-  await request("", {
+  await request(entry.id ? "?on_conflict=id" : "", {
     method: "POST",
+    ...(entry.id ? { headers: { Prefer: "resolution=ignore-duplicates" } } : {}),
     body: JSON.stringify({
+      ...(entry.id ? { id: entry.id } : {}),
       brand_id: entry.brandId,
       customer_id: entry.customerId,
       message: entry.message,

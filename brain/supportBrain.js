@@ -1,3 +1,4 @@
+const { randomUUID } = require("node:crypto");
 const { getBrandById } = require("../services/brand.service");
 const { generateSupportReply } = require("../services/ai.service");
 const { getConversationMemory, addConversationMessage } = require("../services/memory.service");
@@ -551,6 +552,8 @@ async function processMessage({
   message,
   customerId = "guest",
   channel = "widget",
+  replyOperationId,
+  playground = false,
   context: requestContext,
   requestIp = "unknown"
 }) {
@@ -744,7 +747,8 @@ async function processMessage({
   addConversationMessage(brandId, customerId, "user", storedMessage, channel);
   const memory = await getConversationMemory(brandId, customerId, channel);
 
-  const toolResult = await routeTools({ brand, intent, entities, message, channel });
+  const operation = { id: replyOperationId || randomUUID(), origin: playground ? "playground" : "customer" };
+  const toolResult = await routeTools({ brand, intent, entities, message, channel, operation });
 
   if (toolResult.allowAI && intent === "general_faq") {
     try {
@@ -936,6 +940,7 @@ async function processMessage({
     const aiResponse = await generateSupportReply({
       brand,
       channel,
+      operation,
       faqs: brand.faqs || [],
       message: storedMessage,
       customerId,
@@ -977,6 +982,7 @@ async function processMessage({
 
   try {
     await appendChatLog({
+      id: operation.id,
       brandId,
       customerId,
       channel,

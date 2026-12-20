@@ -35,6 +35,8 @@ function installModuleMock(relativePath, exports) {
 function createSupportBrainHarness() {
   let aiMode = "confident";
   let aiCalls = 0;
+  let lastAiOperation;
+  let lastChatLog;
   let conversationState = { state: "idle", context: {}, updatedAt: null };
   let knowledgeResult = {
     confidence: 0.2,
@@ -59,7 +61,7 @@ function createSupportBrainHarness() {
     }
   });
   installModuleMock("../services/analytics.service", {
-    appendChatLog: async () => {}
+    appendChatLog: async entry => { lastChatLog = entry; }
   });
   installModuleMock("../services/leadRecord.service", {
     createLeadRecord: async (entry) => {
@@ -71,8 +73,9 @@ function createSupportBrainHarness() {
     retrieveKnowledge: async () => knowledgeResult
   });
   installModuleMock("../services/ai.service", {
-    generateSupportReply: async () => {
+    generateSupportReply: async ({ operation }) => {
       aiCalls += 1;
+      lastAiOperation = operation;
       return aiMode === "confident"
         ? {
             reply: "I can help with this based on the available support information.",
@@ -108,6 +111,12 @@ function createSupportBrainHarness() {
     },
     getAiCalls() {
       return aiCalls;
+    },
+    getLastAiOperation() {
+      return lastAiOperation;
+    },
+    getLastChatLog() {
+      return lastChatLog;
     },
     getLeadRecords() {
       return leadRecords;
@@ -472,6 +481,29 @@ const cases = [
       assert.equal(supportBrainHarness.getAiCalls(), callsBefore + 1);
       assert.equal(result.source, "gemini");
       assert.equal(result.escalated, false);
+      assert.equal(supportBrainHarness.getLastAiOperation().id, supportBrainHarness.getLastChatLog().id);
+
+      const inboxOperationId = "cad0854c-ec19-480d-8873-a3595dea1e43";
+      await supportBrainHarness.processMessage({
+        brandId: brand.brandId,
+        message: "This was a terrible experience. Please explain what happened.",
+        customerId: "inbox-attribution-complaint",
+        channel: "whatsapp",
+        replyOperationId: inboxOperationId
+      });
+      assert.deepEqual(supportBrainHarness.getLastAiOperation(), { id: inboxOperationId, origin: "customer" });
+      assert.equal(supportBrainHarness.getLastChatLog().id, inboxOperationId);
+      assert.equal(supportBrainHarness.getLastChatLog().channel, "whatsapp");
+
+      await supportBrainHarness.processMessage({
+        brandId: brand.brandId,
+        message: "This was a terrible experience. Please explain what happened.",
+        customerId: "playground-attribution-complaint",
+        playground: true
+      });
+      assert.deepEqual(supportBrainHarness.getLastAiOperation(), {
+        id: supportBrainHarness.getLastChatLog().id, origin: "playground"
+      });
     }
   },
   {

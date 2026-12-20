@@ -39,7 +39,8 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
       if (!reply) {
         if (!await canContinue(event, scope, true)) return;
         const result = await processMessage({ brandId: event.brand_id, customerId: event.customer_id,
-          message: event.message, channel: event.channel, requestIp: `${event.channel}-messaging-api` });
+          message: event.message, channel: event.channel, replyOperationId: event.reply_operation_id || undefined,
+          requestIp: `${event.channel}-messaging-api` });
         if (checkAccess && result?.limitReached) {
           await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'ai_usage_unavailable' });
           return;

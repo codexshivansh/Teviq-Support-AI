@@ -108,6 +108,7 @@ async function handleChat(req, res, next, { playground } = {}) {
       message: cleanMessage,
       customerId: session.customerId,
       channel: 'widget',
+      playground: Boolean(playground),
       context,
       requestIp: req.ip
     });

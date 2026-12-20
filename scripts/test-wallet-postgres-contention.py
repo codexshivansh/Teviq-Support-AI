@@ -711,6 +711,30 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql("select count(*) from billing_verified_businesses "
                    f"where trial_subscription_id='{winner}' and trial_consumed_at is not null") == '1'
         print('PASS 12 concurrent workspace checkout attempts and 12 authorization replays create one verified trial')
+
+        sql("create table instagram_webhook_events(message_id text primary key)")
+        for name in ('0014_add_chat_logs_table.sql', '0016_add_channel_to_chat_logs.sql',
+                     '0028_add_channel_message_inbox.sql', '20261220200000_attribute_credit_usage_to_chat_operations.sql'):
+            migration(name)
+        trial_brand = sql(f"select brand_id from billing_subscriptions where id='{winner}'")
+        chat_operation = uuid.uuid4()
+
+        def reserve_chat_attempt(_):
+            request_id = uuid.uuid4()
+            result = sql("select reserve_funded_chat_usage("
+                         f"'{request_id}','{trial_brand}','widget','model',1500,100000,199000000,"
+                         f"'{chat_operation}','customer',1)")
+            return request_id, result
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            chat_results = list(pool.map(reserve_chat_attempt, range(12)))
+        primary, = [identity for identity, state in chat_results if state == 'allowed']
+        assert sum(state == 'duplicate' for _, state in chat_results) == 11
+        assert sql(f"select count(*) from ai_usage_events where brand_id='{trial_brand}'") == '1'
+        assert sql(f"select included_reserved from ai_usage_cycles where subscription_id='{winner}'") == '1500'
+        assert sql(f"select settle_funded_ai_usage('{primary}',80,20,100)") == 'settled'
+        assert sql(f"select included_used||':'||included_reserved from ai_usage_cycles where subscription_id='{winner}'") == '100:0'
+        print('PASS 12 concurrent copies of one chat attempt consume one daily hold and one wallet reservation')
     except subprocess.CalledProcessError as error:
         if error.stderr:
             print(error.stderr)
