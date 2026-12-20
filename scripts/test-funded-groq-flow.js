@@ -17,6 +17,8 @@ console.warn = (...args) => providerWarnings.push(args);
 const events = [];
 let providerFails = false;
 let providerStatus;
+let providerModel = 'openai/gpt-oss-20b-actual';
+let cachedTokens = 128;
 let settlementUnavailable = false;
 let reserveOutcome = 'allowed';
 
@@ -40,10 +42,17 @@ global.fetch = async (raw, options = {}) => {
       async json() { return { error: { message: 'private-groq-payload', code: providerStatus === 401 ? 'invalid_api_key' : 'internal_error' } }; }
     };
     return { ok: true, status: 200, async json() { return {
-      id: 'chatcmpl-mockedReceipt', x_groq: { id: 'req_mockedGroqReceipt' },
+      id: 'chatcmpl-mockedReceipt', x_groq: { id: 'req_mockedGroqReceipt' }, model: providerModel,
       choices: [{ message: { content: 'A complete answer.' }, finish_reason: 'stop' }],
-      usage: { prompt_tokens: 150, completion_tokens: 20, total_tokens: 170 }
+      usage: { prompt_tokens: 150, completion_tokens: 20, total_tokens: 170,
+        prompt_tokens_details: { cached_tokens: cachedTokens, ignored: 'private' } }
     }; } };
+  }
+  if (url.pathname.endsWith('/rpc/record_funded_groq_usage_with_cost_evidence')) {
+    const kind = body.p_queue_recovery ? 'queue' : 'settle';
+    events.push({ kind, body });
+    if (settlementUnavailable && kind === 'settle') throw new Error('Settlement response was lost');
+    return { ok: true, async text() { return JSON.stringify(kind === 'queue' ? 'settlement_pending' : 'settled'); } };
   }
   if (/\/rpc\/settle_funded_(?:groq|ai)_usage$/.test(url.pathname)) {
     events.push({ kind: 'settle', body });
@@ -64,7 +73,34 @@ global.fetch = async (raw, options = {}) => {
   assert.equal(events[2].body.p_request_id, 'req_mockedGroqReceipt');
   assert.equal(events[2].body.p_completion_id, 'chatcmpl-mockedReceipt');
   assert.equal(events[2].body.p_http_status, 200);
+  assert.equal(events[2].body.p_response_model, providerModel);
+  assert.notEqual(events[2].body.p_response_model, events[0].body.p_model);
+  assert.equal(events[2].body.p_cached_prompt_tokens, 128);
+  assert.equal(events[2].body.p_queue_recovery, false);
   assert.equal(events[0].body.p_id, events[2].body.p_id);
+
+  for (const invalidCache of [undefined, -1, 151, '128', 1.5]) {
+    cachedTokens = invalidCache;
+    events.length = 0;
+    await callGroq('Question', { brandId: 'customer-a', channel: 'instagram' });
+    assert.equal(events[2].body.p_total, 170);
+    assert.equal(events[2].body.p_cached_prompt_tokens, null);
+    assert.ok(!JSON.stringify(events[2].body).includes('private'));
+  }
+  cachedTokens = 0;
+  providerModel = 'invalid model name';
+  events.length = 0;
+  await callGroq('Question', { brandId: 'customer-a', channel: 'instagram' });
+  assert.equal(events[2].body.p_cached_prompt_tokens, 0);
+  assert.equal(events[2].body.p_response_model, null);
+  providerModel = undefined;
+  cachedTokens = undefined;
+  events.length = 0;
+  await callGroq('Question', { brandId: 'customer-a', channel: 'instagram' });
+  assert.equal(events[2].body.p_response_model, undefined);
+  assert.equal(events[2].body.p_cached_prompt_tokens, undefined);
+  providerModel = 'openai/gpt-oss-20b-actual';
+  cachedTokens = 128;
 
   events.length = 0;
   providerFails = true;
@@ -103,7 +139,7 @@ global.fetch = async (raw, options = {}) => {
   settlementUnavailable = true;
   assert.equal(await callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }), 'A complete answer.');
   assert.deepEqual(events.map(event => event.kind), ['reserve','groq','settle','queue']);
-  assert.deepEqual(events[2].body, events[3].body);
+  assert.deepEqual({ ...events[2].body, p_queue_recovery: true }, events[3].body);
   events.length = 0;
   providerStatus = 500;
   await assert.rejects(callGroq('Question', { brandId: 'customer-a', channel: 'instagram' }), /HTTP 500/);

@@ -18,7 +18,8 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
       '0067_prevent_trial_wallet_spend.sql',
       '0068_reconcile_unknown_funded_usage.sql',
       '0069_prioritize_released_included_tokens.sql', '20261217184200_record_funded_groq_provider_receipts.sql',
-      '20261217195247_reconcile_stale_funded_ai_usage.sql','20261217214936_recover_funded_groq_receipts.sql']) {
+      '20261217195247_reconcile_stale_funded_ai_usage.sql','20261217214936_recover_funded_groq_receipts.sql',
+      '20261220123624_funded_groq_cost_evidence.sql']) {
       await db.exec(fs.readFileSync(`supabase/migrations/${file}`, 'utf8'));
     }
     await db.exec(`insert into ai_trial_limits(brand_id,enabled,access_mode,starts_at,ends_at,
@@ -133,9 +134,19 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     const exactReceipt = [deferredId,30,12,42,'req_deferralExact','chatcmpl-deferralExact',200];
     const settlement = 'select settle_funded_groq_usage($1,$2,$3,$4,$5,$6,$7) as state';
     const fallback = 'select queue_funded_groq_receipt($1,$2,$3,$4,$5,$6,$7) as state';
+    const storeCostEvidence = 'select record_funded_groq_usage_with_cost_evidence($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) as state';
+    const withCost = [...exactReceipt, 'openai/gpt-oss-20b', 24, false];
+    const readCost = async id => (await db.query('select response_model,cached_prompt_tokens from ai_groq_request_receipts where reservation_id=$1',[id])).rows[0];
+    await assert.rejects(db.query(storeCostEvidence,[...exactReceipt,'openai/gpt-oss-20b',31,false]), /Invalid Groq cost evidence/);
+    await assert.rejects(db.query(storeCostEvidence,[...exactReceipt,'openai/gpt-oss-20b',24,null]), /Invalid Groq cost evidence/);
+    assert.equal(await readCost(deferredId), undefined);
     await dbFailure(true);
-    assert.equal((await db.query(settlement,exactReceipt)).rows[0].state,'settlement_pending');
+    assert.equal((await db.query(storeCostEvidence,withCost)).rows[0].state,'settlement_pending');
+    assert.equal((await db.query(storeCostEvidence,[...withCost.slice(0,9),true])).rows[0].state,'settlement_pending');
     assert.equal((await db.query(fallback,exactReceipt)).rows[0].state,'settlement_pending');
+    await assert.rejects(db.query(storeCostEvidence,[...exactReceipt,'openai/gpt-oss-20b',23,true]), /Conflicting Groq cost evidence/);
+    await assert.rejects(db.query(storeCostEvidence,[...exactReceipt,'different-model',24,true]), /Conflicting Groq cost evidence/);
+    assert.deepEqual(await readCost(deferredId), {response_model:'openai/gpt-oss-20b',cached_prompt_tokens:24});
     const snapshot = async id => (await db.query(`select w.status,e.status as daily_status,p.total_tokens,
       p.settlement_recovery_attempts as attempts,p.next_settlement_attempt_at is not null as queued,
       (select coalesce(sum(amount_subpaise),0)::int from ai_credit_ledger where reservation_id=w.id) as debit
@@ -156,6 +167,8 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     assert.deepEqual(await recover(),{checked:0,recovered:0,pending:0,errors:0});
     assert.equal((await db.query(settlement,exactReceipt)).rows[0].state,'already_settled');
     assert.equal((await db.query(fallback,exactReceipt)).rows[0].state,'already_settled');
+    assert.equal((await db.query(storeCostEvidence,withCost)).rows[0].state,'already_settled');
+    assert.deepEqual(await readCost(deferredId), {response_model:'openai/gpt-oss-20b',cached_prompt_tokens:24});
     assert.deepEqual(await snapshot(deferredId),
       {status:'settled',daily_status:'completed',total_tokens:42,attempts:1,queued:false,debit:-8358});
     assert.deepEqual((await db.query(`select evidence_reference,operator_user_id from ai_usage_reconciliations
@@ -196,6 +209,7 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     await assert.rejects(settleReceipt(held,'req_testOverrun'), /permission denied/);
     await assert.rejects(db.query('select * from ai_groq_request_receipts'), /permission denied/);
     await assert.rejects(db.query(fallback,exactReceipt), /permission denied/);
+    await assert.rejects(db.query(storeCostEvidence,withCost), /permission denied/);
     await assert.rejects(recover(), /permission denied/);
     await assert.rejects(reconcile(stale, 'b', 500, 120, 620), /permission denied/);
     await db.exec('reset role');

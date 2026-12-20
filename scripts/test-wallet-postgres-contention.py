@@ -412,6 +412,36 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
                    f"where reservation_id='{queued}'") == '1:-7960'
         assert sql(f"select count(*) from ai_usage_reconciliations where reservation_id='{queued}' "
                    "and operator_user_id='automated-groq-recovery'") == '1'
+        migration('20261220123624_funded_groq_cost_evidence.sql')
+        correction_fixture('groq-cost-contention')
+        hold('groq-cost-contention', 'widget', 100)
+        cost_receipt = hold('groq-cost-contention', 'instagram', 100)
+        contenders = threading.Barrier(12)
+
+        def submit_cost_evidence(index):
+            cache_count = index % 2
+            contenders.wait(timeout=10)
+            try:
+                result = sql("set lock_timeout='5s'; select "
+                             f"record_funded_groq_usage_with_cost_evidence('{cost_receipt}',25,15,40,"
+                             "'req_costContention','chatcmpl-costContention',200,"
+                             f"'openai/gpt-oss-20b',{cache_count},false)").splitlines()[-1]
+            except subprocess.CalledProcessError as error:
+                if 'Conflicting Groq cost evidence' not in error.stderr:
+                    raise
+                result = 'conflict'
+            return cache_count, result
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            submissions = list(pool.map(submit_cost_evidence, range(12)))
+        cached_tokens, = [count for count, result in submissions if result == 'settled']
+        assert submissions.count((cached_tokens, 'already_settled')) == 5
+        assert submissions.count((1 - cached_tokens, 'conflict')) == 6
+        assert sql("select response_model||':'||cached_prompt_tokens from ai_groq_request_receipts "
+                   f"where reservation_id='{cost_receipt}'") == f'openai/gpt-oss-20b:{cached_tokens}'
+        assert sql(f"select count(*)||':'||sum(amount_subpaise) from ai_credit_ledger "
+                   f"where reservation_id='{cost_receipt}'") == '1:-7960'
+        print('PASS competing Groq cost receipts preserve one evidence record and one exact debit')
         print('PASS twelve competing Groq recovery workers post one debit and one audit record')
         print('PASS concurrent included-first correction, both response orders, recovery, caps, replay and isolation')
 

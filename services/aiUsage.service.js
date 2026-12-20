@@ -92,23 +92,37 @@ async function finishAiCall(reservation, usage, receipt) {
     process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co' &&
     Number.isInteger(receipt?.httpStatus) && receipt.httpStatus >= 200 && receipt.httpStatus <= 599;
   const operation = recordReceipt ? 'settle_funded_groq_usage' : reservation.funded ? 'settle_funded_ai_usage' : 'finish_ai_usage';
-  const body = JSON.stringify({
+  const body = {
     p_id: reservation.id,
     ...(reservation.funded ? { p_prompt: known ? usage.prompt_tokens : null,
       p_completion: known ? usage.completion_tokens : null, p_total: known ? total : null }
       : { p_prompt_tokens: known ? usage.prompt_tokens : null,
         p_completion_tokens: known ? usage.completion_tokens : null, p_total_tokens: known ? total : null }),
     ...(recordReceipt ? { p_request_id: receipt.requestId, p_completion_id: receipt.completionId, p_http_status: receipt.httpStatus } : {})
-  });
-  const request = { method: 'POST', body };
+  };
+  const cachedTokens = usage?.prompt_tokens_details?.cached_tokens;
+  let costEvidence = null;
+  if (recordReceipt && known && receipt.httpStatus === 200 && receipt.completionId) {
+    const cachedPromptTokens = Number.isInteger(cachedTokens) && cachedTokens >= 0 && cachedTokens <= usage.prompt_tokens
+      ? cachedTokens : null;
+    if (receipt.responseModel || cachedPromptTokens !== null) {
+      costEvidence = { p_response_model: receipt.responseModel ?? null, p_cached_prompt_tokens: cachedPromptTokens };
+    }
+  }
+  function persist(queueRecovery) {
+    const rpc = costEvidence ? 'record_funded_groq_usage_with_cost_evidence'
+      : queueRecovery ? 'queue_funded_groq_receipt' : operation;
+    const params = costEvidence ? { ...body, ...costEvidence, p_queue_recovery: queueRecovery } : body;
+    return rest(`rpc/${rpc}`, { method: 'POST', body: JSON.stringify(params) });
+  }
   let result;
   try {
-    result = await rest(`rpc/${operation}`, request);
+    result = await persist(false);
   } catch (error) {
     // A timeout can hide a successful commit. The fallback uses the same
     // receipt and cannot charge again or start another model request.
     if (!recordReceipt || !known || receipt.httpStatus !== 200 || !receipt.completionId) throw error;
-    result = await rest('rpc/queue_funded_groq_receipt', request);
+    result = await persist(true);
   }
   if (result === 'review_required') throw new Error('Groq usage exceeds its funded reservation');
   if (result === 'settlement_review_required') throw new Error('Groq settlement needs manual reconciliation');

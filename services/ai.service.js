@@ -54,7 +54,9 @@ async function postJson(url, payload, options = {}) {
     const receipt = {
       requestId: providerRequestId ?? null,
       completionId: response.ok && typeof data?.id === 'string' && /^chatcmpl-[A-Za-z0-9_-]{6,100}$/.test(data.id) ? data.id : null,
-      httpStatus: response.status
+      httpStatus: response.status,
+      responseModel: response.ok && typeof data?.model === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(data.model)
+        ? data.model : null
     };
     if (!response.ok) {
       const error = new Error(`Groq returned HTTP ${response.status}`);

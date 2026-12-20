@@ -74,7 +74,10 @@ const {PGlite}=require('@electric-sql/pglite');
   const request=async ({id=consentId,brand='a',owner='owner-a',currency='INR',net=50000,total=59000,cap=200000,version='wallet-auto-topup-v1'}={})=>
    (await db.query('select record_wallet_auto_topup_consent($1,$2,$3,$4,10000,$5,$6,1800,$7,$8,$9) as state',
     [id,brand,owner,currency,net,'qa-tax-v1',total,cap,version])).rows[0].state;
-  const acceptedAt=new Date(), expiresAt=new Date(acceptedAt.getTime()+86400000);
+  let acceptedAt, expiresAt;
+  const providerEvidenceFor=async id=>(await db.query(`select date_trunc('second',consented_at) as authorized,
+    date_trunc('second',consented_at)+interval '1 day' as expires
+    from ai_wallet_auto_topup_consents where id=$1`,[id])).rows[0];
   const bind=async ({id=consentId,brand='a',owner='owner-a',currency='INR',token='token_TestWallet',payment='pay_Registration',
     max=59000,authorized=acceptedAt,expires=expiresAt}={})=>
    (await db.query("select bind_verified_wallet_auto_topup_authorization($1,$2,$3,$4,'cust_TestWallet',$5,$6,$7,$8,$9) as state",
@@ -99,6 +102,7 @@ const {PGlite}=require('@electric-sql/pglite');
   await assert.rejects(request({version:null}),/wallet_auto_topup_invalid_consent/);
   await assert.rejects(request({total:50000}),/wallet_auto_topup_consent_mismatch/);
   assert.equal(await request(),'recorded');
+  ({authorized:acceptedAt,expires:expiresAt}=await providerEvidenceFor(consentId));
   await assert.rejects(db.query('update ai_wallet_auto_topup_consents set verified_at=now()'),/permission denied/);
   assert.equal((await consentRows())[0].verified_at,null,'consent alone never authorizes');
   assert.equal(await request(),'already_recorded');
@@ -126,7 +130,8 @@ const {PGlite}=require('@electric-sql/pglite');
   assert.ok((await consentRows())[0].provider_revoked_at);
   await assert.rejects(bind(),/wallet_auto_topup_disabled/);
   assert.equal(await request({id:replacementId}),'recorded');
-  await assert.rejects(bind({id:replacementId,authorized:new Date()}),/duplicate key/);
+  const replacementEvidence=await providerEvidenceFor(replacementId);
+  await assert.rejects(bind({id:replacementId,...replacementEvidence}),/duplicate key/);
   assert.equal(await disable(replacementId),'disabled');
   await assert.rejects(bind({id:replacementId,token:'token_Replacement',payment:'pay_Replacement'}),/wallet_auto_topup_disabled/);
   const snapshots=await consentRows();
