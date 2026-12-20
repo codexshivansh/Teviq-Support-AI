@@ -12,9 +12,9 @@ values ('3bb5bd23-7efd-4d5d-9e10-5c0c3a901a71', 'qa-downgrade-email', 'qa-downgr
    'growth-test-v1', 'email-growth-plan', 319900, 'INR', '["widget"]', 30, 30000, 'test',
    'email-predecessor-mandate', now() - interval '43 days', now() - interval '40 days', now() - interval '43 days');
 insert into public.billing_subscription_payments
-  (payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id)
+  (payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id, provider_paid_at)
 values ('qa-downgrade-email-payment', 'qa-downgrade-email-invoice', '3bb5bd23-7efd-4d5d-9e10-5c0c3a901a71',
-   now() - interval '40 days', now() + interval '1 day', 319900, 'email-predecessor-mandate');
+   now() - interval '40 days', now() + interval '1 day', 319900, 'email-predecessor-mandate', now() - interval '40 days');
 update public.billing_subscriptions set paid_until = now() + interval '1 day'
 where brand_id = 'qa-downgrade-email';
 

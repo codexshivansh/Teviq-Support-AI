@@ -16,6 +16,7 @@ declare
   subscription_id uuid := gen_random_uuid();
   other_subscription_id uuid := gen_random_uuid();
   started_at timestamptz := now()-interval '90 days';
+  first_charge_at timestamptz := started_at+interval '72 hours';
   expected jsonb := jsonb_build_object('brandId',brand,'currency','INR',
     'chargesPaise','90000','refundsPaise','105000','netPostedPaise','-15000');
   payload jsonb;
@@ -43,15 +44,15 @@ begin
     amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,
     trial_started_at,trial_ends_at,access_started_at
   ) values (subscription_id,brand,brand||'-payer','starter-test-v1','fixture-plan',brand||'-mandate',
-    99900,'INR','["widget"]',30,30000,'fixture',started_at,started_at+interval '72 hours',started_at),
+    99900,'INR','["widget"]',30,30000,'fixture',started_at,first_charge_at,started_at),
     (other_subscription_id,other_brand,other_brand||'-payer','starter-test-v1','fixture-plan',other_brand||'-mandate',
-    99900,'INR','["widget"]',30,30000,'fixture',started_at,started_at+interval '72 hours',started_at);
+    99900,'INR','["widget"]',30,30000,'fixture',started_at,first_charge_at,started_at);
   insert into public.billing_subscription_payments (payment_id,invoice_id,subscription_id,
-    period_start,period_end,amount_paise,provider_subscription_id,created_at)
+    period_start,period_end,amount_paise,provider_subscription_id,provider_paid_at,created_at)
   values (brand||'-older-pay',brand||'-older-invoice',subscription_id,
-      started_at+interval '72 hours',now()-interval '52 days',120000,brand||'-mandate',now()-interval '52 days'),
+      first_charge_at,now()-interval '52 days',120000,brand||'-mandate',first_charge_at,now()-interval '52 days'),
     (other_brand||'-payment',other_brand||'-invoice',other_subscription_id,
-      started_at+interval '72 hours',now()-interval '52 days',99900,other_brand||'-mandate',now()-interval '2 days');
+      first_charge_at,now()-interval '52 days',99900,other_brand||'-mandate',first_charge_at,now()-interval '2 days');
   update public.billing_subscriptions set paid_until=now()-interval '52 days' where id=fixture.subscription_id;
   insert into public.billing_subscription_payments (payment_id,invoice_id,subscription_id,
     period_start,period_end,amount_paise,provider_subscription_id,created_at)

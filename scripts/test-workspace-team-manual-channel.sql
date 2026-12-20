@@ -21,9 +21,9 @@ end $$;
 reset role;
 
 insert into public.billing_subscription_payments (
-  payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id
+  payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id, provider_paid_at
 ) values ('team-manual-payment', 'team-manual-invoice', '8bbfee5c-8804-41c5-9f5a-0f304ee806c0',
-  now() - interval '33 days', now() - interval '3 days', 249900, 'team-test-mandate');
+  now() - interval '33 days', now() - interval '3 days', 249900, 'team-test-mandate', now() - interval '33 days');
 update public.billing_subscriptions set paid_until = now() - interval '3 days'
 where brand_id = 'team-expired-paid';
 insert into public.ai_usage_cycles (

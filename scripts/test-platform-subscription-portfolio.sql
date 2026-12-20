@@ -40,9 +40,9 @@ begin
     moment-interval '1 minute',n=2
   from generate_series(1,7)n cross join lateral (select array[99900,249900,319900,99900,99900,999000,999000] as amounts) a;
   insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,
-    amount_paise,provider_subscription_id,created_at)
+    amount_paise,provider_subscription_id,provider_paid_at,created_at)
   select owner_user_id||'pay',owner_user_id||'invoice',id,trial_ends_at,trial_ends_at+interval '30 days',
-    case when brand_id=prefix||'m3' then 249900 else amount_paise end,provider_subscription_id,
+    case when brand_id=prefix||'m3' then 249900 else amount_paise end,provider_subscription_id,trial_ends_at,
     case when brand_id=prefix||'m5' then moment+interval '1 day' else trial_ends_at end
   from public.billing_subscriptions where brand_id like prefix||'%';
   update public.billing_subscriptions set paid_until=trial_ends_at+interval '30 days'

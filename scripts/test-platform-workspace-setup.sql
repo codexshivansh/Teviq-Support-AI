@@ -110,9 +110,9 @@ begin
     raise exception 'Setup without a verified paid period exposed a misleading state';
   end if;
   insert into public.billing_subscription_payments
-    (payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+    (payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id,provider_paid_at)
   values ('fixture-private-payment','fixture-private-invoice','504abb25-9509-44c6-a348-97c30f56e373',
-    now()-interval '30 days',now()-interval '1 day',99900,'fixture-private-mandate');
+    now()-interval '30 days',now()-interval '1 day',99900,'fixture-private-mandate',now()-interval '30 days');
   update public.billing_subscriptions set paid_until=now()-interval '1 day'
   where id='504abb25-9509-44c6-a348-97c30f56e373';
   if public.read_platform_workspace_setup_status('platform-setup-operations','platform-setup-assigned')->>'subscriptionSupport'

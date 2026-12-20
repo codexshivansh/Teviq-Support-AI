@@ -165,6 +165,12 @@ insert into public.platform_team_members (
   ('transfer-recipient', 'technical_admin', 'active', 'fixture', 'fixture', now()),
   ('transfer-outsider', 'support_staff', 'active', 'fixture', 'fixture', now());
 
+do $$
+begin
+  perform set_config('teviq.test_owner_count_before_transfer',
+    (select count(*)::text from public.platform_team_members where role = 'platform_owner' and status = 'active'), true);
+end $$;
+
 set local role service_role;
 do $$
 declare
@@ -205,7 +211,8 @@ end $$;
 reset role;
 do $$
 begin
-  if (select count(*) from public.platform_team_members where role = 'platform_owner' and status = 'active') <> 2
+  if (select count(*)::text from public.platform_team_members where role = 'platform_owner' and status = 'active')
+       is distinct from current_setting('teviq.test_owner_count_before_transfer')
      or (select count(*) from public.platform_team_member_audit where actor_user_id = 'transfer-recipient') <> 2 then
     raise exception 'Transfer must preserve owner count and audit exactly two changes';
   end if;

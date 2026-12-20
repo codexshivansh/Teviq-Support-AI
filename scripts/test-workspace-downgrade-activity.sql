@@ -13,9 +13,9 @@ values ('0520c8fb-208d-4460-a204-53179f9c67a1', 'seat-notice', 'notice-owner',
   null, 'seat-test-mandate', now() - interval '43 days', now() - interval '40 days', now() - interval '43 days');
 
 insert into public.billing_subscription_payments
-  (payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id)
+  (payment_id, invoice_id, subscription_id, period_start, period_end, amount_paise, provider_subscription_id, provider_paid_at)
 values ('seat-predecessor', 'seat-predecessor-invoice', '0520c8fb-208d-4460-a204-53179f9c67a1',
-  now() - interval '40 days', now() + interval '1 day', 319900, 'seat-test-mandate');
+  now() - interval '40 days', now() + interval '1 day', 319900, 'seat-test-mandate', now() - interval '40 days');
 
 update public.billing_subscriptions set paid_until = now() + interval '1 day'
 where brand_id = 'seat-notice';
