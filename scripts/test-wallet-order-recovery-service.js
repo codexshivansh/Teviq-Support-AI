@@ -13,6 +13,8 @@ let attached = 0;
 let remote = {id:'order_fixture',receipt:id,amount:11800,currency:'INR',status:'created'};
 let row = {id,brand_id:'brand-a',owner_user_id:'owner-a',status:'intent',
   provider_order_id:null,total_paise:11800,currency:'INR',review_required:false};
+let platformOwner = true;
+const platformWrites = [];
 const db = {
   from(table) {
     assert.equal(table,'ai_wallet_recharges');
@@ -23,8 +25,17 @@ const db = {
     return query;
   },
   async rpc(name,args) {
-    assert.equal(name,'attach_verified_wallet_order');
     assert.equal(args.p_operator,'admin-a');
+    if(name.endsWith('_as_platform_owner')){
+      platformWrites.push(name);
+      if(!platformOwner)return {data:'platform_owner_required',error:null};
+      if(name==='close_uncredited_wallet_recharge_refund_as_platform_owner'){
+        assert.equal(args.p_refund_ids,null);
+        row={...row,review_required:true,review_reason:'uncredited_refund_pending'};
+        return {data:'incomplete_processed_refunds',error:null};
+      }
+    }
+    assert.ok(['attach_verified_wallet_order','attach_verified_wallet_order_as_platform_owner'].includes(name));
     attached++;
     row={...row,status:'order_created',provider_order_id:args.p_order};
     return {data:'attached',error:null};
@@ -59,5 +70,57 @@ const deps={db,gateway:{order:async()=>remote,findOrdersByReceipt:async receipt=
   const discovered=await recoverByReceipt({rechargeId:id,operatorUserId:'admin-a'},deps);
   assert.equal(discovered.recharge.provider_order_id,'order_fixture');
   assert.equal(attached,2);
-  console.log('PASS wallet recovery service: rejects invalid receipt/amount before audited attach');
+
+  const platformInput={...input,requirePlatformOwner:true};
+  row={...row,status:'intent',provider_order_id:null};
+  deps.gateway.order=async()=>{
+    platformOwner=false;
+    return remote;
+  };
+  await assert.rejects(recoverByReceipt(platformInput,deps),/platform_owner_required/);
+  assert.equal(row.status,'intent');
+  assert.equal(attached,2);
+  assert.deepEqual(platformWrites.splice(0),['attach_verified_wallet_order_as_platform_owner']);
+
+  remote={...remote,status:'paid',attempts:1,amount_paid:11800,amount_due:0};
+  const captured={id:'pay_fixture',order_id:remote.id,status:'captured',captured:true,
+    amount:11800,currency:'INR',amount_refunded:0,refund_status:null};
+  deps.gateway.order=async()=>remote;
+  deps.gateway.paymentsForOrder=async()=>[captured];
+  deps.gateway.payment=async()=>{
+    platformOwner=false;
+    return captured;
+  };
+  platformOwner=true;
+  await assert.rejects(recover(platformInput,deps),/platform_owner_required/);
+  assert.equal(row.status,'order_created');
+  assert.deepEqual(platformWrites.splice(0),[
+    'attach_verified_wallet_order_as_platform_owner','post_verified_wallet_recharge_as_platform_owner'
+  ]);
+
+  deps.gateway.payment=async()=>{
+    platformOwner=false;
+    return {...captured,amount:10000};
+  };
+  platformOwner=true;
+  await assert.rejects(recover(platformInput,deps),/platform_owner_required/);
+  assert.equal(row.review_required,false);
+  assert.deepEqual(platformWrites.splice(0),[
+    'attach_verified_wallet_order_as_platform_owner','mark_wallet_recharge_recovery_review_as_platform_owner'
+  ]);
+
+  deps.gateway.payment=async()=>({...captured,status:'refunded',refund_status:'full',amount_refunded:11800});
+  deps.gateway.refundsForPayment=async()=>{
+    platformOwner=false;
+    return [{id:'rfnd_fixture',status:'processed',payment_id:captured.id,amount:11800,currency:'INR'}];
+  };
+  platformOwner=true;
+  await assert.rejects(recover(platformInput,deps),/platform_owner_required/);
+  assert.equal(row.status,'order_created');
+  assert.equal(row.review_reason,'uncredited_refund_pending');
+  assert.deepEqual(platformWrites.splice(0),[
+    'attach_verified_wallet_order_as_platform_owner','close_uncredited_wallet_recharge_refund_as_platform_owner',
+    'close_uncredited_wallet_recharge_refund_as_platform_owner'
+  ]);
+  console.log('PASS wallet recovery service: verified order evidence, guarded writes and revocation during provider reads');
 })().catch(error=>{console.error(error);process.exitCode=1});

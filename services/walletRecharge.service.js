@@ -37,18 +37,31 @@ function dependencies(){
   gateway:createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET})};
 }
 async function result(query){const {data,error}=await query;if(error)throw error;return data;}
-async function requireReview(db,row,reason){
- await result(db.from('ai_wallet_recharges').update({review_required:true,
-  review_reason:reason,updated_at:new Date().toISOString()}).eq('id',row.id).eq('status',row.status).eq('review_required',false));
+async function rechargeMutation(db,operation,args,platformOperatorUserId){
+ if(platformOperatorUserId==null)return result(db.rpc(operation,args));
+ const state=await result(db.rpc(operation+'_as_platform_owner',{...args,p_operator:platformOperatorUserId}));
+ if(state==='platform_owner_required')throw new Error(state);
+ return state;
+}
+async function requireReview(db,row,reason,platformOperatorUserId){
+ if(platformOperatorUserId==null){
+  await result(db.from('ai_wallet_recharges').update({review_required:true,
+   review_reason:reason,updated_at:new Date().toISOString()}).eq('id',row.id).eq('status',row.status).eq('review_required',false));
+ }else{
+  await rechargeMutation(db,'mark_wallet_recharge_recovery_review',{
+   p_recharge:row.id,p_brand:row.brand_id,p_status:row.status,p_reason:reason
+  },platformOperatorUserId);
+ }
  throw new Error('recharge_requires_review');
 }
 function canInspectRefund(row){
  return row.status==='order_created' && REFUND_REVIEW_REASONS.has(row.review_reason);
 }
-async function closeRefundedRecharge(row,payment,{db,gateway}){
+async function closeRefundedRecharge(row,payment,{db,gateway},platformOperatorUserId){
  const identity={p_recharge:row.id,p_brand:row.brand_id,p_order:row.provider_order_id,
   p_payment:payment.id,p_gross:payment.amount,p_currency:payment.currency};
- const save=refunds=>result(db.rpc('close_uncredited_wallet_recharge_refund',{...identity,...refunds}));
+ const save=refunds=>rechargeMutation(db,'close_uncredited_wallet_recharge_refund',
+  {...identity,...refunds},platformOperatorUserId);
  let state=await save({p_refund_ids:null,p_refund_paise:null});
  if(state==='incomplete_processed_refunds'){
   const refunds=fullProcessedRefundArgs(await gateway.refundsForPayment(payment.id),payment);
@@ -120,10 +133,10 @@ async function create({brandId,userId,netPaise,expectedTotalPaise,expectedTaxBps
   status:'order_created',updated_at:new Date().toISOString()}).eq('id',id).eq('status','intent').select('*').single());
  return saved;
 }
-async function refresh({brandId,userId,rechargeId,expectedPaymentId},deps=dependencies()){
+async function refresh({brandId,userId,rechargeId,expectedPaymentId,platformOperatorUserId},deps=dependencies()){
  const row=await result(deps.db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
   .eq('brand_id',brandId).eq('owner_user_id',userId).maybeSingle());
- return reconcileRecharge(row,expectedPaymentId,deps);
+ return reconcileRecharge(row,expectedPaymentId,deps,platformOperatorUserId);
 }
 async function refreshForWorkspaceOwner({brandId,userId,rechargeId},deps=dependencies()){
  const row=await result(deps.db.from('ai_wallet_recharges')
@@ -132,7 +145,7 @@ async function refreshForWorkspaceOwner({brandId,userId,rechargeId},deps=depende
   .eq('workspace.claim.owner_user_id',userId).maybeSingle());
  return reconcileRecharge(row,null,deps);
 }
-async function reconcileRecharge(row,expectedPaymentId,{db,gateway}){
+async function reconcileRecharge(row,expectedPaymentId,{db,gateway},platformOperatorUserId){
  if(expectedPaymentId!=null&&!PAYMENT_ID.test(expectedPaymentId))throw new Error('invalid_recharge_payment_id');
  if(!row)throw new Error('recharge_not_found');
  if(row.review_required && !canInspectRefund(row) && row.status!=='refunded')throw new Error('recharge_requires_review');
@@ -142,18 +155,19 @@ async function reconcileRecharge(row,expectedPaymentId,{db,gateway}){
  }
  if(!['order_created','paid'].includes(row.status)||!row.provider_order_id)
   throw new Error('recharge_creation_requires_review');
+ const holdForReview=reason=>requireReview(db,row,reason,platformOperatorUserId);
  const [remote,payments]=await Promise.all([gateway.order(row.provider_order_id),
   gateway.paymentsForOrder(row.provider_order_id)]);
  if(remote.id!==row.provider_order_id||remote.receipt!==row.id||
     remote.amount!==row.total_paise||remote.currency!==row.currency||
     !['created','attempted','paid'].includes(remote.status))
-  await requireReview(db,row,'provider_order_mismatch');
+  await holdForReview('provider_order_mismatch');
  const attemptIds=new Set(payments.map(payment=>payment?.id));
  if(attemptIds.size!==payments.length||payments.some(payment=>!PAYMENT_ID.test(payment?.id||'')||
     payment.order_id!==row.provider_order_id||!PAYMENT_STATES.has(payment.status)))
-  await requireReview(db,row,'provider_payment_attempt_mismatch');
+  await holdForReview('provider_payment_attempt_mismatch');
  const captured=payments.filter(payment=>['captured','refunded'].includes(payment.status));
- if(captured.length>1)await requireReview(db,row,'duplicate_captured_payments');
+ if(captured.length>1)await holdForReview('duplicate_captured_payments');
  if(remote.attempts!==payments.length||payments.some(payment=>['created','authorized'].includes(payment.status)))
   throw new Error('recharge_payment_verification_pending');
  if(captured.length===0){
@@ -163,32 +177,33 @@ async function reconcileRecharge(row,expectedPaymentId,{db,gateway}){
  }
  if(remote.status!=='paid')throw new Error('recharge_payment_verification_pending');
  if(remote.amount_paid!==row.total_paise||remote.amount_due!==0)
-  await requireReview(db,row,'provider_order_mismatch');
+  await holdForReview('provider_order_mismatch');
  const candidate=captured[0];
  if(expectedPaymentId!=null&&expectedPaymentId!==candidate.id)
   throw new Error('recharge_payment_verification_pending');
  if(candidate.amount!==row.total_paise||candidate.currency!==row.currency)
-  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+  await holdForReview('captured_payment_mismatch_or_refund');
 
  // The collection locates the capture. Independently fetch the payment,
  // since a stale order snapshot can remain paid after an adjustment.
  const payment=await gateway.payment(candidate.id);
  if(payment?.id!==candidate.id||payment.order_id!==row.provider_order_id||
     payment.amount!==row.total_paise||payment.currency!==row.currency)
-  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+  await holdForReview('captured_payment_mismatch_or_refund');
  if(row.status==='order_created' && payment.status==='refunded' && payment.refund_status==='full' &&
-    payment.amount_refunded===payment.amount)return closeRefundedRecharge(row,payment,{db,gateway});
+    payment.amount_refunded===payment.amount)
+  return closeRefundedRecharge(row,payment,{db,gateway},platformOperatorUserId);
  if(candidate.status==='refunded'||candidate.amount_refunded!==0||payment.amount_refunded!==0||payment.refund_status!==null)
-  await requireReview(db,row,'captured_payment_mismatch_or_refund');
+  await holdForReview('captured_payment_mismatch_or_refund');
  if(row.review_required)throw new Error('recharge_requires_review');
  if(payment.status!=='captured'||payment.captured!==true)
   throw new Error('recharge_payment_verification_pending');
  if(row.status==='paid'){
-  if(row.provider_payment_id!==payment.id)await requireReview(db,row,'payment_identity_changed');
+  if(row.provider_payment_id!==payment.id)await holdForReview('payment_identity_changed');
   return row;
  }
- await result(db.rpc('post_verified_wallet_recharge',{p_recharge:row.id,p_brand:row.brand_id,
-  p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency}));
+ await rechargeMutation(db,'post_verified_wallet_recharge',{p_recharge:row.id,p_brand:row.brand_id,
+  p_order:remote.id,p_payment:payment.id,p_amount:payment.amount,p_currency:payment.currency},platformOperatorUserId);
  return result(db.from('ai_wallet_recharges').select('*').eq('id',row.id).single());
 }
 async function reconcileOpenRecharge(deps){

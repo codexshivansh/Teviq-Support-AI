@@ -130,14 +130,17 @@ router.post('/wallet-recharge-issues/:rechargeId/reverse-full-refund', asyncHand
   return res.json({ status });
 }));
 router.post('/wallet-recharge-issues/:rechargeId/recover-order', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'no-store');
   if (!require('../services/walletRecharge.service').enabled())
     return res.status(503).json({error:'wallet_recharge_unavailable'});
   try {
     const {recover} = require('../services/walletOrderRecovery.service');
     return res.json(await recover({rechargeId:req.params.rechargeId,
-      orderId:req.body?.orderId,operatorUserId:req.auth.userId}));
+      orderId:req.body?.orderId,operatorUserId:req.auth.userId,
+      requirePlatformOwner:req.platformTeamRole==='platform_owner'}));
   } catch (error) {
     if (error.message === 'invalid_recovery_request') return res.sendStatus(400);
+    if (error.message === 'platform_owner_required') return res.status(403).json({error:error.message});
     if (error.message === 'recharge_not_found') return res.sendStatus(404);
     if (['recharge_requires_review','recharge_recovery_conflict','provider_order_mismatch'].includes(error.message))
       return res.status(409).json({error:error.message});
@@ -145,14 +148,16 @@ router.post('/wallet-recharge-issues/:rechargeId/recover-order', asyncHandler(as
   }
 }));
 router.post('/wallet-recharge-issues/:rechargeId/find-order', asyncHandler(async (req,res)=>{
+  res.set('Cache-Control', 'no-store');
   if (!require('../services/walletRecharge.service').enabled())
     return res.status(503).json({error:'wallet_recharge_unavailable'});
   try {
     const {recoverByReceipt}=require('../services/walletOrderRecovery.service');
     return res.json(await recoverByReceipt({rechargeId:req.params.rechargeId,
-      operatorUserId:req.auth.userId}));
+      operatorUserId:req.auth.userId,requirePlatformOwner:req.platformTeamRole==='platform_owner'}));
   }catch(error){
     if(error.message==='invalid_recovery_request')return res.sendStatus(400);
+    if(error.message==='platform_owner_required')return res.status(403).json({error:error.message});
     if(error.message==='recharge_not_found')return res.sendStatus(404);
     if(['recharge_requires_review','recharge_recovery_conflict',
       'provider_order_not_found','multiple_provider_orders_require_review'].includes(error.message))

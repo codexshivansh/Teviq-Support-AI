@@ -760,6 +760,12 @@ Guarded dashboard `10d4731` and hosted Render `78b68a7` verified the normal Bill
 
 Migration `20261220022302` checks active Platform Owner authority inside each manual wallet refund transaction. The verified refund evidence write, reversal and missing-evidence recovery acquire a shared membership lock before calling the existing ledger functions. The staged two-session check held an uncommitted suspension and confirmed that a concurrent refund request waited, then received a denial after suspension committed. Native rollback verified that denied writes preserve the balance and existing evidence, and that authorized recovery reverses the exact original credit once with actor attribution. Billing and Team regressions passed with synthetic provider evidence.
 
+Render staging `7dd776b` and canonical Preview `dpl_2T49pYC2gJ7bHDiGQiFRaS6E8mgo` passed the pinned Platform Owner transfer and Billing Review scenario with fresh Clerk Development MFA. The previous Owner's same session lost all three queue reads after transfer, and the browser concealed the open Billing Review. All 53 isolated Team SQL fixtures passed. Synthetic records and temporary authenticators were removed, and both QA accounts signed out.
+
+### Manual wallet order recovery after Platform revocation
+
+Migration `20261220023213` protects order attachment, captured-credit posting, review holds and refunds before credit. Each manual write checks current Platform Owner authority under a membership lock. Both direct order recovery and receipt lookup carry the authenticated operator through to settlement. The denial returns HTTP 403. Isolated rollback and service tests cover revocation during provider reads, exact credit and audit replay, preservation of a review hold after revocation, and independent verified reconciliation. The tests use synthetic payment evidence.
+
 ### AI Playground access and session revocation
 
 Render staging `c10250d` binds a test conversation to its workspace, operator and Clerk session. The route checks the current operational Owner or Admin role before generation and again before returning the result. The existing funded usage rules govern admitted requests. Guarded dashboard `cc279c8` revalidates access on tab return and every 30 seconds while visible. Tab changes clear the diagnostic conversation. A failed access check clears private data and offers a retry.
