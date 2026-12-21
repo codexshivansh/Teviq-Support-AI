@@ -24,7 +24,8 @@ begin
 
   if public.record_regional_subscription_charge_receipt(brand,subscription_id,plan_id,'pay_PendingRegional',
     'inv_PendingRegional','USD',2099,'evt_PendingRegional',repeat('c',64))->>'status' is distinct from 'ready'
-    or public.read_regional_subscription_charge_delivery(brand,subscription_id,plan_id,'pay_PendingRegional',
+  then raise exception 'Expected the signed intake to record a pending receipt'; end if;
+  if public.read_regional_subscription_charge_delivery(brand,subscription_id,plan_id,'pay_PendingRegional',
       'inv_PendingRegional','USD',2099) is distinct from 'regional_receipt_recorded'
     or exists (select from teviq_billing_private.regional_paid_cycles where payment_id='pay_PendingRegional')
   then raise exception 'A durable receipt did not safely acknowledge legacy delivery'; end if;
