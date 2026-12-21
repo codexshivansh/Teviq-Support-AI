@@ -73,7 +73,7 @@ async function postReviewedRegionalRechargeCapture(input, { db, gateway, authori
   } catch {
     throw new Error('regional_reconciliation_posting_unconfirmed');
   }
-  const { data, error } = result;
+  const { data, error } = result ?? {};
   if (error || !['posted', 'already_posted', 'operator_unavailable', 'review_unavailable', 'review_mismatch',
     'capture_mismatch', 'capture_receipt_required', 'adjustment_review_required', 'capture_timing_review_required',
     'payment_conflict'].includes(data)) throw new Error('regional_reconciliation_posting_unconfirmed');
