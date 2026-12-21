@@ -38,6 +38,37 @@ async function run() {
     { brandId: 'teviq', type: 'faq', search: 'pricing' },
     { brandId: 'teviq', type: 'faq', search: 'pricing' }
   ]);
+  calls.length = 0;
+  const stagingDb = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging',
+    SUPABASE_URL: stagingDb,
+    ISOLATED_TEST_SUPABASE_URL: stagingDb,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co',
+    CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+    REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED: 'true'
+  };
+  const question = { brandId: 'teviq', message: 'What is the regional credit pricing?', language: 'english', env };
+  const preview = await resolveStructuredFaq(question);
+  assert.match(preview.answer, /India: ₹999\/month with 1,000 monthly credits\. ₹200 per extra 1,000 credits\./);
+  assert.match(preview.answer, /Supported international markets: \$19\.99\/month with 1,000 monthly credits\. \$3\.99 per extra 1,000 credits\./);
+  assert.match(preview.answer, /1,000 tokens\. Includes Website, WhatsApp and Instagram/);
+  assert.match(preview.answer, /Taxes and external messaging fees may apply/);
+  assert.match(preview.answer, /within 6 hours for at least 72 hours.*78 hours after setup/);
+  assert.match(preview.answer, /Regional checkout and recharge are unavailable here.*Existing subscriptions retain their terms/);
+  assert.equal(calls.length, 0, 'The approved preview should not select a historical pricing row');
+
+  for (const query of [
+    { ...question, brandId: 'other-workspace' },
+    { ...question, message: 'What does my existing India plan cost?' },
+    { ...question, message: 'What does Teviq cost?' },
+    { ...question, env: { ...env, NODE_ENV: 'production' } },
+    { ...question, env: { ...env, REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED: 'false' } },
+    { ...question, env: { ...env, SUPABASE_URL: env.PRODUCTION_SUPABASE_URL } }
+  ]) {
+    assert.equal((await resolveStructuredFaq(query)).answer, 'English pricing answer');
+  }
+  assert.equal(calls.length, 6, 'Outside the preview scope the existing pricing lookup still applies');
   console.log('PASS structured pricing FAQ answers are deterministic across English and Hinglish queries');
 }
 

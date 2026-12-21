@@ -1,10 +1,16 @@
 const structuredKnowledge = require("../knowledge/structuredKnowledge.service");
+const { isTeviqSalesBrand } = require("./teviqSalesScope.service");
+const { regionalCreditOffersPreview, unitsPerCredit } = require("./creditBillingCatalog.service");
+const { FULL_TRIAL_MS, AUTHORIZATION_WINDOW_MS } = require("./subscriptionBilling.service");
 
 const PRICING_QUERY_PATTERN =
   /\b(?:pricings?|prices?|cost|costing|plans?|charges?|rate|kitna|kitne|kya price|how much)\b/i;
 
 const TEAM_SEAT_QUERY_PATTERN =
   /\b(?:seats?|teammates?|team members?)\b|(?:सीट|टीम सदस्य)/iu;
+
+const REGIONAL_QUERY_PATTERN = /\b(?:regional|international|india|indian|inr|usd|u\.s\. dollars?|us dollars?)\b/i;
+const EXISTING_PLAN_QUERY_PATTERN = /\b(?:starter|standard|growth|legacy|existing|my plan|my subscription)\b/i;
 
 function isPricingQuestion(message) {
   const text = String(message || "");
@@ -32,8 +38,41 @@ function pricingScore(faq) {
   return score;
 }
 
-async function resolveStructuredFaq({ brandId, message, language }) {
+function regionalPreviewFaq(message, env) {
+  if (!REGIONAL_QUERY_PATTERN.test(message) || EXISTING_PLAN_QUERY_PATTERN.test(message)) return null;
+  const offers = regionalCreditOffersPreview(env);
+  if (!offers) return null;
+
+  const offersText = offers.map(offer => {
+    const india = offer.market === "india";
+    const label = india ? "India" : "Supported international markets";
+    const format = amountMinor => new Intl.NumberFormat(india ? "en-IN" : "en-US", {
+      currency: offer.currency, style: "currency", minimumFractionDigits: amountMinor % 100 === 0 ? 0 : 2
+    }).format(amountMinor / 100);
+    return `${label}: ${format(offer.amountMinor)}/month with ${offer.monthlyCredits.toLocaleString("en-US")} monthly credits. ${format(offer.recharge.amountMinor)} per extra ${offer.recharge.priceQuantity.toLocaleString("en-US")} credits.`;
+  });
+  const hourMs = 60 * 60 * 1000;
+  const authHours = AUTHORIZATION_WINDOW_MS / hourMs;
+  const trialHours = FULL_TRIAL_MS / hourMs;
+  return {
+    question: "What does the regional Teviq pricing preview show?",
+    answer: [
+      "Staging preview only. Regional checkout and recharge are unavailable here.",
+      ...offersText,
+      `Each credit represents ${unitsPerCredit.toLocaleString("en-US")} tokens. Includes Website, WhatsApp and Instagram. Taxes and external messaging fees may apply.`,
+      `Verified businesses authorize AutoPay within ${authHours} hours for at least ${trialHours} hours of trial access. First debit scheduled ${authHours + trialHours} hours after setup.`,
+      "Existing subscriptions retain their terms."
+    ].join(" ")
+  };
+}
+
+async function resolveStructuredFaq({ brandId, message, language, env = process.env }) {
   if (!brandId || !isPricingQuestion(message)) return null;
+
+  if (isTeviqSalesBrand(brandId)) {
+    const preview = regionalPreviewFaq(message, env);
+    if (preview) return preview;
+  }
 
   const faqs = await structuredKnowledge.listItems({ brandId, type: "faq", search: "pricing" });
   const pricingFaqs = faqs
