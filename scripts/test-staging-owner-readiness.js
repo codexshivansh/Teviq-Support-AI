@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { checkStagingOwnerReadiness } = require("./check-staging-owner-readiness");
 const { provisionStagingOwner } = require("./provision-staging-platform-owner");
 const { provisionOfficialWorkspace } = require("./provision-staging-official-workspace");
+const { bindStagingBusiness } = require("./bind-staging-verified-business");
 
 const ownerId = "user_OwnerReadinessFixture";
 const primaryEmail = "owner@example.invalid";
@@ -140,6 +141,44 @@ async function verifyOfficialWorkspaceGuards() {
   assert.equal(await provisionOfficialWorkspace(outcome("already-provisioned")), "already-provisioned");
 }
 
+async function verifyBusinessBindingGuards() {
+  const statements = [];
+  const input = {
+    env: { ...env, DATABASE_URL: "postgresql://postgres:fixture@db.eqhuiejxacgjmgrbubgw.supabase.co/postgres" },
+    operatorId: ownerId, primaryEmail, caFile: __filename,
+    brand: "teviq-billing-qa-a9c5e7310001", workspaceOwnerId: "user_CustomerFixture",
+    businessId: "a6eb8c39-9249-4f0e-82cd-aed25d78f180", approvalRef: "teviq-fixture-approval",
+    preflight: async ({ ownerId: subject, primaryEmail: email }) => {
+      assert.equal(subject, ownerId);
+      assert.equal(email, primaryEmail);
+      return { mfaEnrolled: true };
+    },
+    run: (command, args, options) => {
+      assert.equal(command, "psql");
+      assert.ok(args.includes("ON_ERROR_STOP=1"));
+      assert.equal(options.env.PGSSLMODE, "verify-full");
+      assert.equal(options.env.TEVIQ_BOOTSTRAP_OWNER, input.operatorId);
+      assert.equal(options.env.TEVIQ_BUSINESS_WORKSPACE_OWNER, input.workspaceOwnerId);
+      assert.equal(options.env.TEVIQ_VERIFIED_BUSINESS, input.businessId);
+      assert.equal(options.env.TEVIQ_BUSINESS_APPROVAL, input.approvalRef);
+      assert.ok(!options.input.includes(primaryEmail));
+      statements.push(options.input.trimEnd().split("\n").at(-1));
+      return { status: 0, stdout: "bound\n" };
+    }
+  };
+  assert.equal(await bindStagingBusiness(input), "rehearsal_rolled_back");
+  assert.equal(await bindStagingBusiness({ ...input, apply: true }), "bound");
+  assert.deepEqual(statements, ["rollback;", "commit;"]);
+  const skipDatabase = () => assert.fail("This binding must fail before running psql.");
+  await assert.rejects(bindStagingBusiness({ ...input, brand: "teviq", run: skipDatabase }), /approved QA workspace/);
+  await assert.rejects(bindStagingBusiness({ ...input, approvalRef: primaryEmail, run: skipDatabase }), /opaque approval/);
+  await assert.rejects(bindStagingBusiness({ ...input, preflight: async () => ({ mfaEnrolled: false }),
+    run: skipDatabase }), /enroll MFA/);
+  await assert.rejects(bindStagingBusiness({ ...input, run: () => ({ status: 0, stdout: "approval_conflict" }) }),
+    /recorded for a different workspace/);
+  assert.equal(await bindStagingBusiness({ ...input, run: () => ({ status: 0, stdout: "already_bound" }) }), "already_bound");
+}
+
 async function main() {
   const ready = fixture({ workspace: [{ id: "teviq" }], claim: [{ owner_user_id: ownerId }],
     membership: [{ role: "platform_owner", status: "active" }] });
@@ -171,6 +210,7 @@ async function main() {
   assert.deepEqual(wrongEnvironment.requests, []);
   await verifyProvisioningGuards();
   await verifyOfficialWorkspaceGuards();
+  await verifyBusinessBindingGuards();
   console.log("PASS staging Platform Owner and official Workspace Owner guards, rehearsal, exact retry and approved apply.");
   console.log("PASS staging owner readiness validates exact verified primary email, MFA, workspace claim and isolation through read-only calls.");
 }
