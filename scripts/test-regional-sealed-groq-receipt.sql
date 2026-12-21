@@ -9,6 +9,10 @@ declare
   lease timestamptz;
   claimed jsonb;
   attempt uuid;
+  paid_cycle teviq_billing_private.regional_paid_cycles%rowtype;
+  admitted_day date;
+  daily_calls integer;
+  daily_tokens integer;
 begin
   if has_function_privilege('service_role','teviq_billing_private.claim_regional_groq_dispatch(text,uuid,uuid)','execute')
     or has_function_privilege('authenticated',
@@ -35,6 +39,25 @@ begin
   then raise exception 'An expired lease authorized a new dispatch'; end if;
   update public.channel_message_inbox set lease_until=lease where id=inbox;
 
+  select cycle.* into strict paid_cycle
+    from teviq_billing_private.regional_funded_admissions admission
+    join teviq_billing_private.regional_paid_cycles cycle on cycle.payment_id=admission.paid_cycle_payment_id
+    where admission.reservation_id=reservation;
+  select usage_day into strict admitted_day from public.ai_usage_events where id=reservation;
+  select count(*)::integer,sum(coalesce(event.total_tokens,event.reserved_tokens))::integer
+    into daily_calls,daily_tokens from public.ai_usage_events event where event.brand_id=brand and event.usage_day=admitted_day;
+  insert into public.ai_trial_limits(brand_id,enabled,access_mode,no_cap,starts_at,ends_at,max_calls_per_day,max_tokens_per_day)
+  values (brand,true,'paid',false,paid_cycle.period_start,paid_cycle.period_end,daily_calls-1,daily_tokens);
+  if teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,worker)->>'status'
+    is distinct from 'dispatch_unavailable'
+  then raise exception 'A newly tightened daily call limit allowed dispatch'; end if;
+  update public.ai_trial_limits set max_calls_per_day=daily_calls,max_tokens_per_day=daily_tokens-1 where brand_id=brand;
+  if teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,worker)->>'status'
+    is distinct from 'dispatch_unavailable'
+    or exists (select from teviq_billing_private.regional_groq_dispatches where reservation_id=reservation)
+  then raise exception 'A newly tightened daily token limit allowed dispatch or persisted a claim'; end if;
+  update public.ai_trial_limits set max_tokens_per_day=daily_tokens where brand_id=brand;
+  -- Both limits are exactly consumed, including the existing reservation.
   claimed := teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,worker);
   if claimed->>'status' is distinct from 'claimed' or claimed->>'dispatchId' is null
     or claimed->>'dispatchBefore' is null or (claimed->>'dispatchBefore')::timestamptz>lease

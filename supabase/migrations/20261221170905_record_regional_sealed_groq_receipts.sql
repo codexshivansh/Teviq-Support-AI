@@ -38,7 +38,10 @@ declare
   dispatch teviq_billing_private.regional_groq_dispatches%rowtype;
   billing jsonb;
   execution jsonb;
+  safety jsonb;
   cap jsonb;
+  daily_calls bigint;
+  daily_tokens numeric;
   tokens numeric := 0;
   observed_at timestamptz;
   dispatch_before_at timestamptz;
@@ -47,6 +50,8 @@ begin
   if current_setting('transaction_isolation')<>'read committed' or p_reservation is null or p_worker is null
   then return jsonb_build_object('status','dispatch_unavailable'); end if;
 
+  -- Match admission's shared budget lock before taking any workspace lock.
+  perform pg_advisory_xact_lock(71224701);
   perform 1 from public.brands where id=p_brand and is_active and id<>'teviq' for update;
   if not found then return jsonb_build_object('status','dispatch_unavailable'); end if;
   select * into admission from teviq_billing_private.regional_funded_admissions
@@ -64,9 +69,10 @@ begin
   execution := teviq_billing_private.resolve_regional_meta_execution_evidence(
     p_brand,admission.channel,admission.inbox_id,p_worker,admission.reply_operation_id
   );
-  if execution is null or teviq_billing_private.resolve_regional_paid_daily_safety(
-    p_brand,admission.currency,admission.contract_request_id,admission.paid_cycle_payment_id) is null
-  then return jsonb_build_object('status','dispatch_unavailable'); end if;
+  safety := teviq_billing_private.resolve_regional_paid_daily_safety(
+    p_brand,admission.currency,admission.contract_request_id,admission.paid_cycle_payment_id
+  );
+  if execution is null or safety is null then return jsonb_build_object('status','dispatch_unavailable'); end if;
   cap := teviq_billing_private.lock_regional_paid_usage_cap_policy(
     p_brand,admission.contract_request_id,admission.currency,admission.usage_price_version
   );
@@ -88,6 +94,14 @@ begin
     tokens := tokens+allocation.held_tokens;
   end loop;
   if tokens<>admission.maximum_tokens then return jsonb_build_object('status','dispatch_unavailable'); end if;
+
+  -- The sealed reservation already contributes one call and its held tokens.
+  select count(*),coalesce(sum(coalesce(event.total_tokens,event.reserved_tokens)),0)
+    into daily_calls,daily_tokens from public.ai_usage_events event
+    where event.brand_id=p_brand and event.usage_day=usage_event.usage_day;
+  if daily_calls>(safety->>'maxCallsPerDay')::integer
+    or daily_tokens>(safety->>'maxTokensPerDay')::integer
+  then return jsonb_build_object('status','dispatch_unavailable'); end if;
 
   observed_at := clock_timestamp();
   dispatch_before_at := least(admission.execution_before,(billing->>'evidenceBefore')::timestamptz,
