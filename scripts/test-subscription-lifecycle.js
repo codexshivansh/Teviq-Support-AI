@@ -2091,10 +2091,6 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(fs.readFileSync('scripts/test-regional-subscription-dual-delivery.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221154310_record_regional_verified_grace.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221154712_ingest_regional_renewal_lifecycle.sql','utf8'));
- await db.exec(fs.readFileSync('supabase/migrations/20261221155427_route_regional_renewal_lifecycle_deliveries.sql','utf8'));
- await db.exec('savepoint regional_renewal_dual_delivery_fixture');
- await db.exec(fs.readFileSync('scripts/test-regional-renewal-dual-delivery.sql','utf8'));
- await db.exec('rollback to savepoint regional_renewal_dual_delivery_fixture');
  await db.exec('savepoint regional_grace_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-verified-grace.sql','utf8'));
  await db.exec('rollback to savepoint regional_grace_fixture');
@@ -2111,6 +2107,10 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  ]) await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  await db.exec(fs.readFileSync('scripts/test-regional-prepaid-settlement-evidence.sql','utf8'));
  console.log('PASS regional settlement exact original-currency evidence, report scope, pending and cross-day review');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221155427_route_regional_renewal_lifecycle_deliveries.sql','utf8'));
+ await db.exec('savepoint regional_renewal_dual_delivery_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-renewal-dual-delivery.sql','utf8'));
+ await db.exec('rollback to savepoint regional_renewal_dual_delivery_fixture');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
