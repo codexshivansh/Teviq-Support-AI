@@ -26,6 +26,8 @@ modes.add_argument('--runtime-wrapper', action='store_true', help='run both runt
 modes.add_argument('--mixed-admission', action='store_true', help='run atomic mixed active paid holds in INR and USD')
 modes.add_argument('--paid-split-settlement', action='store_true', help='run native split settlement order fixtures')
 modes.add_argument('--mixed-runtime', action='store_true', help='run signed three-rail settlement and Meta delivery')
+modes.add_argument('--funded-usage-review', choices=('INR','USD'), help='run private funded usage review in the exact original currency')
+modes.add_argument('--postpaid-consent', action='store_true', help='run reviewed regional consent for INR and USD')
 args = parser.parse_args()
 
 
@@ -285,14 +287,43 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         )]
         if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
             setup.append(migration('20261221173002'))
-        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
+        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime or args.postpaid_consent:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
-            setup += [migration(version) for version in (
-                '0029','20261219231300','20261219232200','20261220020135','20261221174004'
-            )]
+            if not args.postpaid_consent:
+                setup += [f'create table public.{table}(brand_id text,customer_id text);'
+                          for table in ('chat_logs','conversation_states','leads','return_requests')]
+                setup += [migration(version) for version in (
+                    '0029','0032','20261218194000','20261218195000','20261219231300','20261219232200',
+                    '20261220020135','20261220203000','20261221174004','20261221180640'
+                )]
         sql('\n'.join(setup))
+        if args.funded_usage_review:
+            platform = team[team.index('create table public.platform_team_members'):].split(
+                'create function public.list_platform_team_workspace_scopes', 1)[0]
+            sql(platform)
+            sql('alter table public.platform_team_workspace_access_audit add column permission text;')
+            sql(migration('20261219214309').split('create function public.read_platform_funded_usage_review', 1)[0])
+            owner_lock = migration('20261220022302').split('create function public.record_verified_wallet_refund_as_platform_owner', 1)[0]
+            sql(owner_lock)
+            for version in ('20261221173002','20261221172956','20261221175517','20261221175610','20261221180602','20261221181134'):
+                sql(migration(version))
+            source = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
+            source = (ROOT / 'scripts' / 'test-regional-funded-usage-review.sql').read_text()
+            sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
+            sql((ROOT / 'scripts' / 'test-regional-funded-usage-review-rpc.sql').read_text())
+            print(f'PASS regional funded review scope, exact {args.funded_usage_review} totals, cursor, redaction and read-only guarantees')
+            raise SystemExit(0)
+        if args.postpaid_consent:
+            sql(migration('20261221180859'))
+            native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            fixture = (ROOT / 'scripts' / 'test-regional-postpaid-consent.sql').read_text()
+            for currency in ('INR', 'USD'):
+                sql(f"begin; set local teviq.fixture_admission_currency='{currency}';\n" + native + fixture + '\nrollback;')
+            print('PASS exact reviewed regional postpaid consent in INR and USD, current owner, signed cycle, supersession and revocation')
+            raise SystemExit(0)
         if args.mixed_admission:
             sql(migration('20261221173002'))
             sql(migration('20261221175517'))
@@ -356,6 +387,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             raise SystemExit(0)
 
         if args.reply_delivery:
+            erasure = (ROOT / 'scripts' / 'test-regional-meta-reply-erasure.sql').read_text()
+            sql('begin;\n' + erasure + '\nrollback;')
             sql((ROOT / 'scripts' / 'test-regional-meta-reply-delivery.sql').read_text())
             reserve = (
                 "select teviq_billing_private.admit_regional_meta_prepaid_grace("
@@ -384,7 +417,46 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                         assert sealed.returncode == 0, stderr
                     assert pending.result(timeout=8) == 'f'
             assert sql("select status from public.channel_message_inbox where id=2 and reply is null") == 'processing'
-            print('PASS regional Meta reply proof, delivery revocation, concurrent legacy fence, one-shot claim and erasure')
+            reservation = "'beef0000-0000-4000-8000-000000000002'"
+            worker = "'beef0000-0000-4000-8000-000000000012'"
+            arguments = f"'regional-admission-native',{reservation},{worker}"
+            dispatch = sql(f"select teviq_billing_private.claim_regional_groq_dispatch({arguments})->>'dispatchId'")
+            record = (
+                f"select teviq_billing_private.record_regional_groq_meta_reply_receipt({arguments},'{dispatch}',"
+                "'req_eraseMeta','chatcmpl-eraseMeta',200,3,2,5,'fixture',0,'Verified reply');"
+            )
+            assert sql(record) == 'recorded'
+            assert sql(f"select teviq_billing_private.settle_regional_groq_usage("
+                       f"'regional-admission-native',{reservation},'{dispatch}')") == 'settled'
+            publish = f"select teviq_billing_private.publish_regional_meta_reply({arguments},'{dispatch}','Verified reply');"
+            erase = (
+                "set application_name='regional-erasure-contender';"
+                "select public.erase_customer_support_records('regional-admission-native','NativeAdmissionCustomer',true);"
+            )
+            with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as published:
+                published.stdin.write('begin;\n' + publish + '\n')
+                published.stdin.flush()
+                assert published.stdout.readline().strip() == 'published'
+                with ThreadPoolExecutor(1) as pool:
+                    pending_erasure = pool.submit(sql, erase)
+                    try:
+                        deadline = monotonic() + 8
+                        while sql("""select exists(select from pg_stat_activity
+                          where application_name='regional-erasure-contender' and wait_event_type='Lock')""") != 't':
+                            assert monotonic() < deadline and not pending_erasure.done(), 'Expected publication and erasure serialization'
+                            sleep(.03)
+                    finally:
+                        _, stderr = published.communicate('commit;\n', timeout=5)
+                        assert published.returncode == 0, stderr
+                    assert pending_erasure.result(timeout=8)
+            assert sql(f"select exists (select from public.channel_message_inbox where id=2 and status='resolved'"
+                       f" and customer_id='erased:2' and regional_reservation_id={reservation} and reply is null)"
+                       f" and not exists (select from teviq_billing_private.regional_meta_reply_proofs where inbox_id=2)"
+                       f" and exists (select from teviq_billing_private.regional_groq_receipts where reservation_id={reservation});") == 't'
+            assert sql(publish) == 'publication_unavailable'
+            assert sql(record) == 'reply_proof_unavailable'
+            print('PASS regional Meta reply proof, delivery revocation, legacy contention, and in-place erasure after concurrent publication')
             raise SystemExit(0)
 
         if args.paid_included:

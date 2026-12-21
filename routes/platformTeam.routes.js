@@ -9,6 +9,9 @@ const { createAssistantSettingsHandler } = require("../controllers/assistantSett
 const { registerPlatformWalletRefundRoutes } = require("../controllers/platformWalletRefund.controller");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 const { parseStaleReservationCursor, readPlatformFundedUsageReview } = require("../services/aiUsageReconciliation.service");
+const { parseRegionalReviewCursor, readRegionalFundedUsageReview, revalidateRegionalFundedUsageReview } =
+  require("../services/regionalFundedUsageReview.service");
+const { isBillingTestDatabaseConfigured } = require("../config/env");
 
 const invitationIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const subscriptionSupportStates = new Set([
@@ -123,7 +126,8 @@ function createPlatformTeamRouter({
       }
     });
 
-  router.use(requirePlatformTeam(sessionOptions));
+  const verifyPlatformTeam = requirePlatformTeam(sessionOptions);
+  router.use(verifyPlatformTeam);
   registerPlatformWalletRefundRoutes(router, { env, connect });
   const groqBillingEvidence = createGroqBillingEvidenceHandlers({ env, connect });
   const recordExpenseLimit = rateLimit({
@@ -611,6 +615,41 @@ function createPlatformTeamRouter({
       const review = await readPlatformFundedUsageReview(db, req.auth.userId, brandId, after);
       if (review === null) return res.status(403).json({ error: "platform_access_denied" });
       return res.json(review);
+    } catch {
+      return res.status(503).json({ error: "platform_access_unavailable" });
+    }
+  });
+
+  router.get("/workspaces/:brandId/regional-funded-usage-review", (_req, res, next) => {
+    if (env.NODE_ENV !== "staging" || env.REGIONAL_FUNDED_USAGE_REVIEW_TEST_ENABLED !== "true" ||
+        !isBillingTestDatabaseConfigured(env) ||
+        new URL(env.SUPABASE_URL).origin !== "https://eqhuiejxacgjmgrbubgw.supabase.co") {
+      return res.status(404).json({ error: "not_found" });
+    }
+    next();
+  }, requireRecentPlatformOwner, async (req, res) => {
+    const { brandId } = req.params;
+    if (!/^[A-Za-z0-9_-]{1,200}$/.test(brandId) || brandId === "teviq") {
+      return res.status(400).json({ error: "invalid_workspace_id" });
+    }
+    const { after: cursor, ...unknown } = req.query;
+    const after = cursor === undefined ? null : parseRegionalReviewCursor(cursor, brandId);
+    if (Object.keys(unknown).length || (cursor !== undefined && !after)) {
+      return res.status(400).json({ error: "invalid_usage_review_cursor" });
+    }
+    try {
+      const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
+      const review = await readRegionalFundedUsageReview(db, req.auth.userId, brandId, after);
+      if (review === null) return res.status(403).json({ error: "platform_access_denied" });
+
+      let activeOwner = false;
+      await verifyPlatformTeam(req, res, () =>
+        requireRecentPlatformOwner(req, res, () => { activeOwner = true; }));
+      if (!activeOwner) return;
+      if (!await revalidateRegionalFundedUsageReview(db, req.auth.userId, brandId)) {
+        return res.status(403).json({ error: "platform_access_denied" });
+      }
+      return requireRecentPlatformOwner(req, res, () => res.json(review));
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
