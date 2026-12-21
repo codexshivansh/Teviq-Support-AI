@@ -109,6 +109,41 @@ async function ownerRegionalSpendingCaps(req,res){
 }
 router.get('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
 router.put('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
+const regionalPrepaidTokenFields = [
+ 'postedTokens', 'availableTokens', 'heldTokens', 'consumedTokens', 'adjustmentBlockedTokens', 'reviewBlockedTokens'
+];
+const regionalPrepaidVersions = {
+ INR: ['credit-subscription-inr-v2', 'credit-recharge-inr-v2'],
+ USD: ['credit-subscription-usd-v1', 'credit-recharge-usd-v1']
+};
+router.get('/:brandId/regional-prepaid-balance', async (req,res) => {
+ res.set('Cache-Control','private, no-store');
+ const owner={brandId:req.params.brandId,userId:req.auth.userId};
+ const env=process.env;
+ if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||!isRegionalCreditContractTestTarget(owner.brandId,env)||
+   env.REGIONAL_PREPAID_BALANCE_TEST_ENABLED!=='true')return res.sendStatus(404);
+ if(Object.keys(req.query).length)return res.sendStatus(400);
+ try{
+  const db=createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY);
+  const data=await service.result(db.rpc('read_owner_regional_prepaid_balance',{
+   p_brand:owner.brandId,p_actor:owner.userId
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(data===null)return res.sendStatus(404);
+  const {contractRequestId,currency,commercialVersion,usagePriceVersion}=data;
+  const versions=Object.hasOwn(regionalPrepaidVersions,currency) ? regionalPrepaidVersions[currency] : [];
+  if(!regionalCapId(contractRequestId)||commercialVersion!==versions[0]||usagePriceVersion!==versions[1]||
+    versions.length===0||regionalPrepaidTokenFields.some(field=>typeof data[field]!=='string'||!/^(0|[1-9][0-9]*)$/.test(data[field]))||
+    regionalPrepaidTokenFields.slice(1).reduce((sum,field)=>sum+BigInt(data[field]),0n)!==BigInt(data.postedTokens)){
+   throw new Error('invalid_regional_prepaid_balance');
+  }
+  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[field,data[field]]));
+  return res.json({balance:{contractRequestId,currency,commercialVersion,usagePriceVersion,...amounts}});
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_prepaid_balance_unavailable'});
+ }
+});
 router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const {brandId}=req.params;
