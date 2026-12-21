@@ -2146,6 +2146,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  console.log('PASS operator posting and exact replay with current authority, key and signed evidence under lock');
  await db.exec('rollback to savepoint regional_prepaid_rehearsal_fixture');
  console.log('PASS private regional recharge rehearsal and signed checkout evidence fences without posting');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221163336_read_owner_regional_payment_evidence.sql','utf8'));
+ await db.exec('savepoint regional_payment_evidence_fixture');
+ await db.exec(fs.readFileSync('scripts/test-owner-regional-payment-evidence.sql','utf8'));
+ await db.exec('rollback to savepoint regional_payment_evidence_fixture');
+ console.log('PASS owner-only regional payment history preserves signed original amount and tax without provider identifiers');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
