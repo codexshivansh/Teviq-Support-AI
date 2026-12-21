@@ -775,3 +775,55 @@ test('regional mandate provisioning binds the reviewed owner consent and exact T
   assert.equal(await provisionRegionalMandate(input, deps), 'provisioned');
   assert.deepEqual(mutations, [{ p_brand: brandId, p_operator: operatorId, p_review: reviewId, p_verified_review: review }]);
 });
+
+test('regional renewal observations require matching provider lifecycle and an exact unpaid invoice', async () => {
+  const { recordRegionalRenewalEvidence } = require('../services/regionalRenewalEvidence.service');
+  const env = { ...flags, REGIONAL_RENEWAL_EVIDENCE_TEST_ENABLED: 'true', REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND: brandId };
+  const boundary = Math.floor(Date.now() / 1000) - 600;
+  const start = boundary - 30 * 86400;
+  const mandate = {
+    providerSubscriptionId: 'sub_RegionalGrace', providerPlanId: 'plan_RegionalGrace', currency: 'USD', totalMinor: 2099,
+    firstDebitAt: new Date(start * 1000).toISOString(), paidThrough: new Date(boundary * 1000).toISOString()
+  };
+  const signedReceipt = { event: 'subscription.pending', providerSubscriptionId: mandate.providerSubscriptionId,
+    digest: 'a'.repeat(64), createdAt: boundary + 10 };
+  const request = { brandId, mandate, signedReceipt };
+  const unpaidInvoice = { id: 'inv_RegionalGrace', subscription_id: mandate.providerSubscriptionId,
+    status: 'issued', currency: 'USD', amount: 2099, amount_due: 2099, amount_paid: 0,
+    paid_at: null, billing_start: boundary, billing_end: boundary + 30 * 86400 };
+  let remoteStatus = 'pending';
+  let invoice = { ...unpaidInvoice, currency: 'INR' };
+  let invoiceReads = 0;
+  const calls = [];
+  const deps = {
+    env,
+    gateway: {
+      keyId: env.RAZORPAY_KEY_ID,
+      async get() {
+        return { entity: 'subscription', id: mandate.providerSubscriptionId, plan_id: mandate.providerPlanId,
+          quantity: 1, status: remoteStatus, start_at: start, notes: { teviq_workspace_id: brandId } };
+      },
+      async invoices() { invoiceReads++; return { items: [invoice], complete: true }; }
+    },
+    db: { async rpc(name, args) { calls.push([name, args]); return { data: 'recorded' }; } }
+  };
+  await assert.rejects(recordRegionalRenewalEvidence(request, deps), /regional_renewal_evidence_invalid/);
+  invoice = unpaidInvoice;
+  remoteStatus = 'active';
+  await assert.rejects(recordRegionalRenewalEvidence(request, deps), /regional_renewal_evidence_invalid/);
+  assert.deepEqual(calls, []);
+  remoteStatus = 'pending';
+  assert.equal(await recordRegionalRenewalEvidence(request, deps), 'recorded');
+  assert.deepEqual(calls[0], ['record_verified_regional_renewal_observation', {
+    p_brand: brandId, p_subscription: mandate.providerSubscriptionId, p_status: 'pending',
+    p_at: new Date(signedReceipt.createdAt * 1000).toISOString(), p_digest: signedReceipt.digest,
+    p_invoice: invoice.id, p_currency: 'USD', p_total_minor: 2099, p_cycle_start: mandate.paidThrough
+  }]);
+  remoteStatus = 'cancelled';
+  assert.equal(await recordRegionalRenewalEvidence({ ...request,
+    signedReceipt: { ...signedReceipt, event: 'subscription.cancelled', digest: 'b'.repeat(64) }
+  }, deps), 'recorded');
+  assert.equal(invoiceReads, 3);
+  assert.equal(calls[1][1].p_status, 'cancelled');
+  assert.equal(calls[1][1].p_invoice, null);
+});
