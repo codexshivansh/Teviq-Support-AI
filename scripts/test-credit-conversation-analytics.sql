@@ -135,5 +135,14 @@ begin
       is distinct from (report-'includedCredits'-'purchasedCredits') then
     raise exception 'Removing chat history must preserve the financial total';
   end if;
+
+  insert into public.chat_logs(brand_id,channel,customer_id,message,source,created_at)
+    values('credit-trial-qa','whatsapp','credit-conversation','Incoming message only','handoff',
+      starts_at+interval '38 minutes');
+  report:=public.read_customer_credit_usage('credit-trial-qa','credit-owner',day,day);
+  if report#>>'{conversations,ai}'<>'8' or report#>>'{conversations,aiReplies}'<>'10'
+    or report#>>'{conversations,human}'<>'1' or report->>'consumedCredits'<>'11.6' then
+    raise exception 'An inbound event must bridge reply sessions without counting as a reply or charge';
+  end if;
 end;
 $test$;
