@@ -290,8 +290,11 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
+            setup += [f'create table public.{table}(brand_id text,customer_id text);'
+                      for table in ('chat_logs','conversation_states','leads','return_requests')]
             setup += [migration(version) for version in (
-                '0029','20261219231300','20261219232200','20261220020135','20261221174004'
+                '0029','0032','20261218194000','20261218195000','20261219231300','20261219232200',
+                '20261220020135','20261220203000','20261221174004','20261221180640'
             )]
         sql('\n'.join(setup))
         if args.funded_usage_review:
@@ -399,7 +402,46 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                         assert sealed.returncode == 0, stderr
                     assert pending.result(timeout=8) == 'f'
             assert sql("select status from public.channel_message_inbox where id=2 and reply is null") == 'processing'
-            print('PASS regional Meta reply proof, delivery revocation, concurrent legacy fence, one-shot claim and erasure')
+            reservation = "'beef0000-0000-4000-8000-000000000002'"
+            worker = "'beef0000-0000-4000-8000-000000000012'"
+            arguments = f"'regional-admission-native',{reservation},{worker}"
+            dispatch = sql(f"select teviq_billing_private.claim_regional_groq_dispatch({arguments})->>'dispatchId'")
+            record = (
+                f"select teviq_billing_private.record_regional_groq_meta_reply_receipt({arguments},'{dispatch}',"
+                "'req_eraseMeta','chatcmpl-eraseMeta',200,3,2,5,'fixture',0,'Verified reply');"
+            )
+            assert sql(record) == 'recorded'
+            assert sql(f"select teviq_billing_private.settle_regional_groq_usage("
+                       f"'regional-admission-native',{reservation},'{dispatch}')") == 'settled'
+            publish = f"select teviq_billing_private.publish_regional_meta_reply({arguments},'{dispatch}','Verified reply');"
+            erase = (
+                "set application_name='regional-erasure-contender';"
+                "select public.erase_customer_support_records('regional-admission-native','NativeAdmissionCustomer',true);"
+            )
+            with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as published:
+                published.stdin.write('begin;\n' + publish + '\n')
+                published.stdin.flush()
+                assert published.stdout.readline().strip() == 'published'
+                with ThreadPoolExecutor(1) as pool:
+                    pending_erasure = pool.submit(sql, erase)
+                    try:
+                        deadline = monotonic() + 8
+                        while sql("""select exists(select from pg_stat_activity
+                          where application_name='regional-erasure-contender' and wait_event_type='Lock')""") != 't':
+                            assert monotonic() < deadline and not pending_erasure.done(), 'Expected publication and erasure serialization'
+                            sleep(.03)
+                    finally:
+                        _, stderr = published.communicate('commit;\n', timeout=5)
+                        assert published.returncode == 0, stderr
+                    assert pending_erasure.result(timeout=8)
+            assert sql(f"select exists (select from public.channel_message_inbox where id=2 and status='resolved'"
+                       f" and customer_id='erased:2' and regional_reservation_id={reservation} and reply is null)"
+                       f" and not exists (select from teviq_billing_private.regional_meta_reply_proofs where inbox_id=2)"
+                       f" and exists (select from teviq_billing_private.regional_groq_receipts where reservation_id={reservation});") == 't'
+            assert sql(publish) == 'publication_unavailable'
+            assert sql(record) == 'reply_proof_unavailable'
+            print('PASS regional Meta reply proof, delivery revocation, legacy contention, and in-place erasure after concurrent publication')
             raise SystemExit(0)
 
         if args.paid_included:
