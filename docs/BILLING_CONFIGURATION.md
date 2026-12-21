@@ -32,6 +32,27 @@ Migration `20261220230000` adds subscription lifecycle events to the same paymen
 
 The payment-method panel uses `GET /api/wallet/:brandId/credit-payment-method` with the existing credit read gates and subscription Test Mode credentials. It loads on demand or when payment needs attention. `POST /api/wallet/:brandId/credit-payment-method/card-checkout` additionally requires the exact configured credit checkout workspace and an eligible card mandate verified for the current billing owner. It prepares the hosted card update for that mandate. Merchant method display uses Razorpay's recurring capability response. Checkout shows the options available for that checkout. [Razorpay recurring methods](https://razorpay.com/docs/payments/subscriptions/supported-banks-apps#methods-api), [Razorpay card update and payment recovery](https://razorpay.com/docs/payments/subscriptions/payment-retries)
 
+### Verified business for a staging credit trial
+
+Use a new isolated workspace created under the name **Teviq Billing QA** by the approved staging QA owner. Record its exact workspace ID and Clerk owner subject. Before binding it, obtain the private approval record for that workspace and owner, and use the same canonical UUID for every approved workspace belonging to the same verified business. Keep verification source documents in the private archive. The binding audit stores the opaque approval reference and the actors.
+
+Run the operator command from `backend` with the approved Platform Owner's Clerk Development identity and the isolated Supabase root certificate. The default run rehearses and rolls back the exact transaction.
+
+```sh
+node scripts/bind-staging-verified-business.js \
+  --workspace 'QA_WORKSPACE_ID' \
+  --workspace-owner-user-id 'QA_OWNER_CLERK_SUBJECT' \
+  --business-id 'CANONICAL_VERIFIED_BUSINESS_UUID' \
+  --approval-ref 'OPAQUE_APPROVED_RECORD_ID' \
+  --operator-user-id 'PLATFORM_OWNER_CLERK_SUBJECT' \
+  --operator-primary-email 'VERIFIED_PLATFORM_OWNER_EMAIL' \
+  --ca-file '/path/to/isolated-supabase-root-certificate.crt'
+```
+
+After the rehearsal succeeds and the approval matches all inputs, rerun with `--apply` and confirm the owner-scoped trial eligibility. The binding records the current Platform Owner and workspace owner, requires the operator's Clerk MFA enrollment and leaves prior trial consumption intact. Workspaces with historical billing, or an unreviewed existing link, require a separate review. Trial allowance, checkout consent and Test Mode authorization remain separate steps.
+
+### Usage attribution and request replay
+
 Set `CREDIT_USAGE_ATTRIBUTION_TEST_ENABLED=true` only after applying migration `20261220200000` and deploying the updated staged backend. The flag is off by default and requires the existing credit offer, trial metering and funded usage gates. The older reservation entry point remains callable during deployment. Disabling attribution stops recording new operation links while preserving funding, existing links and reconciliation.
 
 The Website request-replay candidate requires migration `20261220203000` and the matching backend and website asset. Set `WIDGET_CHAT_REPLAY_CLEANUP_TEST_ENABLED=true` on the isolated backend and verify the existing authenticated wallet scheduler reports `expiredWidgetOperations`. When the read-only offer and usage attribution gates are enabled, set `WIDGET_CHAT_REPLAY_TEST_ENABLED=true` and verify an eligible signed session before testing v1.4.1. Publish the v1.4.1 install URL in the guarded dashboard only after the funded replay passes on a verified QA workspace. The preview builds both install snippets with the isolated API origin. If replay admission is disabled, use v1.4.0 for new staging installs and let cleanup drain existing replay records.

@@ -2006,6 +2006,8 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-credit-paid-daily-safety.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-notifications.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-subscription-notices.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221012959_audit_staging_verified_business_binding.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-staging-verified-business-binding.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
@@ -2013,6 +2015,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS single-plan paid activation and renewal allocate exactly 1,000 credits per verified invoice');
  console.log('PASS scoped paid daily safety allows full included usage and preserves prepaid and provider admission guards');
  console.log('PASS isolated credit trial eligibility, immutable allowance, exact schedule and replay-safe allocation');
+ console.log('PASS audited QA business binding, exact replay, historical safeguards and lifetime eligibility');
  console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
  console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
  console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
