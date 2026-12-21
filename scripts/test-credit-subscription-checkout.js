@@ -718,3 +718,60 @@ test('regional paid-cycle reconciliation requires exact signed invoice, mandate 
     p_receipt: signedReceipt.reference
   }]]);
 });
+
+test('regional mandate provisioning binds the reviewed owner consent and exact Test Mode authorization', async () => {
+  const { provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
+  const reviewId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+  const operatorId = 'user_PlatformOwner';
+  const setup = 1800000000;
+  const review = {
+    reviewId, providerSubscriptionId: 'sub_ReviewedRegional', providerPlanId: 'plan_ReviewedRegional',
+    providerCustomerId: 'cust_ReviewedRegional', authorizationPaymentId: 'pay_ReviewedRegional',
+    authorizationOrderId: 'order_ReviewedRegional', authorizationMinor: 1, currency: 'USD',
+    setupAt: new Date(setup * 1000).toISOString(), authorizedAt: new Date((setup + 1800) * 1000).toISOString(),
+    firstDebitAt: new Date((setup + 78 * 3600) * 1000).toISOString()
+  };
+  const input = { brandId, operatorId, reviewId };
+  const env = { ...flags, REGIONAL_MANDATE_PROVISIONING_TEST_ENABLED: 'true', REGIONAL_MANDATE_PROVISIONING_TEST_BRAND: brandId };
+  const remote = {
+    id: review.providerSubscriptionId, entity: 'subscription', plan_id: review.providerPlanId,
+    customer_id: review.providerCustomerId, quantity: 1, status: 'authenticated', paid_count: 0,
+    created_at: setup, start_at: setup + 78 * 3600, notes: { teviq_workspace_id: brandId }
+  };
+  const payment = {
+    id: review.authorizationPaymentId, entity: 'payment', order_id: review.authorizationOrderId, customer_id: review.providerCustomerId,
+    status: 'captured', captured: true, amount: 1, amount_refunded: 0, currency: 'USD', created_at: setup + 1700
+  };
+  let readStatus = 'ready';
+  let verifiedPayment = payment;
+  let verifiedRemote = remote;
+  let reads = 0;
+  const mutations = [];
+  const db = { async rpc(name, args) {
+    if (name === 'read_reviewed_regional_mandate_setup') return { data: { status: readStatus, review } };
+    assert.equal(name, 'provision_reviewed_regional_paid_mandate');
+    mutations.push(args);
+    return { data: 'provisioned' };
+  } };
+  const gateway = {
+    keyId: env.RAZORPAY_KEY_ID,
+    async get(id) { assert.equal(id, remote.id); reads++; return verifiedRemote; },
+    async payment(id) { assert.equal(id, payment.id); reads++; return verifiedPayment; }
+  };
+  const deps = { env, db, gateway };
+  await assert.rejects(provisionRegionalMandate(input, { ...deps, env: { ...env, NODE_ENV: 'production' } }),
+    /regional_mandate_provisioning_unavailable/);
+  readStatus = 'operator_unavailable';
+  assert.equal(await provisionRegionalMandate(input, deps), 'operator_unavailable');
+  assert.equal(reads, 0);
+  readStatus = 'ready';
+  verifiedPayment = { ...payment, currency: 'INR' };
+  assert.equal(await provisionRegionalMandate(input, deps), 'provider_evidence_mismatch');
+  verifiedPayment = payment;
+  verifiedRemote = { ...remote, paid_count: 1 };
+  assert.equal(await provisionRegionalMandate(input, deps), 'provider_evidence_mismatch');
+  assert.deepEqual(mutations, []);
+  verifiedRemote = remote;
+  assert.equal(await provisionRegionalMandate(input, deps), 'provisioned');
+  assert.deepEqual(mutations, [{ p_brand: brandId, p_operator: operatorId, p_review: reviewId, p_verified_review: review }]);
+});

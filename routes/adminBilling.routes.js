@@ -6,6 +6,8 @@ const service = require('../services/subscriptionBilling.service');
 const { listBillingIssues, recordBillingIssueAction, listBillingIssueHistory } = require('../services/billingOperations.service');
 const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services/paidUpgradeRecoveryWorker.service');
 
+const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
+
 const router = express.Router();
 
 const legacyAdminAccess = asyncHandler(async (req, res, next) => {
@@ -42,6 +44,23 @@ async function sendBillingRead(req, res, payload, missing = false) {
   return missing ? res.sendStatus(404) : res.json(payload);
 }
 
+router.post('/regional-mandates/:reviewId/provision', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const brandId = process.env.REGIONAL_MANDATE_PROVISIONING_TEST_BRAND;
+  if (!isRegionalMandateProvisioningTarget(brandId)) return res.sendStatus(404);
+  if (req.platformTeamRole !== 'platform_owner') return res.status(403).json({ error: 'platform_owner_required' });
+  const { reviewId } = req.params;
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(reviewId)) return res.sendStatus(400);
+  try {
+    const deps = service.dependencies();
+    const status = await provisionRegionalMandate({ brandId, operatorId: req.auth.userId, reviewId }, deps);
+    if (status === 'operator_unavailable') return res.status(403).json({ error: 'platform_owner_required' });
+    if (status === 'provisioned' || status === 'already_provisioned') return sendBillingRead(req, res, { status });
+    return res.status(409).json({ error: status });
+  } catch {
+    return res.status(503).json({ error: 'regional_mandate_provisioning_unconfirmed' });
+  }
+}));
 router.get('/issues', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   return sendBillingRead(req, res, await listBillingIssues(service));

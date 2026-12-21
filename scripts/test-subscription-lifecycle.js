@@ -2080,6 +2080,10 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(fs.readFileSync('supabase/migrations/20261221151805_fence_regional_prepaid_capture_window.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-regional-prepaid-capture-window.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221152323_record_regional_original_currency_paid_cycles.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221153437_provision_reviewed_regional_mandates.sql','utf8'));
+ await db.exec('savepoint regional_provisioning_fixture');
+ await db.exec(fs.readFileSync('scripts/test-reviewed-regional-mandate-provisioning.sql','utf8'));
+ await db.exec('rollback to savepoint regional_provisioning_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-original-currency-paid-cycles.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221152928_ingest_regional_signed_subscription_charges.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-regional-signed-subscription-charge.sql','utf8'));
