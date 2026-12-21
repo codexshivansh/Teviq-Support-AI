@@ -221,6 +221,19 @@ function creditOfferPreview(env) {
   };
 }
 
+function regionalCreditOffersPreview(env) {
+  if (!creditOfferEnabled(env) || env.REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED !== 'true') return null;
+
+  return Object.values(regionalOffers).map(({ market, subscription, recharge }) => {
+    const { version, name, amountMinor, currency, interval, monthlyCredits, channels } = subscription;
+    return {
+      market, version, name, amountMinor, currency, interval, monthlyCredits, channels,
+      recharge: { version: recharge.version, priceQuantity: recharge.priceQuantity, amountMinor: recharge.amountMinor }
+    };
+  });
+}
+
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
-  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot };
+  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
+  regionalCreditOffersPreview };
