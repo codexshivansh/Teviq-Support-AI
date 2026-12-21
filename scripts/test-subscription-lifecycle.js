@@ -2085,6 +2085,13 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('savepoint regional_mandate_consent_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-mandate-consent.sql','utf8'));
  await db.exec('rollback to savepoint regional_mandate_consent_fixture');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221160645_claim_regional_mandate_setup.sql','utf8'));
+ await db.exec('savepoint regional_mandate_setup_claim_fixture');
+ const [setupClaimWorkspace,setupClaimAssertions]=fs.readFileSync('scripts/test-regional-mandate-setup-claim.sql','utf8')
+  .split('\ndo $setup_claim$');
+ await db.exec(setupClaimWorkspace);
+ await db.exec('do $setup_claim$'+setupClaimAssertions);
+ await db.exec('rollback to savepoint regional_mandate_setup_claim_fixture');
  await db.exec('savepoint regional_provisioning_fixture');
  await db.exec(fs.readFileSync('scripts/test-reviewed-regional-mandate-provisioning.sql','utf8'));
  await db.exec('rollback to savepoint regional_provisioning_fixture');
