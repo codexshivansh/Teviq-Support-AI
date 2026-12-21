@@ -599,7 +599,8 @@ async function verifyAnalyticsRevocation() {
   const { page } = admin;
   await page.evaluate(id => localStorage.setItem('teviq:selectedBrandId', id), brand);
   await page.goto(origin + '/analytics');
-  await page.getByText('4,132', { exact: true }).waitFor();
+  await page.getByText('4.132', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/Estimated Groq cost/).count(), 0);
   const contributor = page.getByRole('rowheader', { name: owner.id, exact: true });
   await page.getByRole('button', { name: 'View team activity', exact: true }).click();
   await contributor.waitFor();
@@ -619,7 +620,7 @@ async function verifyAnalyticsRevocation() {
 
   await page.getByRole('alert').getByText(/authorized Growth teams/).waitFor({ timeout: 43000 });
   assert.equal(await contributor.count(), 0);
-  await page.getByText('5,418', { exact: true }).waitFor();
+  await page.getByText('5.418', { exact: true }).waitFor();
   await page.getByText('Total conversations', { exact: true }).waitFor();
   assert.equal(await page.getByRole('heading', { name: 'Support performance', exact: true }).count(), 1);
   assert.equal(await page.evaluate(() => window.Clerk.session.id), admin.sid);
