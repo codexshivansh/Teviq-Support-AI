@@ -1,6 +1,7 @@
 const { reserveOwnerRegionalCreditContract } = require('../services/regionalCreditContract.service');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
+const { isDeepStrictEqual } = require('node:util');
 const billing = require('../services/subscriptionBilling.service');
 const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer,
   quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit,
@@ -846,9 +847,9 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
       if (name === 'workspace_team_role') return { data: args.p_user_id === currentOwner ? 'owner' : 'admin' };
       calls.push(name);
       assert.deepEqual({ p_brand: args.p_brand, p_actor: args.p_actor }, { p_brand: brandId, p_actor: owner });
-      if (name === 'read_reviewed_regional_mandate_consent') {
+      if (name === 'read_regional_mandate_consent_status') {
         if (postRpcOwnerTransfer) currentOwner = 'user_RegionalNewOwner';
-        return { data: reviewedTerms };
+        return { data: reviewedTerms && { terms: reviewedTerms, accepted: isDeepStrictEqual(recorded, reviewedTerms) } };
       }
       assert.equal(name, 'accept_reviewed_regional_mandate_consent');
       if (args.p_terms.taxMinor !== terms.taxMinor) return { data: 'consent_mismatch' };
@@ -899,12 +900,13 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
   reviewedTerms = terms;
   const offered = await action();
   assert.equal(offered.headers.get('cache-control'), 'private, no-store');
-  assert.deepEqual(await offered.json(), { terms, checkoutAvailable: false });
+  assert.deepEqual(await offered.json(), { terms, accepted: false, checkoutAvailable: false });
   assert.equal((await action({ body: { terms: { ...terms, taxMinor: 0 } } })).status, 409);
   assert.equal(recorded, undefined);
   const uncertain = await action({ body: { terms } });
   assert.equal(uncertain.status, 503);
   assert.equal(uncertain.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await (await action()).json(), { terms, accepted: true, checkoutAvailable: false });
   assert.deepEqual(await (await action({ body: { terms } })).json(), { status: 'already_accepted', checkoutAvailable: false });
   postRpcOwnerTransfer = true;
   assert.equal((await action()).status, 403);

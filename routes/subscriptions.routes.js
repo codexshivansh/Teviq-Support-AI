@@ -209,10 +209,11 @@ router.get('/:brandId/regional-checkout/mandate-consent',async(req,res)=>{
  if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
  try{
   const {db}=service.dependencies();
-  const terms=await service.result(db.rpc('read_reviewed_regional_mandate_consent',{p_brand:owner.brandId,p_actor:owner.userId}));
+  const consent=await service.result(db.rpc('read_regional_mandate_consent_status',{p_brand:owner.brandId,p_actor:owner.userId}));
   await assertCurrentBillingOwner(db,owner);
-  if(!terms)return res.sendStatus(404);
-  return res.json({terms,checkoutAvailable:false});
+  if(consent===null)return res.sendStatus(404);
+  if(!consent?.terms||typeof consent.accepted!=='boolean')throw new Error('invalid_regional_mandate_consent_status');
+  return res.json({terms:consent.terms,accepted:consent.accepted,checkoutAvailable:false});
  }catch(error){
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_mandate_consent_unavailable'});
