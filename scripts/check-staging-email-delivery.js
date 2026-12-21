@@ -56,6 +56,9 @@ async function checkStagingEmailDelivery({ env, kind, brandId, eventId, expected
   if (state !== "accepted" || !Number.isSafeInteger(attempts) || attempts < 1) {
     throw new Error("Provider acceptance has not been verified for the requested event.");
   }
+  if ((wallet ? row.delivery_conflict : row.deliveryConflict) === true) {
+    throw new Error("Conflicting provider receipts leave delivery unresolved for the requested event.");
+  }
   if (deliveryStatus !== expected || typeof deliveryAt !== "string" || !Number.isFinite(Date.parse(deliveryAt))) {
     throw new Error(`The expected ${expected} receipt has not been verified for the requested event.`);
   }

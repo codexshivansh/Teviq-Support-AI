@@ -56,6 +56,9 @@ async function main() {
   await assert.rejects(run(fixture(null, "member")), /No delivery record matched/);
   await assert.rejects(run(fixture({ ...membership, eventId: "other" }, "member")), /No delivery record matched/);
   await assert.rejects(run(fixture({ ...membership, state: "queued" }, "member")), /acceptance has not been verified/);
+  await assert.rejects(run(fixture({ ...membership, deliveryConflict: true }, "member")), /Conflicting provider receipts/);
+  await assert.rejects(run(fixture({ alerts: [{ ...wallet, delivery_conflict: true }] }, "wallet"),
+    { kind: "wallet", expected: "bounced" }), /Conflicting provider receipts/);
   await assert.rejects(run(fixture({ ...membership, deliveryStatus: "delayed" }, "member")), /expected delivered receipt/);
   await assert.rejects(run(fixture({ ...membership, deliveryStatus: "bounced" }, "member")), /expected delivered receipt/);
   await assert.rejects(run(fixture({ ...membership, deliveryAt: "invalid" }, "member")), /expected delivered receipt/);
