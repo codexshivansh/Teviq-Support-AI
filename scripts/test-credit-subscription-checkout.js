@@ -316,19 +316,25 @@ test('owner regional reservation submits only server-reviewed terms in both curr
   }
 });
 
-test('the staged owner checkout retries an ambiguous reservation with the same request ID', async t => {
+test('staged owner routes bind reservation replay and reviewed recharge quotes', async t => {
   const owner = 'user_RegionalOwner';
   const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
   const version = 'credit-subscription-inr-v2';
   const env = {
     REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
     REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
+    REGIONAL_PREPAID_QUOTE_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_QUOTE_TEST_BRAND: brandId,
     SUPABASE_SERVICE_ROLE_KEY: 'fixture',
     RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [version]: 'plan_RegionalIndia' })
   };
   fixture(t, env);
   const reservationAttempts = [];
   let currentOwner = owner;
+  let planReads = 0;
+  const issuedQuote = { quoteId: requestId, packageVersion: 'fixture-inr-v1', currency: 'INR',
+    creditTokens: 500000, netMinor: 10000, taxMinor: 1800, totalMinor: 11800 };
+  const quoteAttempts = [];
   const db = {
     async rpc(name, args) {
       if (name === 'workspace_team_role') {
@@ -337,6 +343,11 @@ test('the staged owner checkout retries an ambiguous reservation with the same r
       if (name === 'resolve_reviewed_workspace_billing_market') {
         assert.deepEqual(args, { p_brand: brandId, p_actor: owner });
         return { data: { market: 'india', currency: 'INR', policyVersion: 'fixture-v1' } };
+      }
+      if (name === 'issue_reviewed_regional_prepaid_quote') {
+        quoteAttempts.push(args);
+        return { data: args.p_package === issuedQuote.packageVersion
+          ? { status: 'quoted', quote: issuedQuote } : { status: 'package_unavailable' } };
       }
       assert.equal(name, 'reserve_reviewed_regional_credit_contract');
       assert.equal(args.p_actor, owner);
@@ -352,6 +363,7 @@ test('the staged owner checkout retries an ambiguous reservation with the same r
     gateway: {
       keyId: flags.RAZORPAY_KEY_ID,
       async plan(id) {
+        planReads++;
         return { id, entity: 'plan', period: 'monthly', interval: 1,
           item: { name: 'Teviq AI Credits INR v2 (Test)', currency: 'INR', amount: 99_900 } };
       }
@@ -395,6 +407,27 @@ test('the staged owner checkout retries an ambiguous reservation with the same r
   const replay = await reserve();
   assert.equal(replay.status, 200);
   assert.deepEqual(await replay.json(), { status: 'already_reserved', checkoutAvailable: false });
+  const quote = (actor, payload) => fetch(`${base}/${brandId}/regional-recharge/quote`, {
+    method: 'POST',
+    headers: { 'x-test-user': actor, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(5000)
+  });
+  const quoteRequest = { requestId, packageVersion: issuedQuote.packageVersion };
+  process.env.REGIONAL_PREPAID_QUOTE_TEST_ENABLED = 'false';
+  assert.equal((await quote(owner, quoteRequest)).status, 404);
+  process.env.REGIONAL_PREPAID_QUOTE_TEST_ENABLED = 'true';
+  assert.equal((await quote('user_FormerOwner', quoteRequest)).status, 403);
+  assert.equal((await quote(owner, { ...quoteRequest, totalMinor: 1 })).status, 400);
+  assert.deepEqual(quoteAttempts, []);
+  const quoted = await quote(owner, quoteRequest);
+  assert.equal(quoted.status, 200);
+  assert.equal(quoted.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await quoted.json(), { quote: issuedQuote, checkoutAvailable: false });
+  assert.deepEqual(quoteAttempts, [{ p_brand: brandId, p_actor: owner, p_id: requestId, p_package: issuedQuote.packageVersion }]);
+  assert.equal((await quote(owner, { ...quoteRequest, packageVersion: 'unknown' })).status, 409);
+  assert.equal(planReads, 2, 'Issuing a reviewed quote must not call the payment provider');
+
   const revoked = await reserve();
   assert.equal(revoked.status, 403);
   assert.deepEqual(await revoked.json(), { error: 'workspace_access_denied' });
