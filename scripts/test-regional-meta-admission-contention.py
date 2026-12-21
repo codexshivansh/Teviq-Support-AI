@@ -23,6 +23,9 @@ modes.add_argument('--paid-included-settlement', action='store_true', help='run 
 modes.add_argument('--reply-delivery', action='store_true', help='run the native settled regional Meta reply fixture')
 modes.add_argument('--runtime-scope', action='store_true', help='run only the native regional routing fence fixture')
 modes.add_argument('--runtime-wrapper', action='store_true', help='run both runtime rails from enrollment to final send')
+modes.add_argument('--mixed-admission', action='store_true', help='run atomic mixed active paid holds in INR and USD')
+modes.add_argument('--paid-split-settlement', action='store_true', help='run native split settlement order fixtures')
+modes.add_argument('--mixed-runtime', action='store_true', help='run signed three-rail settlement and Meta delivery')
 args = parser.parse_args()
 
 
@@ -31,6 +34,59 @@ def assert_waiting(query, active, message):
     while query() != 't':
         assert monotonic() < deadline and not active.done(), message
         sleep(.03)
+
+
+def check_mixed_admission_contention(sql, psql):
+    sql("""
+      update teviq_billing_private.regional_paid_cycles
+        set period_end=period_start+interval '31 days' where payment_id='pay_AdmissionNative';
+      with history as (
+        insert into public.ai_usage_events(id,brand_id,usage_day,channel,model,reserved_tokens,created_at)
+        values(gen_random_uuid(),'regional-admission-native',(clock_timestamp() at time zone 'Asia/Kolkata')::date-1,
+          'whatsapp','fixture',999500,clock_timestamp()-interval '1 day')
+        returning id,created_at
+      )
+      insert into teviq_billing_private.regional_funded_admissions(reservation_id,brand_id,currency,channel,
+        contract_request_id,paid_cycle_payment_id,inbox_id,reply_operation_id,usage_price_version,
+        rate_subminor_per_token,maximum_tokens,admitted_at,execution_before,funding_mode)
+      select id,'regional-admission-native','USD','whatsapp','beef0000-0000-4000-8000-000000000031',
+        'pay_AdmissionNative',99888,gen_random_uuid(),'credit-recharge-usd-v1',399,999500,
+        created_at,created_at+interval '1 minute','paid_included' from history;
+      select teviq_billing_private.record_regional_paid_usage_cap_policy(
+        'regional-admission-native','user_RegionalAdmissionNative',gen_random_uuid(),
+        'beef0000-0000-4000-8000-000000000031','USD','credit-recharge-usd-v1',500*399,500*399,'Asia/Kolkata');
+    """)
+    admit = "select teviq_billing_private.admit_regional_meta_paid_included_and_prepaid"
+    first = admit + """('beef0000-0000-4000-8000-000000000091','regional-admission-native','USD','whatsapp',
+      'fixture',1000,20000,(select id from public.channel_message_inbox
+        where reply_operation_id='beef0000-0000-4000-8000-000000000021'),'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');"""
+    second = admit + """('beef0000-0000-4000-8000-000000000092','regional-admission-native','USD','instagram',
+      'fixture',1000,20000,(select id from public.channel_message_inbox
+        where reply_operation_id='beef0000-0000-4000-8000-000000000022'),'beef0000-0000-4000-8000-000000000012','beef0000-0000-4000-8000-000000000022');"""
+    with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as winner:
+        winner.stdin.write('begin;\n' + first + '\n')
+        winner.stdin.flush()
+        outcome = winner.stdout.readline().strip()
+        assert outcome == 'reserved', outcome
+        with ThreadPoolExecutor(1) as pool:
+            pending = pool.submit(sql, "set application_name='regional-mixed-admission-contender';\n" + second)
+            try:
+                assert_waiting(lambda: sql("""select exists(select from pg_stat_activity
+                  where application_name='regional-mixed-admission-contender' and wait_event='advisory')"""), pending,
+                  'Mixed contender did not wait for the included and prepaid budget decision')
+            finally:
+                _, stderr = winner.communicate('commit;\n', timeout=5)
+                assert winner.returncode == 0, stderr
+            assert pending.result(timeout=8) == 'daily_spending_cap'
+    assert sql("""select jsonb_build_array(
+      (select count(*) from public.ai_usage_events where id='beef0000-0000-4000-8000-000000000092'),
+      (select count(*) from teviq_billing_private.regional_funded_admissions
+        where reservation_id='beef0000-0000-4000-8000-000000000091' and included_hold_tokens=500),
+      (select sum(held_tokens) from teviq_billing_private.regional_prepaid_allocations),
+      teviq_billing_private.sum_regional_paid_included_commitments('pay_AdmissionNative')
+    )""") == '[0, 1, 500, 1000000]'
+    print('PASS one mixed concurrent admission owns the exact included and prepaid cap; the loser has no rows')
 
 
 def check_runtime_scope(sql, psql):
@@ -227,9 +283,9 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
-        if args.settlement or args.paid_included_settlement or args.reply_delivery or args.runtime_wrapper:
+        if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
             setup.append(migration('20261221173002'))
-        if args.reply_delivery or args.runtime_wrapper:
+        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
@@ -237,8 +293,21 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                 '0029','20261219231300','20261219232200','20261220020135','20261221174004'
             )]
         sql('\n'.join(setup))
-        sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
-        if args.runtime_scope or args.runtime_wrapper:
+        if args.mixed_admission:
+            sql(migration('20261221173002'))
+            sql(migration('20261221175517'))
+            native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            fixture = (ROOT / 'scripts' / 'test-regional-mixed-paid-admission.sql').read_text()
+            for currency in ('INR', 'USD'):
+                sql(f"begin; set local teviq.fixture_admission_currency='{currency}';\n" + native + fixture + '\nrollback;')
+            print('PASS exact INR and USD included-first holds, prepaid caps, short funding rollback and replay')
+            sql(native)
+            check_mixed_admission_contention(sql, psql)
+            raise SystemExit(0)
+        native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+        if not args.mixed_runtime:
+            sql(native)
+        if args.runtime_scope or args.runtime_wrapper or args.mixed_runtime:
             purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
             sql('create table public.ai_purchased_credit_lots' + purchased.split('create index', 1)[0])
             wallet = migration('20261208062751')
@@ -255,11 +324,30 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             else:
                 sql(migration('20261221174526'))
                 sql(migration('20261221175407'))
-                check_runtime_delivery(sql, psql)
+                if args.mixed_runtime:
+                    for version in ('20261221172956','20261221175517','20261221175610','20261221180022'):
+                        sql(migration(version))
+                    prior = (ROOT / 'scripts' / 'test-regional-meta-runtime-wrapper.sql').read_text()
+                    sql('begin;\n' + native + prior + '\nrollback;')
+                    mixed = (ROOT / 'scripts' / 'test-regional-mixed-meta-runtime.sql').read_text()
+                    for currency in ('INR','USD'):
+                        sql(f"begin; set local teviq.fixture_admission_currency='{currency}';\n" + native + mixed + '\nrollback;')
+                    print('PASS mixed regional runtime in INR and USD and existing paid-only and prepaid grace delivery')
+                else:
+                    check_runtime_delivery(sql, psql)
             raise SystemExit(0)
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
             print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
+            raise SystemExit(0)
+
+        if args.paid_split_settlement:
+            for version in ('20261221172956','20261221175517','20261221175610'):
+                sql(migration(version))
+            for regression in ('test-regional-sealed-groq-settlement.sql', 'test-regional-paid-included-settlement.sql'):
+                sql('begin;\n' + (ROOT / 'scripts' / regression).read_text() + '\nrollback;')
+            sql((ROOT / 'scripts' / 'test-regional-paid-split-settlement.sql').read_text())
+            print('PASS paid split settlement orders, unknown and adjustment holds, exact caps and owner balance, replay')
             raise SystemExit(0)
 
         if args.paid_included_settlement:
