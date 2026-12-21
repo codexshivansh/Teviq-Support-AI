@@ -6,6 +6,7 @@ const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
 const {creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
+const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
  return async(req,res)=>{
@@ -61,6 +62,30 @@ router.get('/:brandId/plans',ownerBillingRead(async({db},owner)=>{
 router.get('/:brandId/owner-access',(_req,res)=>{
  if(!isWorkspaceTeamMode())return res.sendStatus(404);
  return res.status(204).end();
+});
+router.post('/:brandId/regional-checkout/reservation',async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalCreditContractTestTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ if(!body||Object.keys(body).length!==1||!Object.hasOwn(body,'requestId')){
+  return res.status(400).json({error:'invalid_regional_contract_request'});
+ }
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const deps=service.dependencies();
+  const status=await reserveOwnerRegionalCreditContract({...owner,requestId:body.requestId},deps);
+  await assertCurrentBillingOwner(deps.db,owner);
+  if(status==='reserved'||status==='already_reserved')return res.json({status,checkoutAvailable:false});
+  if(status==='workspace_contract_conflict'||status==='request_conflict'||status==='billing_history_requires_review'){
+   return res.status(409).json({error:status});
+  }
+  if(status==='reviewed_market_unavailable')return res.status(403).json({error:status});
+ }catch(error){
+  if(error?.message==='invalid_regional_contract_request')return res.status(400).json({error:error.message});
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_contract_reservation_unconfirmed',retryWithSameRequestId:true});
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
