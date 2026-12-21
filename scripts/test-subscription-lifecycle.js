@@ -2066,6 +2066,7 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(contractSetup);
  await db.exec('do $unattested$'+contractAssertions);
  await db.exec(fs.readFileSync('supabase/migrations/20261221144144_regional_prepaid_capture_posting.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221144737_ingest_verified_regional_capture.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-regional-prepaid-capture-posting.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
