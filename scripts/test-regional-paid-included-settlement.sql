@@ -10,15 +10,15 @@ declare
   operation constant uuid := 'beef0000-0000-4000-8000-000000000021';
   reservation constant uuid := 'beef0000-0000-4000-8000-000000000081';
   inbox_id bigint;
-  payment text;
+  payment constant text := 'pay_AdmissionNative';
   attempt uuid;
   claimed jsonb;
   before_tokens bigint;
+  observed text;
+  committed bigint;
 begin
   select id into strict inbox_id from public.channel_message_inbox
     where brand_id=brand and worker_id=worker and reply_operation_id=operation;
-  select payment_id into strict payment from teviq_billing_private.regional_paid_cycles
-    where brand_id=brand and period_start<statement_timestamp() and period_end>statement_timestamp();
   before_tokens := teviq_billing_private.sum_regional_paid_included_commitments(payment);
   if has_function_privilege('service_role','teviq_billing_private.settle_regional_paid_included_usage(text,uuid,uuid)','execute')
     or has_table_privilege('service_role','teviq_billing_private.regional_paid_included_settlements','select,insert,update,delete')
@@ -64,15 +64,20 @@ begin
   delete from public.channel_message_inbox where id=inbox_id;
   update public.brands set is_active=false where id=brand;
   update public.ai_usage_events set status='unknown',total_tokens=reserved_tokens,completed_at=clock_timestamp() where id=reservation;
-  if teviq_billing_private.record_regional_groq_receipt(brand,reservation,worker,attempt,
-      'req_fixtureIncludedActual','chatcmpl-fixtureIncludedActual',200,500,123,623,null,null) is distinct from 'recorded'
-    or teviq_billing_private.sum_regional_paid_included_commitments(payment)<>before_tokens+7000
-    or teviq_billing_private.settle_regional_paid_included_usage(brand,reservation,attempt) is distinct from 'settled'
-    or teviq_billing_private.sum_regional_paid_included_commitments(payment)<>before_tokens+623
-    or teviq_billing_private.settle_regional_paid_included_usage(brand,reservation,attempt) is distinct from 'already_settled'
-    or (select total_tokens from public.ai_usage_events where id=reservation) is distinct from 623
+  observed := teviq_billing_private.record_regional_groq_receipt(brand,reservation,worker,attempt,
+    'req_fixtureIncludedActual','chatcmpl-fixtureIncludedActual',200,500,123,623,null,null);
+  if observed is distinct from 'recorded' then raise exception 'Late receipt was not recorded: %',observed; end if;
+  if teviq_billing_private.sum_regional_paid_included_commitments(payment)<>before_tokens+7000
+  then raise exception 'A receipt without terminal settlement changed included capacity'; end if;
+  observed := teviq_billing_private.settle_regional_paid_included_usage(brand,reservation,attempt);
+  if observed is distinct from 'settled' then raise exception 'Late verified included settlement failed: %',observed; end if;
+  committed := teviq_billing_private.sum_regional_paid_included_commitments(payment);
+  if committed<>before_tokens+623 then raise exception 'Expected exact actual included commitments, found %',committed; end if;
+  observed := teviq_billing_private.settle_regional_paid_included_usage(brand,reservation,attempt);
+  if observed is distinct from 'already_settled' then raise exception 'Late settlement replay changed state: %',observed; end if;
+  if (select total_tokens from public.ai_usage_events where id=reservation) is distinct from 623
     or exists (select from teviq_billing_private.regional_prepaid_allocations where reservation_id=reservation)
     or exists (select from public.ai_wallet_reservations where id=reservation)
-  then raise exception 'Late settlement did not record and hold only actual included usage in the original cycle'; end if;
+  then raise exception 'Late settlement charged any funding layer besides the original included cycle'; end if;
 end;
 $included_settlement$;

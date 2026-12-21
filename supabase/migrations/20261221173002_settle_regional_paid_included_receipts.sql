@@ -66,8 +66,8 @@ begin
         where brand_id=p_brand and channel=admission.channel and chat_operation_id=admission.reply_operation_id)
       or exists (select from public.ai_usage_events event
         where event.brand_id=p_brand and event.status in ('reserved','unknown')
-          and not exists (select from teviq_billing_private.regional_funded_admissions admission
-            where admission.reservation_id=event.id))
+          and not exists (select from teviq_billing_private.regional_funded_admissions sealed
+            where sealed.reservation_id=event.id))
     then return jsonb_build_object('status','dispatch_unavailable'); end if;
   elsif admission.funding_mode='prepaid_grace' then
     billing := teviq_billing_private.resolve_signed_regional_ai_grace(p_brand,admission.currency,admission.channel);
