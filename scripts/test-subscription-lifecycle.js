@@ -2036,6 +2036,7 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('rollback');
  console.log('PASS reviewed workspace billing country, eligible currency, exact replay and billing history protection');
  await db.exec(fs.readFileSync('supabase/migrations/20261221135000_postpaid_consent_and_exposure.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221144156_enforce_regional_postpaid_tariffs.sql','utf8'));
  const {rows:[postpaidPrivileges]}=await db.query(`select
   has_function_privilege('service_role','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as service_reserves,
   has_function_privilege('authenticated','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as customer_reserves,
