@@ -60,7 +60,7 @@ function emailBody(alert, to, terms) {
     ? `You used ${alert.threshold_percent}% of your included credits in this period.`
     : reminder || (Object.hasOwn(CREDIT_MESSAGES, alert.kind) && CREDIT_MESSAGES[alert.kind]);
   const message = creditMessage || (alert.kind === 'included_usage' && INCLUDED_THRESHOLDS.has(alert.threshold_percent)
-    ? `You reached ${alert.threshold_percent}% of the included tokens in your current cycle.`
+    ? `You reached ${alert.threshold_percent}% of the included credits in your current cycle.`
     : Object.hasOwn(FUNDING_MESSAGES, alert.kind) && FUNDING_MESSAGES[alert.kind]);
   if (!message) return null;
   return {

@@ -33,6 +33,7 @@ async function requireBrandAccess(req, res, next) {
   const requestedBrandId = req.params.brandId || req.body?.brandId;
 
   if (isAdmin) {
+    res.locals.isTeviqAdmin = true;
     return next();
   }
 
