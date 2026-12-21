@@ -192,7 +192,9 @@ const gateway = {
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.deepEqual(await response.json(), { offer: { version: offerId, name: 'Teviq',
       amountMinor: 99900, currency: 'INR', interval: 'month', monthlyCredits: 1000,
-      channels: ['widget', 'whatsapp', 'instagram'], trialDays: 3 } });
+      channels: ['widget', 'whatsapp', 'instagram'], trialDays: 3,
+      trial: { requiresAutopay: true, accessHours: 72, authorizationWindowHours: 6, firstChargeAfterSetupHours: 78 }
+    } });
     assert.equal((await fetch(`${offerUrl}&offer=${offerId}`)).status, 404);
     assert.deepEqual(await (await fetch(`${base}/checkout-plans`)).json(), { plans });
     process.env.NODE_ENV = 'production';

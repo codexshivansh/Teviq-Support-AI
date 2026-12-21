@@ -5,6 +5,7 @@ const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middlewa
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
 const { plans } = require('../services/billingCatalog.service');
 const { creditSubscriptionPlan, creditTrialOffer } = require('../services/creditBillingCatalog.service');
+const { FULL_TRIAL_MS, AUTHORIZATION_WINDOW_MS } = require('../services/subscriptionBilling.service');
 const { verifyCapturedPayment } = require('../services/billingVerification.service');
 const { createRazorpayCheckout } = require('../services/razorpayCheckout.service');
 
@@ -27,7 +28,16 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
       const offer = creditTrialOffer(process.env.CREDIT_SUBSCRIPTION_TEST_BRAND);
       if (!offer) return res.status(503).json({ error: 'credit_offer_unavailable' });
       const { version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays } = offer;
-      return res.json({ offer: { version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays } });
+      const millisecondsPerHour = 60 * 60 * 1000;
+      return res.json({ offer: {
+        version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays,
+        trial: {
+          requiresAutopay: true,
+          accessHours: FULL_TRIAL_MS / millisecondsPerHour,
+          authorizationWindowHours: AUTHORIZATION_WINDOW_MS / millisecondsPerHour,
+          firstChargeAfterSetupHours: (FULL_TRIAL_MS + AUTHORIZATION_WINDOW_MS) / millisecondsPerHour
+        }
+      } });
     }
     res.json({ plans });
   });
