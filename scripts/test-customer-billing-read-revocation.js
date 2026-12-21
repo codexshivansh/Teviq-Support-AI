@@ -35,6 +35,13 @@ const regionalPayment = {
   currency: 'USD', netMinor: 1999, taxMinor: 100, totalMinor: 2099,
   periodStart: '2026-11-21T12:00:00.000Z', periodEnd: '2026-12-21T12:00:00.000Z', paidAt: '2026-11-21T12:00:00.000Z'
 };
+const regionalPrepaidBalance = {
+  contractRequestId: '22c5d9b1-8ebb-4a60-b839-27d8d2caeedf', currency: 'USD',
+  commercialVersion: 'credit-subscription-usd-v1', usagePriceVersion: 'credit-recharge-usd-v1',
+  postedTokens: '9007199254740996', availableTokens: '9007199254740992', heldTokens: '1',
+  consumedTokens: '1', adjustmentBlockedTokens: '1', reviewBlockedTokens: '1'
+};
+let regionalBalanceFixture = regionalPrepaidBalance;
 const recharge = {
   id: '22c5d9b1-8ebb-4a60-b839-27d8d2caeedf', brand_id: 'fixture', owner_user_id: 'payer',
   provider_order_id: 'order_fixture', status: 'order_created', currency: 'INR',
@@ -135,6 +142,10 @@ const db = {
         p_cycle: capChange.cycleCapSubminor, p_timezone: capChange.businessTimezone });
       capWrites++;
       return saveCapOutcome === 'unconfirmed' ? { error: { message: 'fixture lost response' } } : { data: saveCapOutcome };
+    }
+    if (name === 'read_owner_regional_prepaid_balance') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
+      return read(name, { ...regionalBalanceFixture, providerPaymentId: 'private' });
     }
     if (name === 'read_owner_regional_payment_evidence') {
       assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
@@ -823,6 +834,38 @@ walletRecharge.dependencies = () => ({
     saveCapOutcome = 'policy_changed';
     assert.equal((await regionalCaps('payer', capChange)).status, 409);
     console.log('PASS owner regional cap controls preserve exact amounts and safe retry.');
+    process.env.REGIONAL_PREPAID_BALANCE_TEST_ENABLED = 'false';
+    const regionalBalance = (actor, query = '') => fetch(url + '/subscriptions/fixture/regional-prepaid-balance' + query, {
+      headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.120' }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal((await regionalBalance('payer')).status, 404);
+    process.env.REGIONAL_PREPAID_BALANCE_TEST_ENABLED = 'true';
+    assert.equal((await regionalBalance('successor')).status, 403);
+    assert.equal((await regionalBalance('payer', '?currency=INR')).status, 400);
+    const balanceResponse = await regionalBalance('payer');
+    assert.equal(balanceResponse.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await balanceResponse.json(), { balance: regionalPrepaidBalance });
+    regionalBalanceFixture = { ...regionalPrepaidBalance, postedTokens: '9007199254740995' };
+    assert.equal((await regionalBalance('payer')).status, 503);
+    regionalBalanceFixture = regionalPrepaidBalance;
+
+    pendingRead = { name: 'read_owner_regional_prepaid_balance', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const balanceInFlight = regionalBalance('payer');
+    try {
+      await Promise.race([pendingRead.entered.promise, balanceInFlight.then(response => {
+        throw new Error(`Regional balance returned HTTP ${response.status} before the controlled snapshot.`);
+      })]);
+      workspaceOwner = 'successor';
+      pendingRead.release.resolve();
+      const revoked = await balanceInFlight;
+      assert.equal(revoked.status, 403);
+      assert.deepEqual(await revoked.json(), { error: 'workspace_access_denied' });
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    console.log('PASS regional prepaid balance uses exact original-currency buckets and withholds a revoked response.');
+
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

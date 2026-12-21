@@ -14,7 +14,10 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / 'supabase' / 'migrations'
 BIN = Path(os.environ.get('TEVIQ_PG_BIN', '/opt/homebrew/opt/postgresql@17/bin'))
 parser = ArgumentParser()
-parser.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
+modes = parser.add_mutually_exclusive_group()
+modes.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
+modes.add_argument('--paid-included', action='store_true', help='run the active paid included-only database fixtures')
+modes.add_argument('--paid-included-settlement', action='store_true', help='run the native included receipt settlement fixture')
 args = parser.parse_args()
 
 
@@ -61,9 +64,17 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261221155629','20261221160224','20261221163345','20261221164318',
             '20261221164324','20261221165346','20261221165612'
         )]
-        if args.settlement:
-            setup += [migration(version) for version in ('20261217184200', '20261221170220', '20261221170905',
-                                                        '20261221171832', '20261221172125')]
+        setup += [
+            migration('0072').split('-- Preserve the temporary daily cap', 1)[0],
+            migration('20261220175000').split('alter table public.ai_usage_funding_corrections')[0],
+            migration('20261220200000').split('-- Older queued messages')[0]
+        ]
+        setup += [migration(version) for version in (
+            '20261217184200','20261221170220','20261221170905','20261221171832',
+            '20261221172125','20261221172356','20261221172914'
+        )]
+        if args.settlement or args.paid_included_settlement:
+            setup.append(migration('20261221173002'))
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
         if args.settlement:
@@ -71,7 +82,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
             raise SystemExit(0)
 
-        attempt = "select teviq_billing_private.admit_regional_meta_prepaid_grace"
+        if args.paid_included_settlement:
+            sql((ROOT / 'scripts' / 'test-regional-paid-included-settlement.sql').read_text())
+            print('PASS included settlement: exact actual usage, verified zero, late evidence and preserved unknown holds')
+            raise SystemExit(0)
+
+        if args.paid_included:
+            sql((ROOT / 'scripts' / 'test-regional-meta-paid-included-admission.sql').read_text())
+        mode = 'paid_included' if args.paid_included else 'prepaid_grace'
+        attempt = f"select teviq_billing_private.admit_regional_meta_{mode}"
         first = (attempt + "('beef0000-0000-4000-8000-000000000001','regional-admission-native','USD','whatsapp',"
                  "'fixture',7000,20000,1,'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');")
         second = (attempt + "('beef0000-0000-4000-8000-000000000002','regional-admission-native','USD','instagram',"
@@ -94,13 +113,24 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                     finally:
                         _, stderr = winner.communicate('commit;\n', timeout=5)
                         assert winner.returncode == 0, stderr
-                    assert pending.result(timeout=8) == 'daily_spending_cap'
+                    expected = 'insufficient_included_tokens' if args.paid_included else 'daily_spending_cap'
+                    assert pending.result(timeout=8) == expected
             finally:
                 if winner.poll() is None:
                     winner.terminate()
                     winner.communicate(timeout=5)
 
         assert sql(first) == 'recover_only'
+        if args.paid_included:
+            assert sql("""select jsonb_build_array(
+              (select count(*) from public.ai_usage_events where id::text like 'beef0000%'),
+              (select count(*) from teviq_billing_private.regional_prepaid_allocations),
+              (select count(*) from teviq_billing_private.regional_groq_dispatches),
+              teviq_billing_private.sum_regional_paid_included_commitments('pay_AdmissionNative'),
+              (select count(*) from public.ai_wallet_reservations)
+            )""") == '[1, 0, 0, 997000, 0]'
+            print('PASS one concurrent paid included admission won; the loser created no usage event or hold')
+            raise SystemExit(0)
         assert sql("""select jsonb_build_array(
           (select count(*) from public.ai_usage_events),
           (select count(*) from teviq_billing_private.regional_prepaid_allocations),
