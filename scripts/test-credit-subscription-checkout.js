@@ -335,6 +335,7 @@ test('staged owner routes bind reservation replay and reviewed recharge quotes',
   const issuedQuote = { quoteId: requestId, packageVersion: 'fixture-inr-v1', currency: 'INR',
     creditTokens: 500000, netMinor: 10000, taxMinor: 1800, totalMinor: 11800 };
   const quoteAttempts = [];
+  let acceptance;
   const db = {
     async rpc(name, args) {
       if (name === 'workspace_team_role') {
@@ -348,6 +349,15 @@ test('staged owner routes bind reservation replay and reviewed recharge quotes',
         quoteAttempts.push(args);
         return { data: args.p_package === issuedQuote.packageVersion
           ? { status: 'quoted', quote: issuedQuote } : { status: 'package_unavailable' } };
+      }
+      if (name === 'accept_reviewed_regional_prepaid_quote') {
+        assert.deepEqual({ ...args, p_terms: undefined }, {
+          p_brand: brandId, p_actor: owner, p_id: requestId, p_consent: 'regional-prepaid-v1', p_terms: undefined
+        });
+        if (args.p_terms.totalMinor !== issuedQuote.totalMinor) return { data: 'consent_mismatch' };
+        if (acceptance) return { data: 'already_accepted' };
+        acceptance = args.p_terms;
+        return { data: 'accepted' };
       }
       assert.equal(name, 'reserve_reviewed_regional_credit_contract');
       assert.equal(args.p_actor, owner);
@@ -426,6 +436,17 @@ test('staged owner routes bind reservation replay and reviewed recharge quotes',
   assert.deepEqual(await quoted.json(), { quote: issuedQuote, checkoutAvailable: false });
   assert.deepEqual(quoteAttempts, [{ p_brand: brandId, p_actor: owner, p_id: requestId, p_package: issuedQuote.packageVersion }]);
   assert.equal((await quote(owner, { ...quoteRequest, packageVersion: 'unknown' })).status, 409);
+  const accept = (actor, received, consentVersion = 'regional-prepaid-v1') =>
+    fetch(`${base}/${brandId}/regional-recharge/quote/accept`, {
+      method: 'POST', headers: { 'x-test-user': actor, 'content-type': 'application/json' },
+      body: JSON.stringify({ quote: received, consentVersion }), signal: AbortSignal.timeout(5000)
+    });
+  assert.equal((await accept('user_FormerOwner', issuedQuote)).status, 403);
+  assert.equal((await accept(owner, issuedQuote, 'wrong-version')).status, 400);
+  assert.equal((await accept(owner, { ...issuedQuote, totalMinor: 1 })).status, 409);
+  assert.equal(acceptance, undefined);
+  assert.deepEqual(await (await accept(owner, issuedQuote)).json(), { status: 'accepted', checkoutAvailable: false });
+  assert.deepEqual(await (await accept(owner, issuedQuote)).json(), { status: 'already_accepted', checkoutAvailable: false });
   assert.equal(planReads, 2, 'Issuing a reviewed quote must not call the payment provider');
 
   const revoked = await reserve();
@@ -507,4 +528,40 @@ test('the paid safety pilot stays scoped to the exact isolated checkout and surv
   const replay = await billing.start(request, f);
   assert.equal(replay.credit_paid_daily_safety_units, 36000);
   assert.deepEqual(f.changes, ['verify_plan', 'reserve', 'create', 'attach']);
+});
+
+test('regional prepaid order binding reads only an exact unpaid Test Mode order', async () => {
+  const { bindRegionalPrepaidOrder } = require('../services/regionalPrepaidOrderBinding.service');
+  for (const [currency, priceVersion, totalMinor] of [
+    ['INR', 'credit-recharge-inr-v2', 11800], ['USD', 'credit-recharge-usd-v1', 500]
+  ]) {
+    const quote = { currency, priceVersion, totalMinor, quoteId: 'a49c516f-f5ad-4126-8649-63f883716a01' };
+    const request = { brandId, userId: 'user_RegionalOwner', quote, providerOrderId: 'order_Regional' };
+    const valid = { id: request.providerOrderId, entity: 'order', amount_paid: 0, amount_due: totalMinor, amount: totalMinor,
+      currency, receipt: quote.quoteId, status: 'created', attempts: 0, created_at: 1800000000,
+      notes: { teviq_workspace_id: brandId, teviq_credit_price_version: priceVersion } };
+    const env = { ...flags, REGIONAL_PREPAID_QUOTE_TEST_ENABLED: 'true', REGIONAL_PREPAID_QUOTE_TEST_BRAND: brandId,
+      REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED: 'true' };
+    const reads = [];
+    const writes = [];
+    let current = valid;
+    const deps = { env, gateway: { keyId: flags.RAZORPAY_KEY_ID, async order(id) {
+      reads.push(id); return current;
+    } }, db: { async rpc(name, args) { writes.push([name, args]); return { data: 'bound' }; } } };
+    await assert.rejects(bindRegionalPrepaidOrder(request, { ...deps, env: { ...env, NODE_ENV: 'production' } }),
+      /regional_prepaid_order_binding_unavailable/);
+    assert.deepEqual(reads, []);
+    for (const mismatch of [{ status: 'paid' }, { attempts: 1 }, { receipt: 'other' }, { currency: 'EUR' },
+      { amount_due: 0 }, { checkout: { partial_payment: true } }, { notes: { ...valid.notes, teviq_workspace_id: 'other' } }]) {
+      current = { ...valid, ...mismatch };
+      assert.equal(await bindRegionalPrepaidOrder(request, deps), 'provider_order_mismatch');
+    }
+    assert.deepEqual(writes, []);
+    current = valid;
+    assert.equal(await bindRegionalPrepaidOrder(request, deps), 'bound');
+    assert.deepEqual(writes, [['bind_reviewed_regional_prepaid_order', {
+      p_brand: brandId, p_actor: request.userId, p_id: quote.quoteId, p_provider_order: request.providerOrderId,
+      p_currency: currency, p_price_version: priceVersion, p_total_minor: totalMinor, p_created_epoch: valid.created_at
+    }]]);
+  }
 });

@@ -5,8 +5,9 @@ const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/sub
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
-const {creditOfferEnabled,creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
+const {creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
 const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
+const {isRegionalPrepaidQuoteTarget}=require('../services/regionalPrepaidOrderBinding.service');
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
  return async(req,res)=>{
@@ -90,10 +91,7 @@ router.post('/:brandId/regional-checkout/reservation',async(req,res)=>{
 router.post('/:brandId/regional-recharge/quote',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const brandId=req.params.brandId;
- if(!isWorkspaceTeamMode()||!creditOfferEnabled(process.env)||
-    process.env.REGIONAL_PREPAID_QUOTE_TEST_ENABLED!=='true'||process.env.REGIONAL_PREPAID_QUOTE_TEST_BRAND!==brandId||brandId==='teviq'){
-  return res.sendStatus(404);
- }
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
  const {body}=req;
  if(!body||Object.keys(body).length!==2||typeof body.requestId!=='string'||
     !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.requestId)||
@@ -118,6 +116,30 @@ router.post('/:brandId/regional-recharge/quote',async(req,res)=>{
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
  }
  return res.status(503).json({error:'regional_recharge_quote_unavailable',retryWithSameRequestId:true});
+});
+router.post('/:brandId/regional-recharge/quote/accept',async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ const quote=body?.quote;
+ if(!body||Object.keys(body).length!==2||body.consentVersion!=='regional-prepaid-v1'||
+    typeof quote?.quoteId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote.quoteId)){
+  return res.status(400).json({error:'invalid_regional_recharge_consent'});
+ }
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=service.dependencies();
+  const status=await service.result(db.rpc('accept_reviewed_regional_prepaid_quote',{
+   p_brand:brandId,p_actor:owner.userId,p_id:quote.quoteId,p_consent:body.consentVersion,p_terms:quote
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
+  if(status==='quote_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_recharge_consent_unconfirmed',retryWithSameRequestId:true});
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
