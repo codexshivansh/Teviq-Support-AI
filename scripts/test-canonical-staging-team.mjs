@@ -53,6 +53,21 @@ function revision(directory) {
   return sha;
 }
 
+function expectedBackendRevision() {
+  const current = revision(repo);
+  const deployed = process.env.TEVIQ_QA_EXPECTED_RENDER_REVISION || current;
+  assert.match(deployed, shaPattern);
+  if (deployed === current) return current;
+
+  const options = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 };
+  execFileSync('git', ['merge-base', '--is-ancestor', deployed, current], options);
+  const paths = execFileSync('git', ['diff', '--name-only', '-z', deployed, current], options).split('\0').filter(Boolean);
+  assert.ok(paths.every(path => /^docs\//.test(path) ||
+    /^scripts\/test-(?:canonical-staging-team|staging-site-billing|staging-platform-permissions|staging-customer-assistant-settings)\.mjs$/.test(path)),
+    'A pinned Render revision requires the same backend code as the current checkout.');
+  return deployed;
+}
+
 function readDeployment() {
   const result = execFileSync('npm', [
     'exec', '--offline', '--', 'vercel', 'api',
@@ -128,7 +143,7 @@ async function main() {
   const checkOnly = args.length === 1 && args[0] === '--check-only';
   assert.ok(checkOnly || (args.every(name => scenarios.has(name)) && new Set(args).size === args.length),
     'Use --check-only, --list or one or more distinct scenario names.');
-  const expected = { dashboard: revision(dashboard), backend: revision(repo) };
+  const expected = { dashboard: revision(dashboard), backend: expectedBackendRevision() };
   const pinned = await verifyCheckpoint(expected);
   console.log(JSON.stringify({ ...expected, deployment: pinned.id, asset: pinned.asset }));
   if (checkOnly) return;

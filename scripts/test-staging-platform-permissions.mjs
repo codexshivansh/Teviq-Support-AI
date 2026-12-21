@@ -130,6 +130,10 @@ function sql(statement) {
   return result.stdout;
 }
 
+const emptyRoster = sql('select not exists (select from public.platform_team_members);');
+assert.ok(emptyRoster.split('\n').some(line => line.trim() === 't'),
+  'Platform fixture requires an empty isolated roster. Existing memberships were preserved and no test identities were enrolled.');
+
 const executablePath = process.env.TEVIQ_QA_BROWSER_PATH;
 const browser = await chromium.launch(executablePath ? { executablePath } : {});
 const accounts = [];

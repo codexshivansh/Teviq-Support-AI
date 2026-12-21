@@ -184,9 +184,11 @@ try {
   await page.getByRole('button', { name: 'Skip for now', exact: true }).click();
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   await page.getByRole('button', { name: "I'll do this later", exact: true }).click();
-  const isWorkspaceBilling = url => url.origin === stagingBackend &&
-    /^\/api\/subscriptions\/qa-billing-journey-[a-f0-9]+-[a-f0-9]+$/.test(url.pathname);
-  const isDashboardCatalog = url => url.origin === stagingBackend && url.pathname === '/api/subscriptions/plans';
+  const fixture = workspace();
+  assert.ok(fixture, 'Expected the newly onboarded isolated workspace.');
+  const subscriptionPath = '/api/subscriptions/' + encodeURIComponent(fixture.id);
+  const isWorkspaceBilling = url => url.origin === stagingBackend && url.pathname === subscriptionPath;
+  const isDashboardCatalog = url => url.origin === stagingBackend && url.pathname === subscriptionPath + '/plans';
   const failedBillingRead = route => route.request().method() === 'GET'
     ? route.fulfill({
       status: 503,

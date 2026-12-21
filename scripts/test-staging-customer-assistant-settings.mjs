@@ -1025,9 +1025,10 @@ function seedDowngradeSeats() {
       amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,trial_started_at,trial_ends_at,access_started_at)
     values ('${subscription}','${brand}','${brand}-billing','growth-test-v1','fixture-growth','${brand}-growth',319900,
       'INR','["widget","whatsapp","instagram"]',30,30000,'test',now()-interval '32 days',now()-interval '29 days',now()-interval '32 days');
-    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,
+      amount_paise,provider_subscription_id,provider_paid_at)
     values ('${brand}-growth-payment','${brand}-growth-invoice','${subscription}',
-      now()-interval '29 days',now()+interval '1 day',319900,'${brand}-growth');
+      now()-interval '29 days',now()+interval '1 day',319900,'${brand}-growth',now()-interval '29 days');
     update public.billing_subscriptions set paid_until=now()+interval '1 day' where id='${subscription}';
     insert into public.ai_usage_cycles(id,brand_id,subscription_id,period_start,period_end,cycle_kind,included_allowance,source_payment_id)
     select gen_random_uuid(),'${brand}',subscription_id,period_start,period_end,'paid',6000000,payment_id
@@ -1094,9 +1095,10 @@ async function verifyDowngradeSeats() {
   assert.equal((await getRoster()).members.filter(member => member.status === 'active').length, 4);
   assert.deepEqual(await getSuspensions(), []);
   sql(`
-    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_subscription_id)
+    insert into public.billing_subscription_payments(payment_id,invoice_id,subscription_id,period_start,period_end,
+      amount_paise,provider_subscription_id,provider_paid_at)
     values ('${brand}-starter-payment','${brand}-starter-invoice','${subscription}','${downgradeBoundary}',
-      '${downgradeBoundary}'::timestamptz+interval '30 days',99900,'${brand}-starter');
+      '${downgradeBoundary}'::timestamptz+interval '30 days',99900,'${brand}-starter','${downgradeBoundary}');
     update public.billing_subscriptions set paid_until='${downgradeBoundary}'::timestamptz+interval '30 days'
       where id='${subscription}';
     update public.ai_usage_cycles set source_payment_id='${brand}-starter-payment' where id='${downgradeCycle}';
