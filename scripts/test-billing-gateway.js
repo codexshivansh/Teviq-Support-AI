@@ -2,6 +2,19 @@ const assert = require('node:assert/strict');
 const { createBillingGateway } = require('../services/billingGateway.service');
 (async () => {
   assert.throws(() => createBillingGateway({ keyId: 'rzp_live_placeholder', keySecret: 'test' }));
+  const quoteId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+  const regionalGateway = createBillingGateway({keyId:'rzp_test_fixture',keySecret:'fixture',fetchImpl:async (url,options)=>{
+    assert.equal(url,'https://api.razorpay.com/v1/orders');
+    assert.equal(options.method,'POST');
+    assert.deepEqual(JSON.parse(options.body),{
+      receipt:quoteId,currency:'USD',amount:500,partial_payment:false,
+      notes:{teviq_workspace_id:'qa-regional',teviq_credit_price_version:'credit-recharge-usd-v1'}
+    });
+    return {ok:true,json:async()=>({id:'order_RegionalFixture'})};
+  }});
+  const regional = {workspaceId:'qa-regional',quoteId,currency:'USD',totalMinor:500,priceVersion:'credit-recharge-usd-v1'};
+  assert.throws(()=>regionalGateway.createRegionalPrepaidOrder({...regional,totalMinor:0}),/invalid_regional_prepaid_order/);
+  assert.deepEqual(await regionalGateway.createRegionalPrepaidOrder(regional),{id:'order_RegionalFixture'});
   const order = { provider_order_id: 'order_test', amount_paise: 99900, currency: 'INR' };
   let payment = { id: 'pay_test', order_id: 'order_test', amount: 99900, currency: 'INR', status: 'authorized', amount_refunded: 0 };
   let activated = 0;

@@ -565,3 +565,54 @@ test('regional prepaid order binding reads only an exact unpaid Test Mode order'
     }]]);
   }
 });
+
+test('an ambiguous regional order dispatch is recovered by receipt without a second provider create', async () => {
+  const { prepareRegionalPrepaidOrder } = require('../services/regionalPrepaidOrderBinding.service');
+  const request = { brandId, userId: 'user_RegionalOwner', requestId: 'a49c516f-f5ad-4126-8649-63f883716a01' };
+  const quote = { quoteId: request.requestId, currency: 'USD', priceVersion: 'credit-recharge-usd-v1', totalMinor: 500 };
+  const env = { ...flags, REGIONAL_PREPAID_QUOTE_TEST_ENABLED: 'true', REGIONAL_PREPAID_QUOTE_TEST_BRAND: brandId,
+    REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED: 'true', REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED: 'true' };
+  const order = { id: 'order_Recovered', receipt: request.requestId, entity: 'order', status: 'created',
+    amount: 500, amount_due: 500, amount_paid: 0, attempts: 0, currency: 'USD', created_at: 1800000000,
+    notes: { teviq_workspace_id: brandId, teviq_credit_price_version: quote.priceVersion } };
+  let state = 'claimed';
+  let matches = [];
+  let creates = 0;
+  let inspections = 0;
+  const gateway = {
+    keyId: flags.RAZORPAY_KEY_ID,
+    async createRegionalPrepaidOrder(args) {
+      creates++;
+      assert.deepEqual(args, { workspaceId: brandId, quoteId: quote.quoteId, currency: 'USD',
+        totalMinor: 500, priceVersion: quote.priceVersion });
+      throw new Error('response lost after provider accepted request');
+    },
+    async findOrdersByReceipt(id) { assert.equal(id, quote.quoteId); return matches; },
+    async order(id) { inspections++; assert.equal(id, order.id); return order; }
+  };
+  const db = { async rpc(name, args) {
+    if (name === 'claim_regional_prepaid_provider_order') {
+      assert.deepEqual(args, { p_brand: brandId, p_actor: request.userId, p_id: quote.quoteId, p_test_key_id: gateway.keyId });
+      const status = state;
+      if (state === 'claimed') state = 'recover';
+      return { data: { status, quote, claimedEpoch: order.created_at, dispatchBefore: new Date(Date.now() + 60000).toISOString() } };
+    }
+    assert.equal(name, 'bind_reviewed_regional_prepaid_order');
+    assert.equal(args.p_provider_order, order.id);
+    state = 'already_bound';
+    return { data: 'bound' };
+  } };
+  const deps = { db, gateway, env };
+  await assert.rejects(prepareRegionalPrepaidOrder(request, { ...deps, env: { ...env, REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED: 'false' } }),
+    /regional_prepaid_order_creation_unavailable/);
+  assert.equal(await prepareRegionalPrepaidOrder(request, deps), 'order_recovery_pending');
+  assert.equal(await prepareRegionalPrepaidOrder(request, deps), 'order_recovery_pending');
+  matches = [order, { ...order, id: 'order_Duplicate' }];
+  assert.equal(await prepareRegionalPrepaidOrder(request, deps), 'provider_order_conflict');
+  assert.equal(inspections, 0);
+  matches = [order];
+  assert.equal(await prepareRegionalPrepaidOrder(request, deps), 'bound');
+  assert.equal(await prepareRegionalPrepaidOrder(request, deps), 'already_bound');
+  assert.equal(creates, 1);
+  assert.equal(inspections, 1);
+});

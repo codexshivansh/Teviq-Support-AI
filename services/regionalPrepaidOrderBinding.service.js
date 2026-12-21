@@ -11,7 +11,7 @@ function isRegionalPrepaidQuoteTarget(brandId, env = process.env) {
 
 // Call with authenticated owner context and an accepted quote. This service only
 // reads Razorpay Test Mode and persists an exact, unpaid order association.
-async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderId }, { db, gateway, env = process.env }) {
+async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderId, claimedEpoch = 0 }, { db, gateway, env = process.env }) {
   if (!isRegionalPrepaidQuoteTarget(brandId, env) || env.REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED !== 'true' ||
       !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID) {
     throw new Error('regional_prepaid_order_binding_unavailable');
@@ -28,7 +28,7 @@ async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderI
       order.status !== 'created' || order.amount_paid !== 0 || order.attempts !== 0 ||
       (order.partial_payment !== undefined && order.partial_payment !== false) ||
       (order.checkout?.partial_payment !== undefined && order.checkout.partial_payment !== false) ||
-      !Number.isSafeInteger(order.created_at) || order.created_at <= 0 ||
+      !Number.isSafeInteger(order.created_at) || order.created_at <= 0 || order.created_at < claimedEpoch ||
       order.notes?.teviq_workspace_id !== brandId || order.notes?.teviq_credit_price_version !== quote.priceVersion) {
     return 'provider_order_mismatch';
   }
@@ -43,4 +43,54 @@ async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderI
   return data;
 }
 
-module.exports = { isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder };
+function isRegionalPrepaidOrderCreationTarget(brandId, env = process.env) {
+  return isRegionalPrepaidQuoteTarget(brandId, env) &&
+    env.REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED === 'true' &&
+    env.REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED === 'true';
+}
+
+// Only the transaction that won the durable claim can dispatch a POST. After
+// any ambiguous outcome all subsequent calls read by the exact quote receipt.
+async function prepareRegionalPrepaidOrder({ brandId, userId, requestId }, { db, gateway, env = process.env }) {
+  if (!isRegionalPrepaidOrderCreationTarget(brandId, env) ||
+      !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID ||
+      !quoteId.test(requestId || '')) throw new Error('regional_prepaid_order_creation_unavailable');
+
+  const { data: claim, error } = await db.rpc('claim_regional_prepaid_provider_order', {
+    p_brand: brandId, p_actor: userId, p_id: requestId, p_test_key_id: gateway.keyId
+  });
+  if (error) throw new Error('regional_prepaid_order_claim_unconfirmed');
+  if (['already_bound', 'consent_required', 'quote_unavailable', 'provider_review_required', 'earlier_order_unresolved'].includes(claim?.status)) {
+    return claim.status;
+  }
+  if (!['claimed', 'recover'].includes(claim?.status) || claim.quote?.quoteId !== requestId ||
+      !Number.isSafeInteger(claim.claimedEpoch) || claim.claimedEpoch <= 0) {
+    throw new Error('regional_prepaid_order_claim_unconfirmed');
+  }
+  const quote = claim.quote;
+  let observedOrder;
+  try {
+    if (claim.status === 'claimed') {
+      if (!(Date.parse(claim.dispatchBefore) > Date.now())) return 'order_recovery_pending';
+      observedOrder = await gateway.createRegionalPrepaidOrder({
+        workspaceId: brandId, quoteId: requestId, currency: quote.currency,
+        totalMinor: quote.totalMinor, priceVersion: quote.priceVersion
+      });
+    } else {
+      const matches = await gateway.findOrdersByReceipt(requestId);
+      if (!matches.length) return 'order_recovery_pending';
+      if (matches.length !== 1 || matches[0]?.receipt !== requestId) return 'provider_order_conflict';
+      observedOrder = matches[0];
+    }
+    if (!orderId.test(observedOrder?.id || '')) return 'order_recovery_pending';
+    return await bindRegionalPrepaidOrder({
+      brandId, userId, quote, providerOrderId: observedOrder.id, claimedEpoch: claim.claimedEpoch
+    }, { db, gateway, env });
+  } catch {
+    return 'order_recovery_pending';
+  }
+}
+
+module.exports = {
+  isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder, isRegionalPrepaidOrderCreationTarget, prepareRegionalPrepaidOrder
+};

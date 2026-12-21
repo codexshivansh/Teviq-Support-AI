@@ -29,6 +29,16 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return { status: 'cancelled' };
     },
     createOrder: ({ id, amount_paise, currency }) => request('orders', { amount: amount_paise, currency, receipt: id, partial_payment: false }),
+    createRegionalPrepaidOrder({ workspaceId, quoteId, currency, totalMinor, priceVersion }) {
+      if (!/^[A-Za-z0-9_-]{1,200}$/.test(workspaceId || '') || workspaceId === 'teviq' ||
+          !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId || '') ||
+          !['INR', 'USD'].includes(currency) || !Number.isSafeInteger(totalMinor) || totalMinor <= 0 ||
+          !/^[a-z0-9-]{1,80}$/.test(priceVersion || '')) throw new Error('invalid_regional_prepaid_order');
+      return request('orders', {
+        receipt: quoteId, currency, amount: totalMinor, partial_payment: false,
+        notes: { teviq_workspace_id: workspaceId, teviq_credit_price_version: priceVersion }
+      });
+    },
     createWalletAutoTopupNoticeOrder({ receipt, total, token, paymentAfter }) {
       if (!/^wa_[a-f0-9]{32}$/.test(receipt || '') || !/^token_[A-Za-z0-9$]+$/.test(token || '') ||
           !Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(paymentAfter) || paymentAfter <= 0) {
