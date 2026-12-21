@@ -2022,6 +2022,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261220020821_bind_workspace_member_email_callbacks.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221015459_hold_conflicting_email_delivery_receipts.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-workspace-email-receipt-conflicts.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261219015745_workspace_invitation_read_overrides.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261219021144_explain_invitation_plan_change.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261220172000_record_invitation_email_delivery.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221064632_recheck_workspace_invitation_deadline_after_acceptance.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-workspace-invitation-acceptance-deadline.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
@@ -2032,6 +2037,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  console.log('PASS audited QA business binding, exact replay, historical safeguards and lifetime eligibility');
  console.log('PASS scoped purchased credit reconciliation, reservation holds, settlements, review and audit access');
  console.log('PASS same-time provider receipt conflicts are unresolved for wallet and member email deliveries');
+ console.log('PASS workspace invitation and paid entitlement deadlines roll back late acceptance writes');
  console.log('PASS credit usage attribution, replay, message counts, 30-minute sessions and workspace isolation');
  console.log('PASS credit cycle spending reconciles paid and grace windows, verified refunds and workspace isolation');
  console.log('PASS credit billing history separates verified payments, refunds and pending orders with stable pagination');
