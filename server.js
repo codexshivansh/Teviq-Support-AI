@@ -349,31 +349,39 @@ const server = app.listen(PORT, () => {
 
 server.ref();
 
+const workerStops = [];
+server.once('close', () => {
+  for (const stop of workerStops) {
+    try {
+      stop();
+    } catch (error) {
+      console.error('[workers] Background worker cleanup failed.', { name: error?.name });
+    }
+  }
+});
+
 // Deploy migration 0028 first. No provider call is made without a stored event.
 const { startChannelMessageWorker } = require('./services/channelMessageWorker.service');
-const stopChannelMessageWorker = startChannelMessageWorker();
-server.on('close', stopChannelMessageWorker);
+workerStops.push(startChannelMessageWorker());
 const { startAiUsageReconciliationMonitor } = require('./services/aiUsageReconciliation.service');
-const stopAiUsageMonitor = startAiUsageReconciliationMonitor();
-server.on('close', stopAiUsageMonitor);
+workerStops.push(startAiUsageReconciliationMonitor());
 const { startWalletAlertEmailWorker } = require('./services/walletAlertEmail.service');
-server.on('close', startWalletAlertEmailWorker());
+workerStops.push(startWalletAlertEmailWorker());
 const { startWorkspaceInvitationEmailWorker, startPlatformInvitationEmailWorker } = require('./services/workspaceInvitationEmail.service');
-server.on('close', startWorkspaceInvitationEmailWorker());
-server.on('close', startPlatformInvitationEmailWorker());
+workerStops.push(startWorkspaceInvitationEmailWorker(), startPlatformInvitationEmailWorker());
 const { startWorkspaceMemberEmailWorker } = require('./services/workspaceMemberEmail.service');
-server.on('close', startWorkspaceMemberEmailWorker());
+workerStops.push(startWorkspaceMemberEmailWorker());
 const { startWorkspaceKnowledgeFileCleanup } = require('./knowledge/workspaceKnowledgeFileCleanup.service');
-server.on('close', startWorkspaceKnowledgeFileCleanup());
+workerStops.push(startWorkspaceKnowledgeFileCleanup());
 const { startPaidUpgradeRecoveryWorker } = require('./services/paidUpgradeRecoveryWorker.service');
-server.on('close', startPaidUpgradeRecoveryWorker());
+workerStops.push(startPaidUpgradeRecoveryWorker());
 const { startWalletAutoTopupRecoveryWorker } = require('./services/walletAutoTopupRecovery.service');
 const walletAutoTopupRecovery = startWalletAutoTopupRecoveryWorker();
 app.locals.walletAutoTopupRecovery = walletAutoTopupRecovery;
-if (walletAutoTopupRecovery) server.on('close', walletAutoTopupRecovery.stop);
+if (walletAutoTopupRecovery) workerStops.push(walletAutoTopupRecovery.stop);
 const { startWalletAutoTopupDispatchWorker } = require('./services/walletAutoTopupDispatch.service');
-server.on('close', startWalletAutoTopupDispatchWorker());
+workerStops.push(startWalletAutoTopupDispatchWorker());
 const { startBillingTestScheduler } = require('./services/billingTestScheduler.service');
-server.once('listening', () => server.on('close', startBillingTestScheduler(server.address().port)));
+server.once('listening', () => workerStops.push(startBillingTestScheduler(server.address().port)));
 
 module.exports = { app, server };
