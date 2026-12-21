@@ -1,5 +1,6 @@
 """Run two real regional admissions against one shared original-currency cap."""
 
+from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
@@ -12,6 +13,9 @@ from time import monotonic, sleep
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / 'supabase' / 'migrations'
 BIN = Path(os.environ.get('TEVIQ_PG_BIN', '/opt/homebrew/opt/postgresql@17/bin'))
+parser = ArgumentParser()
+parser.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
+args = parser.parse_args()
 
 
 def command(executable, *args, source=None, timeout=25):
@@ -55,8 +59,16 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261221155629','20261221160224','20261221163345','20261221164318',
             '20261221164324','20261221165346','20261221165612'
         )]
+        if args.settlement:
+            setup += [migration(version) for version in ('20261217184200', '20261221170220', '20261221170905',
+                                                        '20261221171832')]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
+        if args.settlement:
+            sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
+            print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
+            raise SystemExit(0)
+
         attempt = "select teviq_billing_private.admit_regional_meta_prepaid_grace"
         first = (attempt + "('beef0000-0000-4000-8000-000000000001','regional-admission-native','USD','whatsapp',"
                  "'fixture',7000,20000,1,'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');")
