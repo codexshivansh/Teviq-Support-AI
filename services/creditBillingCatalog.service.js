@@ -168,6 +168,14 @@ async function verifyRegionalCreditProviderPlan(gateway, mappings, market) {
   return { version, providerPlanId, amountMinor, currency, period: plan.period, interval: plan.interval };
 }
 
+function isRegionalCreditTestEnvironment(env, gateway) {
+  const keyId = env?.RAZORPAY_KEY_ID;
+  return env?.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
+    isBillingTestDatabaseConfigured(env) && new URL(env.SUPABASE_URL).origin === stagingDatabase &&
+    typeof keyId === 'string' && /^rzp_test_[A-Za-z0-9]+$/.test(keyId) &&
+    gateway?.keyId === keyId && typeof gateway.plan === 'function';
+}
+
 // marketProjection comes from the service-only reviewed workspace market RPC.
 // Checkout must recheck the exact binding in its transaction before using these terms.
 async function buildRegionalCreditSubscriptionSnapshot({ marketProjection, gateway, mappings, env = process.env } = {}) {
@@ -182,11 +190,7 @@ async function buildRegionalCreditSubscriptionSnapshot({ marketProjection, gatew
       typeof policyVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(policyVersion)) {
     throw new Error('reviewed_billing_market_unavailable');
   }
-  const keyId = env?.RAZORPAY_KEY_ID;
-  if (env?.NODE_ENV !== 'staging' || env.BILLING_TEST_ENABLED !== 'true' ||
-      !isBillingTestDatabaseConfigured(env) || new URL(env.SUPABASE_URL).origin !== stagingDatabase ||
-      typeof keyId !== 'string' || !/^rzp_test_[A-Za-z0-9]+$/.test(keyId) ||
-      gateway?.keyId !== keyId || typeof gateway.plan !== 'function') {
+  if (!isRegionalCreditTestEnvironment(env, gateway)) {
     throw new Error('isolated_staging_test_mode_required');
   }
   if (!mappings || Object.getPrototypeOf(mappings) !== Object.prototype ||
@@ -241,4 +245,4 @@ function regionalCreditOffersPreview(env) {
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
   getRegionalCreditOffer, getRegionalCreditRechargeVersion, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
-  regionalCreditOffersPreview };
+  regionalCreditOffersPreview, isRegionalCreditTestEnvironment };

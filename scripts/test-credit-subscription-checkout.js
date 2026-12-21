@@ -1,3 +1,4 @@
+const { reserveOwnerRegionalCreditContract } = require('../services/regionalCreditContract.service');
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const billing = require('../services/subscriptionBilling.service');
@@ -244,6 +245,75 @@ test('an incorrectly priced Test Mode plan cannot produce a contract snapshot', 
     }
   }), /credit_plan_terms_mismatch/);
   assert.equal(reads, 1);
+});
+
+test('owner regional reservation submits only server-reviewed terms in both currencies', async () => {
+  for (const [market, currency, version, amount] of [
+    ['india', 'INR', 'v2', 99_900], ['international', 'USD', 'v1', 1_999]
+  ]) {
+    const brandId = 'regional-qa';
+    const userId = 'user_RegionalOwner';
+    const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+    const commercialVersion = `credit-subscription-${currency.toLowerCase()}-${version}`;
+    const env = {
+      ...flags,
+      REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
+      REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
+      RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [commercialVersion]: 'plan_Test' })
+    };
+    const calls = [];
+    let outcome = 'reserved';
+    let marketProjection = { market, currency, policyVersion: 'fixture-v1' };
+    const deps = {
+      env,
+      gateway: {
+        keyId: flags.RAZORPAY_KEY_ID,
+        async plan(id) {
+          calls.push(['provider', id]);
+          return { id, entity: 'plan', period: 'monthly', interval: 1,
+            item: { name: `Teviq AI Credits ${currency} ${version} (Test)`, currency, amount } };
+        }
+      },
+      db: {
+        async rpc(name, args) {
+          calls.push([name, args]);
+          return { data: name === 'resolve_reviewed_workspace_billing_market' ? marketProjection : outcome };
+        }
+      }
+    };
+    const request = { brandId, userId, requestId, currency: 'GBP', amountMinor: 1, providerPlanId: 'plan_Client' };
+    assert.equal(await reserveOwnerRegionalCreditContract(request, deps), 'reserved');
+    assert.deepEqual(calls, [
+      ['resolve_reviewed_workspace_billing_market', { p_brand: brandId, p_actor: userId }],
+      ['provider', 'plan_Test'],
+      ['reserve_reviewed_regional_credit_contract', {
+        p_brand: brandId, p_actor: userId, p_request_id: requestId,
+        p_snapshot: {
+          ...marketProjection, commercialVersion, amountMinor: amount, monthlyCredits: 1_000,
+          channels: ['widget', 'whatsapp', 'instagram'], interval: 'month', intervalCount: 1, providerPlanId: 'plan_Test'
+        }
+      }]
+    ]);
+    for (outcome of ['already_reserved', 'reviewed_market_unavailable', 'test_plan_unattested',
+      'billing_history_requires_review', 'request_conflict', 'workspace_contract_conflict']) {
+      assert.equal(await reserveOwnerRegionalCreditContract(request, deps), outcome);
+    }
+    outcome = 'unexpected';
+    await assert.rejects(reserveOwnerRegionalCreditContract(request, deps), /regional_credit_contract_unavailable/);
+    calls.length = 0;
+    await assert.rejects(reserveOwnerRegionalCreditContract({ ...request, brandId: 'different' }, deps),
+      /regional_credit_contract_unavailable/);
+    await assert.rejects(reserveOwnerRegionalCreditContract(request, { ...deps, env: { ...env, NODE_ENV: 'production' } }),
+      /regional_credit_contract_unavailable/);
+    await assert.rejects(reserveOwnerRegionalCreditContract({ ...request, requestId: 'bad' }, deps),
+      /invalid_regional_contract_request/);
+    assert.deepEqual(calls, []);
+    marketProjection = null;
+    assert.equal(await reserveOwnerRegionalCreditContract(request, deps), 'reviewed_market_unavailable');
+    assert.deepEqual(calls, [
+      ['resolve_reviewed_workspace_billing_market', { p_brand: brandId, p_actor: userId }]
+    ]);
+  }
 });
 
 test('eligibility and explicit credit consent precede provider work', async t => {

@@ -60,6 +60,18 @@ insert into teviq_billing_private.regional_credit_test_plan_attestations
   ('plan_QaRegionalIndia','credit-subscription-inr-v2',clock_timestamp(),'qa-regional-contract-inr'),
   ('plan_QaRegionalGlobal','credit-subscription-usd-v1',clock_timestamp(),'qa-regional-contract-usd');
 
+do $missing_deadline$
+begin
+  if public.reserve_reviewed_regional_credit_contract('qa-regional-contract-india','user_RegionalContractindia',
+    'a49c516f-f5ad-4126-8649-63f883716a01',pg_temp.regional_contract_fixture('india')) <> 'test_plan_unattested'
+  then raise exception 'Evidence without a reviewed deadline was accepted'; end if;
+end;
+$missing_deadline$;
+
+update teviq_billing_private.regional_credit_test_plan_attestations
+set expires_at = clock_timestamp() + interval '1 hour'
+where provider_plan_id in ('plan_QaRegionalIndia', 'plan_QaRegionalGlobal');
+
 insert into public.billing_orders(id,brand_id,owner_user_id,provider_order_id,plan_version,amount_paise,
   currency,duration_days,max_calls_per_day,max_tokens_per_day,features,status)
 values ('663b882d-9eca-4b0f-9413-d3333a61e6e0','qa-regional-contract-history','user_RegionalContracthistory',
@@ -113,6 +125,18 @@ begin
 end;
 $claim$;
 reset role;
+
+update teviq_billing_private.regional_credit_test_plan_attestations
+set expires_at = clock_timestamp()
+where provider_plan_id = 'plan_QaRegionalIndia';
+
+do $expired$
+begin
+  if public.reserve_reviewed_regional_credit_contract('qa-regional-contract-india','user_RegionalContractindia',
+    'a49c516f-f5ad-4126-8649-63f883716a01',pg_temp.regional_contract_fixture('india')) <> 'test_plan_unattested'
+  then raise exception 'An exact replay bypassed expired evidence'; end if;
+end;
+$expired$;
 
 update public.client_workspace_owners set owner_user_id = 'user_RegionalContractNewOwner'
 where brand_id = 'qa-regional-contract-india';

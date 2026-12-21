@@ -2057,6 +2057,7 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('rollback');
  console.log('PASS reviewed billing market, currency history, owner scope, retired policy and service-only projection');
  await db.exec(fs.readFileSync('supabase/migrations/20261221142000_reserve_reviewed_regional_credit_contract.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221142500_expire_reviewed_regional_test_plan_evidence.sql','utf8'));
  assertRegionalContractCatalogParity((await db.query(catalogQuery)).rows);
  await db.exec('begin');
  const [contractSetup,contractAssertions]=fs.readFileSync('scripts/test-reviewed-regional-credit-contract.sql','utf8')
