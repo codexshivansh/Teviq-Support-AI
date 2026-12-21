@@ -305,12 +305,13 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             sql(platform)
             owner_lock = migration('20261220022302').split('create function public.record_verified_wallet_refund_as_platform_owner', 1)[0]
             sql(owner_lock)
-            for version in ('20261221173002','20261221172956','20261221175517','20261221175610','20261221180602'):
+            for version in ('20261221173002','20261221172956','20261221175517','20261221175610','20261221180602','20261221181134'):
                 sql(migration(version))
             source = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
             sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
             source = (ROOT / 'scripts' / 'test-regional-funded-usage-review.sql').read_text()
             sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
+            sql((ROOT / 'scripts' / 'test-regional-funded-usage-review-rpc.sql').read_text())
             print(f'PASS regional funded review scope, exact {args.funded_usage_review} totals, cursor, redaction and read-only guarantees')
             raise SystemExit(0)
         if args.postpaid_consent:
