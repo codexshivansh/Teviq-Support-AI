@@ -2177,6 +2177,14 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  assert.equal(regionalSafety.ceiling?.maxCallsPerDay,creditSubscriptionPlan.max_calls_per_day);
  assert.equal(regionalSafety.ceiling?.maxTokensPerDay,creditSubscriptionPlan.max_tokens_per_day);
  console.log('PASS signed regional paid daily safety, catalog parity, exact scope and stricter explicit limits');
+ // Recreate the historical operation column rolled back by the legacy fixture.
+ await db.exec("alter table public.channel_message_inbox add column reply_operation_id uuid default gen_random_uuid()");
+ await db.exec(fs.readFileSync('supabase/migrations/20261221164324_resolve_regional_meta_execution_evidence.sql','utf8'));
+ // The lot fixture rolled back the real allocation migration along with its data.
+ await db.exec(fs.readFileSync('supabase/migrations/20261221160224_journal_regional_prepaid_allocations.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221165612_admit_regional_meta_prepaid_grace.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-meta-grace-admission.sql','utf8'));
+ console.log('PASS atomic regional Meta prepaid grace, cross-channel caps and recover-only replay');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
