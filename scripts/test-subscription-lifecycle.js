@@ -2111,6 +2111,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('savepoint regional_renewal_dual_delivery_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-renewal-dual-delivery.sql','utf8'));
  await db.exec('rollback to savepoint regional_renewal_dual_delivery_fixture');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221155629_lock_regional_prepaid_funding_lot.sql','utf8'));
+ await db.exec('savepoint regional_funding_lot_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-prepaid-funding-lot.sql','utf8'));
+ await db.exec('rollback to savepoint regional_funding_lot_fixture');
+ console.log('PASS private regional lot principal, signed window and adjustment eligibility');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
