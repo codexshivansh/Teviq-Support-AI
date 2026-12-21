@@ -13,7 +13,7 @@ These rules describe the staged Team paths. The public Website chat is a custome
 | Review delivery and mark handled | Yes | Yes | Yes | Denied | Denied | Current role plus workspace lock at resolution |
 | Retry a saved delivery | Denied | Denied | Denied | Denied | Denied | Separate scoped platform action |
 | Read or edit Knowledge | Read and edit | Read and edit by default | Delegated read only | Denied | Delegated read only | Operational role. Eligible overrides affect read only. Dashboard editing uses the current server capability |
-| View Analytics and shared AI usage | Yes | Yes by default | Yes by default | Denied | Delegated read only | Operational role and eligible read override. Team usage excludes provider costs |
+| View Analytics and shared AI usage | Yes | Yes by default | Yes by default | Denied | Delegated read only | Operational role and eligible read override. Credit totals and conversation counts use the reconciled ledger and current Analytics permission. Provider costs and financial details use their own restricted views. |
 | View advanced team activity reports | Eligible | Eligible | Eligible | Denied | Denied | Active paid Growth entitlement and current Analytics access |
 | Configure operational settings and use AI Playground | Yes | Yes | Denied | Denied | Denied | Current operational role. Playground binds conversations to the workspace and Clerk session, rechecks access before generation and delivery, and retains the funded AI admission check. |
 | Edit AI support tone and sales reply language | Yes | Yes | Denied | Denied | Denied | Current operational role, active workspace, and matching version shared with scoped Platform editors |
