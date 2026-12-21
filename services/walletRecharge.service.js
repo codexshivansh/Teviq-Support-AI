@@ -7,6 +7,7 @@ const {creditOfferEnabled,quoteCreditRecharge,unitsPerCredit}=require('./creditB
 
 const STAGING_SUPABASE_URL = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const PAYMENT_ID = /^pay_[A-Za-z0-9]+$/;
+const ORDER_ID = /^order_[A-Za-z0-9]+$/;
 const PAYMENT_STATES = new Set(['created', 'authorized', 'captured', 'refunded', 'failed']);
 const REFUND_REVIEW_REASONS = new Set(['processed_refund_webhook','captured_payment_mismatch_or_refund','uncredited_refund_pending']);
 
@@ -147,16 +148,68 @@ async function createRechargeOrder({brandId,userId,price},{db,gateway}){
      (credit&&existing.credit_tax_bps!==price.taxBps))
    throw new Error('pending_recharge_exists');
   if(existing.review_required||!existing.provider_order_id)throw new Error('recharge_creation_requires_review');
+  if(credit)return resumeCreditRecharge({brandId,userId,rechargeId:existing.id},{db,gateway});
   return existing;
  }
  // A timeout may have created the provider order. Keep the intent for review;
  // never issue a second chargeable order for an ambiguous first attempt.
  const remote=await gateway.createOrder({id,amount_paise:price.totalPaise,currency:'INR'});
- if(!/^order_[A-Za-z0-9]+$/.test(remote?.id||'')||remote.amount!==price.totalPaise||
+ if(!ORDER_ID.test(remote?.id||'')||remote.amount!==price.totalPaise||
     remote.currency!=='INR'||remote.receipt!==id)throw new Error('recharge_creation_requires_review');
  const saved=await result(db.from('ai_wallet_recharges').update({provider_order_id:remote.id,
   status:'order_created',updated_at:new Date().toISOString()}).eq('id',id).eq('status','intent').select('*').single());
  return saved;
+}
+async function resumeCreditRecharge(target,deps){
+ const {brandId,userId,rechargeId}=target;
+ if(!creditRechargeEnabled(brandId)||!require('../middleware/workspacePermission.middleware').isWorkspaceTeamMode())
+  throw new Error('wallet_recharge_unavailable');
+ const {db,gateway}=deps??dependencies();
+ const {assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
+ const assertOwner=()=>assertCurrentBillingOwner(db,target);
+ const readRecharge=async()=>{
+  const row=await result(db.from('ai_wallet_recharges').select('*').eq('brand_id',brandId)
+   .eq('id',rechargeId).eq('owner_user_id',userId).maybeSingle());
+  if(!row)throw new Error('recharge_not_found');
+  if(row.status!=='order_created'||row.review_required||row.provider_payment_id||
+     row.paid_at||row.refund_reversed_at||row.uncredited_refunded_at||
+     !ORDER_ID.test(row.provider_order_id||'')||!Number.isSafeInteger(row.credit_units)||
+     row.credit_units<=0||row.credit_units%unitsPerCredit!==0||!row.credit_price_version||
+     row.currency!=='INR'||!Number.isSafeInteger(row.net_paise)||row.net_paise<=0||
+     !Number.isSafeInteger(row.tax_paise)||row.tax_paise<0||!Number.isSafeInteger(row.total_paise)||
+     row.net_paise+row.tax_paise!==row.total_paise)throw new Error('recharge_checkout_unavailable');
+  return row;
+ };
+ const assertEligible=async()=>{
+  const balance=await result(db.rpc('read_customer_credit_balance',{p_brand:brandId,p_actor:userId}));
+  if(balance?.rechargeEligible!==true||balance.paymentReview!==false||
+     balance.pendingRechargeId!==rechargeId||configuredWalletRechargeTaxBps()===null)
+   throw new Error('recharge_checkout_unavailable');
+ };
+ await assertOwner();
+ const row=await readRecharge();
+ await assertEligible();
+
+ // Read the order after the collection so a newly recorded attempt invalidates an older list.
+ const orderId=row.provider_order_id;
+ const payments=await gateway.paymentsForOrder(orderId);
+ const order=await gateway.order(orderId);
+ if(order?.entity!=='order'||order.id!==orderId||order.receipt!==row.id||order.amount!==row.total_paise||
+    order.currency!==row.currency||order.amount_paid!==0||order.amount_due!==row.total_paise||
+    order.attempts!==payments.length||order.status!==(payments.length?'attempted':'created')||
+    new Set(payments.map(payment=>payment?.id)).size!==payments.length||
+    payments.some(payment=>payment?.entity!=='payment'||!PAYMENT_ID.test(payment.id||'')||
+     payment.order_id!==orderId||payment.amount!==row.total_paise||payment.currency!==row.currency||
+     payment.status!=='failed'||payment.captured!==false||payment.amount_refunded!==0||payment.refund_status!==null))
+  throw new Error('recharge_checkout_unavailable');
+
+ const current=await readRecharge();
+ const reviewedFields=['provider_order_id','credit_units','credit_price_version','credit_tax_bps','currency',
+  'net_paise','tax_paise','total_paise'];
+ if(reviewedFields.some(field=>current[field]!==row[field]))throw new Error('recharge_checkout_unavailable');
+ await assertEligible();
+ await assertOwner();
+ return current;
 }
 async function refresh({brandId,userId,rechargeId,expectedPaymentId,platformOperatorUserId},deps=dependencies()){
  const row=await result(deps.db.from('ai_wallet_recharges').select('*').eq('id',rechargeId)
@@ -258,4 +311,4 @@ async function reconcileOpenRecharge(deps){
  return report;
 }
 module.exports={enabled,enabledForBrand,creditRechargeEnabled,quote,dependencies,create,createCreditRecharge,
- refresh,refreshForWorkspaceOwner,ownerSubscription,quoteSubscription,ensureRechargeEligible,reconcileOpenRecharge};
+ resumeCreditRecharge,refresh,refreshForWorkspaceOwner,ownerSubscription,quoteSubscription,ensureRechargeEligible,reconcileOpenRecharge};

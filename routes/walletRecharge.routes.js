@@ -8,6 +8,10 @@ const {unitsPerCredit}=require('../services/creditBillingCatalog.service');
 function creditTerms(row){
  return row.credit_units==null?{}:{credits:row.credit_units/unitsPerCredit,priceVersion:row.credit_price_version};
 }
+function creditCheckout(row){
+ return {recharge:{id:row.id,status:row.status,...creditTerms(row),netPaise:row.net_paise,taxPaise:row.tax_paise,
+  totalPaise:row.total_paise,currency:row.currency,orderId:row.provider_order_id},keyId:process.env.RAZORPAY_KEY_ID};
+}
 
 router.use('/:brandId',(req,res,next)=>{
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
@@ -63,19 +67,30 @@ router.post('/:brandId/credit-recharges',async(req,res)=>{
    expectedPriceVersion:req.body?.expectedPriceVersion,expectedTotalPaise:req.body?.expectedTotalPaise,
    expectedTaxBps:req.body?.expectedTaxBps},deps);
   await assertCurrentBillingOwner(deps.db,owner);
-  return res.json({recharge:{id:row.id,status:row.status,...creditTerms(row),
-   netPaise:row.net_paise,taxPaise:row.tax_paise,totalPaise:row.total_paise,
-   currency:row.currency,orderId:row.provider_order_id},keyId:process.env.RAZORPAY_KEY_ID});
+  return res.json(creditCheckout(row));
  }catch(error){
   if(['workspace_access_denied','workspace_not_owned'].includes(error.message))return res.sendStatus(403);
   if(error.message==='invalid_credit_quantity')return res.status(400).json({message:'Enter a valid credit quantity.'});
   if(error.message==='recharge_quote_changed')return res.status(409).json({
    code:'recharge_quote_changed',message:'Get a new recharge total and review it before continuing.'
   });
-  if(['pending_recharge_exists','recharge_creation_requires_review'].includes(error.message)){
+  if(['pending_recharge_exists','recharge_creation_requires_review','recharge_checkout_unavailable','recharge_not_found'].includes(error.message)){
    return res.status(409).json({message:'Check the recharge status before trying again.'});
   }
   return res.status(503).json({message:'Credit recharge is unavailable.'});
+ }
+});
+router.get('/:brandId/credit-recharges/:rechargeId/checkout',async(req,res)=>{
+ const {brandId,rechargeId}=req.params;
+ if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(rechargeId))return res.sendStatus(400);
+ try{
+  const row=await wallet.resumeCreditRecharge({brandId,rechargeId,userId:req.auth.userId});
+  return res.json(creditCheckout(row));
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.sendStatus(403);
+  if(error.message==='recharge_not_found')return res.sendStatus(404);
+  if(error.message==='recharge_checkout_unavailable')return res.status(409).json({message:'Check the recharge status before paying.'});
+  return res.status(503).json({message:'Credit checkout is unavailable.'});
  }
 });
 router.get('/:brandId/recharges/:rechargeId',async(req,res)=>{

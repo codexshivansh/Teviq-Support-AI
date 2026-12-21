@@ -420,6 +420,33 @@ walletRecharge.dependencies = () => ({
     assert.equal((await currentOwnerCreditOrder.json()).recharge.credits, 500);
     console.log('PASS credit recharge route stays gated and withholds checkout after owner revocation');
 
+    const resumeCreditOrder = (actor, id = recharge.id) => fetch(url + '/wallet/fixture/credit-recharges/' + id + '/checkout', {
+      headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.85' }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal((await resumeCreditOrder('successor')).status, 503);
+    let canResume = true;
+    walletRecharge.resumeCreditRecharge = async target => {
+      assert.deepEqual(target, { brandId: 'fixture', userId: 'successor', rechargeId: recharge.id });
+      if (!canResume) throw new Error('recharge_checkout_unavailable');
+      return { ...recharge, credit_units: 500000, credit_price_version: 'credit-recharge-inr-test-v1',
+        net_paise: 9950, tax_paise: 1791, total_paise: 11741 };
+    };
+    process.env.RAZORPAY_KEY_ID = 'rzp_test_fixture';
+    assert.equal((await resumeCreditOrder('successor', '00000000-0000-0000-0000-------------')).status, 400);
+    assert.equal((await resumeCreditOrder('payer')).status, 403);
+    const resumedRecharge = await resumeCreditOrder('successor');
+    assert.equal(resumedRecharge.status, 200);
+    assert.equal(resumedRecharge.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await resumedRecharge.json(), { recharge: {
+      id: recharge.id, status: 'order_created', credits: 500, priceVersion: 'credit-recharge-inr-test-v1',
+      netPaise: 9950, taxPaise: 1791, totalPaise: 11741, currency: 'INR', orderId: 'order_fixture'
+    }, keyId: 'rzp_test_fixture' });
+    canResume = false;
+    const blockedCheckout = await resumeCreditOrder('successor');
+    assert.equal(blockedCheckout.status, 409);
+    assert.doesNotMatch(await blockedCheckout.text(), /order_fixture|rzp_test_/);
+    console.log('PASS private, owner-scoped checkout recovery route and unavailable state');
+
     const creditPaths = [
       ['/credit-balance', 'read_customer_credit_balance', 'balance', 'totalAvailableCredits', '1.251'],
       ['/credit-usage?from=2026-12-06&to=2026-12-07', 'read_customer_credit_usage', 'usage', 'consumedCredits', '0.159'],
