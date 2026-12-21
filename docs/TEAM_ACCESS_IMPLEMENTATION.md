@@ -1268,3 +1268,7 @@ Canonical Preview `dpl_HDHMdahKCx4rbiJmhv4tBbpgk6j5` at dashboard `3e9a640` and 
 ### Refund delegation expiry during wallet contention
 
 Migration `20261221044200` makes the delegated refund review acquire the wallet-account lock before its final expiry check, including the first call that records a hold before fetching individual refunds. The original two-session staging fixture returned `incomplete_processed_refunds` when the scope expired during the wallet wait. A rollback-only rehearsal of the new routine returned `wallet_refund_permission_required`, with no review hold or audit row. The existing refund and revocation checks preserve one exact financial reversal and verify fixture cleanup. Run `node scripts/test-staging-platform-wallet-refund-contention.js --ca-file <isolated-root-certificate>` against isolated staging. The fixture uses synthetic payment evidence.
+
+### Platform invitation expiry during acceptance
+
+Migration `20261221045003` checks the invitation and delegated authority again after the membership and acceptance writes. If either expires while a write waits, the transaction discards the new membership, invitation acceptance, audit entry and any outbox cleanup. The isolated regression covers both revocation orders, delegated expiry during membership contention, and direct invitation expiry during membership and outbox contention. Run `node scripts/test-staging-platform-invitation-delegation-contention.js --ca-file <isolated-root-certificate>` against isolated staging. The fixture uses synthetic identities and sends no email.
