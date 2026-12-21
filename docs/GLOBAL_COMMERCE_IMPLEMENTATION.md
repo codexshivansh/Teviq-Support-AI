@@ -125,4 +125,12 @@ A signed active-paid Meta request now seals its available included credits first
 
 Paid-only and prepaid grace delivery keep their existing authority. The mixed mode has no postpaid draw or collection. The isolated routing slot remains unassigned. Hosted acceptance still requires the reviewed Render staging revision, approved workspace enrollment and dedicated Meta test assets.
 
+### Regional funded usage review
+
 The private regional funded usage review verifies the current Platform Owner and exact unexpired workspace grant. It shows unresolved holds with an unknown provider outcome, an over-ceiling receipt or a signed adjustment blocking the original lot or a required prepaid return. It exposes internal reservation cursors and exact original-currency hold totals. A prior settled charge awaiting a return stays outside the held balance. The projection reads no customer reply content and returns no provider or inbox identifiers. It does not change financial evidence or schedule reconciliation. Any future operator route must retain the platform MFA and scoped read-audit requirements.
+
+### Reviewed regional postpaid consent
+
+The private regional consent records use the current signed paid cycle and reviewed owner in the original currency. A verified Platform Owner can record an exact qualified terms review. Replacing terms retains the earlier revision. Owner consent binds the reviewed document, signed cycle, tariff, cap and expiry. Replaying a revoked consent does not restore it.
+
+These tables install empty. The consent does not provide payment authority or reserve exposure. G3-04 still requires provider-supported authorization and approved funding order, tax, collection, retry and suspension policy before the runtime can use it. The legacy postpaid journal remains separate.

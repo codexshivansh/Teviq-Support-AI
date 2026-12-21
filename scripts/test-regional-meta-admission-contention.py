@@ -27,6 +27,7 @@ modes.add_argument('--mixed-admission', action='store_true', help='run atomic mi
 modes.add_argument('--paid-split-settlement', action='store_true', help='run native split settlement order fixtures')
 modes.add_argument('--mixed-runtime', action='store_true', help='run signed three-rail settlement and Meta delivery')
 modes.add_argument('--funded-usage-review', choices=('INR','USD'), help='run private funded usage review in the exact original currency')
+modes.add_argument('--postpaid-consent', action='store_true', help='run reviewed regional consent for INR and USD')
 args = parser.parse_args()
 
 
@@ -286,16 +287,17 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         )]
         if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
             setup.append(migration('20261221173002'))
-        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
+        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime or args.postpaid_consent:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
-            setup += [f'create table public.{table}(brand_id text,customer_id text);'
-                      for table in ('chat_logs','conversation_states','leads','return_requests')]
-            setup += [migration(version) for version in (
-                '0029','0032','20261218194000','20261218195000','20261219231300','20261219232200',
-                '20261220020135','20261220203000','20261221174004','20261221180640'
-            )]
+            if not args.postpaid_consent:
+                setup += [f'create table public.{table}(brand_id text,customer_id text);'
+                          for table in ('chat_logs','conversation_states','leads','return_requests')]
+                setup += [migration(version) for version in (
+                    '0029','0032','20261218194000','20261218195000','20261219231300','20261219232200',
+                    '20261220020135','20261220203000','20261221174004','20261221180640'
+                )]
         sql('\n'.join(setup))
         if args.funded_usage_review:
             platform = team[team.index('create table public.platform_team_members'):].split(
@@ -310,6 +312,14 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             source = (ROOT / 'scripts' / 'test-regional-funded-usage-review.sql').read_text()
             sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
             print(f'PASS regional funded review scope, exact {args.funded_usage_review} totals, cursor, redaction and read-only guarantees')
+            raise SystemExit(0)
+        if args.postpaid_consent:
+            sql(migration('20261221180859'))
+            native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            fixture = (ROOT / 'scripts' / 'test-regional-postpaid-consent.sql').read_text()
+            for currency in ('INR', 'USD'):
+                sql(f"begin; set local teviq.fixture_admission_currency='{currency}';\n" + native + fixture + '\nrollback;')
+            print('PASS exact reviewed regional postpaid consent in INR and USD, current owner, signed cycle, supersession and revocation')
             raise SystemExit(0)
         if args.mixed_admission:
             sql(migration('20261221173002'))
