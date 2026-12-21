@@ -10,13 +10,21 @@ declare
   anchor timestamptz := date_trunc('second',now())-interval '1 day';
   scope uuid := gen_random_uuid();
   order_ids uuid[] := array[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
+  included_request uuid := gen_random_uuid();
+  reallocated_request uuid := gen_random_uuid();
   used_request uuid := gen_random_uuid();
   held_request uuid := gen_random_uuid();
   blocked_request uuid := gen_random_uuid();
   snapshot jsonb;
-  expected jsonb := '{"purchasedUnits":"1500000","refundedUnits":"500000","usedUnits":"1251",
-    "availableUnits":"496349","reviewUnits":"500000","heldUnits":"2400","purchaseFundingUnderReview":true}';
+  expected jsonb := '{"purchasedUnits":"1500000","refundedUnits":"500000","usedUnits":"1451",
+    "availableUnits":"496149","reviewUnits":"500000","heldUnits":"2400","purchaseFundingUnderReview":true}';
 begin
+  if has_function_privilege('anon','public.read_platform_wallet_ledger(text,text)','EXECUTE')
+    or has_function_privilege('authenticated','public.read_platform_wallet_ledger(text,text)','EXECUTE')
+    or not has_function_privilege('service_role','public.read_platform_wallet_ledger(text,text)','EXECUTE') then
+    raise exception 'The scoped ledger must remain executable only by the backend service role';
+  end if;
+
   insert into public.brands(id,brand_name,brand_category,support_language,is_active) values
     (workspace,'Credit ledger QA','fashion','en',true),
     (other_workspace,'Other credit ledger QA','fashion','en',true);
@@ -59,6 +67,20 @@ begin
     end if;
     update public.ai_wallet_recharges set paid_at=now()-(4-n)*interval '1 second' where id=order_ids[n];
   end loop;
+
+  update public.ai_usage_cycles set included_used=included_allowance-1000 where brand_id=workspace and cycle_kind='paid';
+  if public.reserve_funded_ai_usage(included_request,workspace,'instagram','openai/gpt-oss-20b',1000,1000000,199000000)
+      is distinct from 'allowed'
+    or public.reserve_funded_ai_usage(reallocated_request,workspace,'widget','openai/gpt-oss-20b',500,1000000,199000000)
+      is distinct from 'allowed'
+    or public.settle_funded_ai_usage(reallocated_request,400,100,500) is distinct from 'settled'
+    or public.settle_funded_ai_usage(included_request,600,100,700) is distinct from 'settled' then
+    raise exception 'The overlapping usage fixture could not reserve and settle';
+  end if;
+  if (select prepaid_tokens_used from public.ai_wallet_reservations where id=reallocated_request) is distinct from 200 then
+    raise exception 'The fixture did not restore 300 purchased units from the overlapping included reservation';
+  end if;
+
   if public.reserve_funded_ai_usage(used_request,workspace,'widget','openai/gpt-oss-20b',2000,1000000,199000000)
       is distinct from 'allowed'
     or public.settle_funded_ai_usage(used_request,1000,251,1251) is distinct from 'settled'
@@ -95,6 +117,58 @@ begin
   end if;
   reset role;
 
+  if public.settle_wallet_usage(held_request,null) is distinct from 'unknown' then
+    raise exception 'The fixture did not keep the unresolved request in review';
+  end if;
+  if (public.read_platform_wallet_ledger(actor,workspace)->'purchasedCredit') is distinct from expected then
+    raise exception 'An unknown request must retain its full funded hold';
+  end if;
+
+  -- Moving credits from available to held preserves the lot total, but only a
+  -- backed, open reservation can account for the increase.
+  begin
+    update public.ai_purchased_credit_lots set available_units=available_units-1, held_units=held_units+1
+      where recharge_id=order_ids[1];
+    perform public.read_platform_wallet_ledger(actor,workspace);
+    raise exception 'An unsupported hold was exposed as reconciled';
+  exception when others then
+    if sqlerrm<>'inconsistent_purchased_credit_ledger' then raise; end if;
+  end;
+
+  begin
+    delete from public.ai_purchased_credit_allocations where reservation_id=held_request;
+    update public.ai_purchased_credit_lots set available_units=available_units+2400, held_units=0
+      where recharge_id=order_ids[1];
+    perform public.read_platform_wallet_ledger(actor,workspace);
+    raise exception 'A reservation lost its allocation without a reconciliation error';
+  exception when others then
+    if sqlerrm<>'inconsistent_purchased_credit_ledger' then raise; end if;
+  end;
+
+  begin
+    update public.ai_wallet_reservations set brand_id=other_workspace where id=held_request;
+    perform public.read_platform_wallet_ledger(actor,workspace);
+    raise exception 'An allocation for a different workspace backed the scoped balance';
+  exception when others then
+    if sqlerrm<>'inconsistent_purchased_credit_ledger' then raise; end if;
+  end;
+
+  begin
+    update public.ai_purchased_credit_allocations set used_units=1250 where reservation_id=used_request;
+    perform public.read_platform_wallet_ledger(actor,workspace);
+    raise exception 'The settlement allocation disagreed with the ledger movement';
+  exception when others then
+    if sqlerrm<>'inconsistent_purchased_credit_ledger' then raise; end if;
+  end;
+
+  begin
+    update public.ai_wallet_reservations set included_tokens_used=1, prepaid_tokens_used=1250 where id=used_request;
+    perform public.read_platform_wallet_ledger(actor,workspace);
+    raise exception 'The request settlement disagreed with its prepaid ledger movements';
+  exception when others then
+    if sqlerrm<>'inconsistent_purchased_credit_ledger' then raise; end if;
+  end;
+
   -- An overstatement on one lot cannot be hidden by an offset on another lot.
   update public.ai_purchased_credit_lots set available_units=available_units+
     case when recharge_id=order_ids[1] then 1 else -1 end where recharge_id in (order_ids[1],order_ids[2]);
@@ -107,7 +181,7 @@ begin
   update public.platform_team_workspace_scopes set revoked_at=now() where id=scope;
   if public.read_platform_wallet_ledger(actor,workspace) is not null
     or (select count(*) from public.platform_team_workspace_access_audit
-      where scope_id=scope and action='workspace.wallet_ledger.read')<>3 then
+      where scope_id=scope and action='workspace.wallet_ledger.read')<>4 then
     raise exception 'Denied or inconsistent reads changed the scope audit';
   end if;
 end
