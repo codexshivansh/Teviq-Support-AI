@@ -99,7 +99,7 @@ function verifyRegionalPrepaidRechargeCapture({ workspaceId, quote, order, order
 
 // Call with a persisted server quote and the Razorpay Test Mode billing gateway.
 // Read-only evidence cannot fence a concurrent refund or dispute at posting time.
-async function readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway } = {}) {
+async function readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway, signedReceipt } = {}) {
   const terms = readQuoteTerms(workspaceId, quote);
   if (!/^rzp_test_/.test(gateway?.keyId || '')) throw new Error('billing_test_credentials_required');
 
@@ -114,6 +114,10 @@ async function readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway 
   const captures = orderPayments.filter(attempt => attempt?.status === 'captured');
   if (captures.length !== 1) throw new Error('regional_recharge_payment_mismatch');
   const capture = captures[0];
+  if (signedReceipt && (capture.id !== signedReceipt.providerPaymentId ||
+      capture.created_at !== signedReceipt.paymentCreatedEpoch)) {
+    throw new Error('regional_recharge_payment_mismatch');
+  }
   verifyAttempt(capture, {
     provider_order_id: terms.providerOrderId, amount_paise: terms.totalMinor, currency: terms.currency
   }, 'captured');
@@ -123,6 +127,9 @@ async function readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway 
     gateway.disputesForPayment(capture.id)
   ]);
   const payment = await gateway.payment(capture.id);
+  if (signedReceipt && payment?.created_at !== signedReceipt.paymentCreatedEpoch) {
+    throw new Error('regional_recharge_payment_mismatch');
+  }
   return verifyRegionalPrepaidRechargeCapture({
     workspaceId, quote, order, orderPayments, payment,
     adjustments: {

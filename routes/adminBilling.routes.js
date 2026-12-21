@@ -9,6 +9,8 @@ const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services
 const { createClient } = require('@supabase/supabase-js');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
+const { createBillingGateway } = require('../services/billingGateway.service');
+const { isRegionalReconciliationTarget, rehearseRegionalRechargeCapture } = require('../services/regionalRechargeReconciliation.service');
 
 const router = express.Router();
 
@@ -108,6 +110,27 @@ router.get('/regional-recharge-reviews', (req, res, next) => {
     }, false, db);
   } catch {
     return res.status(503).json({ error: 'regional_recharge_reviews_unavailable' });
+  }
+}));
+router.post('/regional-recharge-reviews/:quoteId/rehearse', (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  if (!isRegionalReconciliationTarget(process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND)) return res.sendStatus(404);
+  next();
+}, requireRecentPlatformOwner, asyncHandler(async (req, res) => {
+  const { quoteId } = req.params;
+  if (!isQuoteId(quoteId) || Object.keys(req.query).length || req.headers['transfer-encoding'] ||
+      (req.headers['content-length'] && req.headers['content-length'] !== '0')) return res.sendStatus(400);
+  try {
+    const { db } = service.dependencies();
+    const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
+    const status = await rehearseRegionalRechargeCapture({
+      brandId: process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND, operatorId: req.auth.userId, quoteId
+    }, { db, gateway });
+    if (status === 'operator_unavailable') return res.status(403).json({ error: 'platform_owner_required' });
+    if (status === 'review_unavailable') return res.status(409).json({ error: 'regional_reconciliation_review_required' });
+    return requireRecentPlatformOwner(req, res, () => sendBillingRead(req, res, { quoteId, status, postingAttempted: false }, false, db));
+  } catch {
+    return res.status(503).json({ error: 'regional_reconciliation_unavailable' });
   }
 }));
 router.get('/issues', asyncHandler(async (req, res) => {

@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const express = require('express');
 const supabase = require('@supabase/supabase-js');
 const metadata = require('../services/clerkMetadata.service');
+const rehearsal = require('../services/regionalRechargeReconciliation.service');
 
 const stagingUrl = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const dashboard = 'https://fixture-dashboard.example';
@@ -38,6 +39,17 @@ metadata.getClerkClient = () => ({
   sessions: { getSession: async sessionId => ({ status: 'active', id: sessionId, userId: actor }) }
 });
 metadata.getUserPublicMetadata = async () => ({ role: 'teviq_admin' });
+let rehearsalStatus = 'capture_verified';
+let revokeDuringRehearsal = false;
+let rehearsalCalls = 0;
+rehearsal.rehearseRegionalRechargeCapture = async (input, dependencies) => {
+  assert.deepEqual(input, { brandId: 'regional-qa', operatorId: actor, quoteId });
+  assert.equal(dependencies.db, db);
+  assert.equal(dependencies.gateway.keyId, 'rzp_test_ReviewFixture');
+  rehearsalCalls++;
+  if (revokeDuringRehearsal) currentRole = null;
+  return rehearsalStatus;
+};
 
 (async () => {
   Object.assign(process.env, {
@@ -45,7 +57,9 @@ metadata.getUserPublicMetadata = async () => ({ role: 'teviq_admin' });
     PLATFORM_TEAM_STAGING_ENABLED: 'true', ISOLATED_TEST_DASHBOARD_URL: dashboard,
     SUPABASE_URL: stagingUrl, ISOLATED_TEST_SUPABASE_URL: stagingUrl,
     SUPABASE_SERVICE_ROLE_KEY: 'fixture', PRODUCTION_SUPABASE_URL: 'https://production.example',
-    REGIONAL_PREPAID_REVIEW_TEST_BRAND: 'regional-qa', REGIONAL_PREPAID_REVIEW_TEST_ENABLED: 'true'
+    REGIONAL_PREPAID_REVIEW_TEST_BRAND: 'regional-qa', REGIONAL_PREPAID_REVIEW_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED: 'false', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+    RAZORPAY_KEY_ID: 'rzp_test_ReviewFixture', RAZORPAY_KEY_SECRET: 'fixture'
   });
   const app = express();
   app.use((req, _res, next) => {
@@ -88,6 +102,30 @@ metadata.getUserPublicMetadata = async () => ({ role: 'teviq_admin' });
     assert.equal(revoked.status, 403);
     assert.deepEqual(await revoked.json(), { error: 'platform_owner_required' });
     console.log('PASS private scoped regional review, recent MFA, role recheck and sanitized response');
+
+    currentRole = 'platform_owner';
+    const rehearse = (options = {}, id = quoteId, query = '') =>
+      fetch(`${path}/${id}/rehearse${query}`, { method: 'POST', ...options, signal: AbortSignal.timeout(3000) });
+    assert.equal((await rehearse()).status, 404);
+    process.env.REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED = 'true';
+    assert.equal((await rehearse({ method: 'GET' })).status, 404);
+    assert.equal((await rehearse({ headers: { 'x-stale-mfa': 'true' } })).status, 403);
+    assert.equal((await rehearse({}, 'not-a-uuid')).status, 400);
+    assert.equal((await rehearse({}, quoteId, '?brandId=other')).status, 400);
+    assert.equal((await rehearse({ body: '{}' })).status, 400);
+    assert.equal(rehearsalCalls, 0);
+
+    const verified = await rehearse();
+    assert.equal(verified.status, 200);
+    assert.equal(verified.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await verified.json(), { quoteId, status: 'capture_verified', postingAttempted: false });
+    rehearsalStatus = 'review_unavailable';
+    assert.equal((await rehearse()).status, 409);
+    rehearsalStatus = 'capture_verified';
+    revokeDuringRehearsal = true;
+    assert.equal((await rehearse()).status, 403);
+    assert.equal(rehearsalCalls, 3);
+    console.log('PASS capture rehearsal accepts only the quote ID with recent MFA and rechecks authority before returning');
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
