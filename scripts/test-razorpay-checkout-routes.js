@@ -197,10 +197,40 @@ const gateway = {
     } });
     assert.equal((await fetch(`${offerUrl}&offer=${offerId}`)).status, 404);
     assert.deepEqual(await (await fetch(`${base}/checkout-plans`)).json(), { plans });
+    const regionalPreview = 'regional-credit-preview-v1';
+    const regionalUrl = `${base}/checkout-plans?offer=${regionalPreview}`;
+    delete process.env.REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED;
+    assert.equal((await fetch(regionalUrl)).status, 503);
+    process.env.REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED = 'true';
+    process.env.CREDIT_SUBSCRIPTION_TEST_ENABLED = 'false';
+    response = await fetch(`${regionalUrl}&currency=XXX&workspace=unknown`);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    const common = { name: 'Teviq', interval: 'month', monthlyCredits: 1000, channels: ['widget', 'whatsapp', 'instagram'] };
+    assert.deepEqual(await response.json(), {
+      preview: regionalPreview, checkoutAvailable: false,
+      offers: [
+        { ...common, market: 'india', version: 'credit-subscription-inr-v2', amountMinor: 99900, currency: 'INR',
+          recharge: { version: 'credit-recharge-inr-v2', priceQuantity: 1000, amountMinor: 20000 } },
+        { ...common, market: 'international', version: 'credit-subscription-usd-v1', amountMinor: 1999, currency: 'USD',
+          recharge: { version: 'credit-recharge-usd-v1', priceQuantity: 1000, amountMinor: 399 } }
+      ],
+      trial: { requiresAutopay: true, accessHours: 72, authorizationWindowHours: 6, firstChargeAfterSetupHours: 78 }
+    });
+    assert.equal((await fetch(offerUrl)).status, 503);
+    assert.equal((await fetch(`${regionalUrl}&offer=${regionalPreview}`)).status, 404);
+    process.env.CREDIT_BILLING_OFFER_TEST_ENABLED = 'false';
+    assert.equal((await fetch(regionalUrl)).status, 503);
+    process.env.CREDIT_BILLING_OFFER_TEST_ENABLED = 'true';
+    process.env.SUPABASE_URL = process.env.PRODUCTION_SUPABASE_URL;
+    assert.equal((await fetch(regionalUrl)).status, 503);
+    process.env.SUPABASE_URL = isolated;
     process.env.NODE_ENV = 'production';
     assert.equal((await fetch(offerUrl)).status, 503);
+    assert.equal((await fetch(regionalUrl)).status, 503);
     assert.deepEqual([gatewayCreates, gatewayVerifications], snapshots);
     console.log('PASS public preview only shows general credit offer terms in isolated staging');
+    console.log('PASS regional Point 7 pricing preview ignores client hints and cannot start checkout');
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
