@@ -1,10 +1,11 @@
 const { randomUUID } = require('node:crypto');
 const store = require('./channelMessageInbox.service');
 const { createBillingChannelCheck, stagedFundedUsageEnabled } = require('./billingAutomationAccess.service');
+const regionalMeta = require('./regionalMetaGroq.service');
 
 function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram,
   getHandoff = async () => ({ paused: false }), checkAccess, fundedDispatch = false, platformRetryEnabled = false,
-  report = console.error }) {
+  regional, report = console.error }) {
   let running = false;
   async function canContinue(event, scope, starting) {
     if (!checkAccess) return true;
@@ -35,19 +36,35 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'human_takeover' });
         return;
       }
+      const regionalRoute = regional ? await regional.readRegionalMetaRoute(event.brand_id) : null;
+      const regionalClaim = regionalRoute ? regional.getWorkerMetaClaim(event) : null;
+      if (regionalRoute && (regionalRoute.state !== 'enabled' || event.platform_retry_scope_id != null ||
+        !regionalClaim.operationId || !regional.isReadyRegionalMetaTarget(event.brand_id, process.env))) {
+        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'regional_reply_access_unavailable' });
+        return;
+      }
       let reply = event.reply;
       if (!reply) {
-        if (!await canContinue(event, scope, true)) return;
+        if (!regionalClaim && !await canContinue(event, scope, true)) return;
         const result = await processMessage({ brandId: event.brand_id, customerId: event.customer_id,
           message: event.message, channel: event.channel, replyOperationId: event.reply_operation_id || undefined,
+          ...(regionalClaim ? { regionalMetaClaim: regionalClaim } : {}),
           requestIp: `${event.channel}-messaging-api` });
-        if (checkAccess && result?.limitReached) {
+        if ((checkAccess || regionalClaim) && result?.limitReached) {
           await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'ai_usage_unavailable' });
           return;
         }
         reply = result?.reply;
         if (!reply) throw new Error('empty_reply');
-        await inbox.transitionChannelMessage(event, 'ready', { reply });
+        if (regionalClaim) {
+          const proof = regionalClaim.proof;
+          if (!proof || reply !== proof.reply || await regional.publishRegionalMetaReply(regionalClaim, proof) !== 'published') {
+            await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'regional_reply_proof_unavailable' });
+            return;
+          }
+        } else {
+          await inbox.transitionChannelMessage(event, 'ready', { reply });
+        }
       }
       // Durable fence before external delivery. Crash/timeout after this point
       // is ambiguous, so never automatically send a second copy.
@@ -63,7 +80,21 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
         return;
       }
       const platformRetry = event.platform_retry_scope_id != null;
-      if (fundedDispatch || platformRetry) {
+      if (regionalClaim) {
+        connection = await adapter.resolve(event.account_id);
+        if (!connection || connection.brandId !== event.brand_id) {
+          await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'connection_changed' });
+          return;
+        }
+        const authorized = await regional.claimRegionalMetaSend(regionalClaim);
+        const deadline = typeof authorized?.sendBefore === 'string' ? Date.parse(authorized.sendBefore) : NaN;
+        if (authorized?.status !== 'claimed' || !Number.isFinite(deadline) || Date.now() >= deadline ||
+          typeof authorized.reply !== 'string' || authorized.reply !== reply) {
+          await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'regional_send_unavailable' });
+          return;
+        }
+        reply = authorized.reply;
+      } else if (fundedDispatch || platformRetry) {
         connection = await adapter.resolve(event.account_id);
         if (!connection || connection.brandId !== event.brand_id) {
           await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'connection_changed' });
@@ -131,6 +162,7 @@ function startChannelMessageWorker() {
     process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co' &&
     process.env.PLATFORM_TEAM_STAGING_ENABLED === 'true';
   const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess, fundedDispatch, platformRetryEnabled,
+    regional: regionalMeta.isRegionalMetaStaging(process.env) ? regionalMeta : null,
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({

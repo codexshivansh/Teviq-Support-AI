@@ -26,6 +26,10 @@ let incompleteReply = false;
 global.fetch = async (raw, options = {}) => {
   const url = new URL(raw);
   const body = options.body ? JSON.parse(options.body) : null;
+  if (url.pathname.endsWith('/rpc/read_staged_regional_meta_route')) {
+    assert.equal(body.p_brand, 'customer-a');
+    return { ok: true, async text() { return 'null'; } };
+  }
   if (/\/rpc\/reserve_funded_(?:ai|chat)_usage$/.test(url.pathname)) {
     events.push({ kind: 'reserve', body });
     assert.equal(body.p_brand, 'customer-a');
