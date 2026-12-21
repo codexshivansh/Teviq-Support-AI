@@ -8,20 +8,44 @@ const stagingRecipient = /^(delivered|bounced|complained)(\+[a-z0-9-]{1,40})?@re
 const WORKSPACE_INVITATION_SUBJECT = "Teviq Staging · Workspace invitation";
 const PLATFORM_INVITATION_SUBJECT = "Teviq Staging · Platform staff invitation";
 
-function workspaceInvitationEmailConfig(env) {
-  const brand = env.WORKSPACE_INVITATION_EMAIL_STAGING_BRAND;
-  const recipient = env.WORKSPACE_INVITATION_EMAIL_STAGING_TO;
-  const providerKey = env.WORKSPACE_INVITATION_RESEND_API_KEY;
-  const encodedKey = env.WORKSPACE_INVITATION_EMAIL_ENCRYPTION_KEY || "";
-  if (env.NODE_ENV !== "staging" || env.WORKSPACE_INVITATION_EMAIL_STAGING_ENABLED !== "true" ||
-      env.WORKSPACE_TEAM_STAGING_ENABLED !== "true" || env.BILLING_TEST_ENABLED !== "true" ||
-      !isBillingTestDatabaseConfigured(env) || !brand || brand === "teviq" || !stagingRecipient.test(recipient || "") ||
-      env.ISOLATED_TEST_DASHBOARD_URL !== stagingDashboard || !providerKey?.startsWith("re_") ||
-      !/^[A-Za-z0-9+/]{43}=$/.test(encodedKey)) return null;
+function invitationEmailConfiguration(env, domain) {
+  if (env.NODE_ENV !== "staging") return { config: null, invalid: [] };
 
-  const key = Buffer.from(encodedKey, "base64");
-  if (key.length !== 32 || key.toString("base64") !== encodedKey) return null;
-  return { brand, recipient, key, providerKey, invitationUrl: stagingDashboard + "/team/invitation" };
+  const isPlatform = domain === "platform";
+  const prefix = domain.toUpperCase();
+  const enabled = `${prefix}_INVITATION_EMAIL_STAGING_ENABLED`;
+  if (env[enabled] !== "true") return { config: null, invalid: [enabled] };
+
+  const teamEnabled = `${prefix}_TEAM_STAGING_ENABLED`;
+  const brandName = "WORKSPACE_INVITATION_EMAIL_STAGING_BRAND";
+  const recipientName = `${prefix}_INVITATION_EMAIL_STAGING_TO`;
+  const providerKeyName = `${prefix}_INVITATION_RESEND_API_KEY`;
+  const encodedKeyName = `${prefix}_INVITATION_EMAIL_ENCRYPTION_KEY`;
+  const brand = env[brandName];
+  const recipient = env[recipientName];
+  const providerKey = env[providerKeyName];
+  const encodedKey = env[encodedKeyName] || "";
+  const key = /^[A-Za-z0-9+/]{43}=$/.test(encodedKey) ? Buffer.from(encodedKey, "base64") : null;
+  const invalid = [];
+  if (env[teamEnabled] !== "true") invalid.push(teamEnabled);
+  if (env.BILLING_TEST_ENABLED !== "true") invalid.push("BILLING_TEST_ENABLED");
+  if (!isBillingTestDatabaseConfigured(env)) invalid.push("isolated Supabase binding");
+  if (env.ISOLATED_TEST_DASHBOARD_URL !== stagingDashboard) invalid.push("ISOLATED_TEST_DASHBOARD_URL");
+  if (!isPlatform && (!brand || brand === "teviq")) invalid.push(brandName);
+  if (!stagingRecipient.test(recipient || "")) invalid.push(recipientName);
+  if (!providerKey?.startsWith("re_")) invalid.push(providerKeyName);
+  if (key?.length !== 32 || key.toString("base64") !== encodedKey) invalid.push(encodedKeyName);
+  if (invalid.length) return { config: null, invalid };
+
+  const invitationPath = isPlatform ? "/platform/team/invitation" : "/team/invitation";
+  return {
+    config: { ...(!isPlatform && { brand }), recipient, key, providerKey, invitationUrl: stagingDashboard + invitationPath },
+    invalid
+  };
+}
+
+function workspaceInvitationEmailConfig(env) {
+  return invitationEmailConfiguration(env, "workspace").config;
 }
 
 function encryptInvitationCode(code, tokenHash, key) {
@@ -50,17 +74,7 @@ function decryptInvitationCode(envelope, tokenHash, key) {
 }
 
 function platformInvitationEmailConfig(env) {
-  const recipient = env.PLATFORM_INVITATION_EMAIL_STAGING_TO;
-  const providerKey = env.PLATFORM_INVITATION_RESEND_API_KEY;
-  const encodedKey = env.PLATFORM_INVITATION_EMAIL_ENCRYPTION_KEY || "";
-  if (env.NODE_ENV !== "staging" || env.PLATFORM_INVITATION_EMAIL_STAGING_ENABLED !== "true" ||
-      env.PLATFORM_TEAM_STAGING_ENABLED !== "true" || env.BILLING_TEST_ENABLED !== "true" ||
-      !isBillingTestDatabaseConfigured(env) || !stagingRecipient.test(recipient || "") ||
-      env.ISOLATED_TEST_DASHBOARD_URL !== stagingDashboard || !providerKey?.startsWith("re_") ||
-      !/^[A-Za-z0-9+/]{43}=$/.test(encodedKey)) return null;
-  const key = Buffer.from(encodedKey, "base64");
-  if (key.length !== 32 || key.toString("base64") !== encodedKey) return null;
-  return { recipient, key, providerKey, invitationUrl: stagingDashboard + "/platform/team/invitation" };
+  return invitationEmailConfiguration(env, "platform").config;
 }
 
 function createInvitationEmailWorker({ db, config, send = sendTestEmail, report = console.error }, domain) {
@@ -133,8 +147,13 @@ function createPlatformInvitationEmailWorker(options) {
   return createInvitationEmailWorker(options, "platform");
 }
 
-function startInvitationEmailWorker(env, config, createWorker) {
-  if (!config) return () => {};
+function startInvitationEmailWorker(env, domain, createWorker) {
+  const { config, invalid } = invitationEmailConfiguration(env, domain);
+  if (!config) {
+    if (invalid.length) console.info(`[${domain}-invitation-email] Sender inactive. Check ${invalid.join(", ")}.`);
+    return () => {};
+  }
+  console.info(`[${domain}-invitation-email] Sender configuration validated.`);
   const db = createClient(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY, {
     global: { fetch: (url, options) => fetch(url, { ...options, signal: AbortSignal.timeout(8000) }) }
   });
@@ -146,11 +165,11 @@ function startInvitationEmailWorker(env, config, createWorker) {
 }
 
 function startWorkspaceInvitationEmailWorker(env = process.env) {
-  return startInvitationEmailWorker(env, workspaceInvitationEmailConfig(env), createWorkspaceInvitationEmailWorker);
+  return startInvitationEmailWorker(env, "workspace", createWorkspaceInvitationEmailWorker);
 }
 
 function startPlatformInvitationEmailWorker(env = process.env) {
-  return startInvitationEmailWorker(env, platformInvitationEmailConfig(env), createPlatformInvitationEmailWorker);
+  return startInvitationEmailWorker(env, "platform", createPlatformInvitationEmailWorker);
 }
 
 module.exports = {
