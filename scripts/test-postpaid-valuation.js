@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createPostpaidValuation } = require('../services/postpaidValuation.service');
+const { getRegionalCreditOffer, quoteRegionalCreditRecharge, unitsPerCredit } = require('../services/creditBillingCatalog.service');
 
 const rate = { rateVersion: 'usage-test-v1', currency: 'USD', amountMinor: 7, tokenQuantity: 1_000 };
 const valuation = createPostpaidValuation(rate);
@@ -75,4 +76,25 @@ test('handles values beyond JavaScript safe integers with bounded exact intermed
   const expensive = createPostpaidValuation({ ...rate, amountMinor: max, tokenQuantity: max - 1n });
   assert.throws(() => expensive.valueUsage(max), /Usage value/);
   assert.deepEqual(expensive.checkExposure(largeExposure), { fitsCap: false, projectedTokens: max });
+});
+
+test('regional tariffs value a full credit bundle consistently and retain a single token below one minor unit', () => {
+  for (const [market, currency, amountMinor] of [['india', 'INR', 20_000], ['international', 'USD', 399]]) {
+    const { recharge } = getRegionalCreditOffer(market);
+    const tokenQuantity = recharge.priceQuantity * unitsPerCredit;
+    const regional = createPostpaidValuation({ rateVersion: recharge.version, currency: recharge.currency,
+      amountMinor: recharge.amountMinor, tokenQuantity });
+    const prepaid = quoteRegionalCreditRecharge(market, 1_000, 0);
+    assert.deepEqual([prepaid.currency, prepaid.netMinor, tokenQuantity], [currency, amountMinor, 1_000_000]);
+    assert.deepEqual(regional.valueUsage(tokenQuantity), {
+      wholeMinor: BigInt(amountMinor), remainderNumerator: 0n, remainderDenominator: 1_000_000n
+    });
+    assert.deepEqual(regional.valueUsage(1), {
+      wholeMinor: 0n, remainderNumerator: BigInt(amountMinor), remainderDenominator: 1_000_000n
+    });
+    const projected = { cap: { rateVersion: recharge.version, currency, amountMinor },
+      accruedTokens: tokenQuantity - 2, reservedTokens: 1, requestedTokens: 1 };
+    assert.equal(regional.checkExposure(projected).fitsCap, true);
+    assert.equal(regional.checkExposure({ ...projected, requestedTokens: 2 }).fitsCap, false);
+  }
 });
