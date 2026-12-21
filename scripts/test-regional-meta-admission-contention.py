@@ -18,6 +18,7 @@ modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
 modes.add_argument('--paid-included', action='store_true', help='run the active paid included-only database fixtures')
 modes.add_argument('--paid-included-settlement', action='store_true', help='run the native included receipt settlement fixture')
+modes.add_argument('--reply-delivery', action='store_true', help='run the native settled regional Meta reply fixture')
 args = parser.parse_args()
 
 
@@ -73,8 +74,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
-        if args.settlement or args.paid_included_settlement:
+        if args.settlement or args.paid_included_settlement or args.reply_delivery:
             setup.append(migration('20261221173002'))
+        if args.reply_delivery:
+            platform = team[team.index('create table public.platform_team_members'):].split(
+                'create function public.list_platform_team_workspace_scopes', 1)[0]
+            setup.append(platform)
+            setup += [migration(version) for version in (
+                '0029','20261219231300','20261219232200','20261220020135','20261221174004'
+            )]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
         if args.settlement:
@@ -85,6 +93,38 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         if args.paid_included_settlement:
             sql((ROOT / 'scripts' / 'test-regional-paid-included-settlement.sql').read_text())
             print('PASS included settlement: exact actual usage, verified zero, late evidence and preserved unknown holds')
+            raise SystemExit(0)
+
+        if args.reply_delivery:
+            sql((ROOT / 'scripts' / 'test-regional-meta-reply-delivery.sql').read_text())
+            reserve = (
+                "select teviq_billing_private.admit_regional_meta_prepaid_grace("
+                "'beef0000-0000-4000-8000-000000000002','regional-admission-native','USD','instagram',"
+                "'fixture',1000,20000,2,'beef0000-0000-4000-8000-000000000012','beef0000-0000-4000-8000-000000000022');"
+            )
+            competing_ready = (
+                "set application_name='regional-reply-contender';"
+                "select public.transition_channel_message(2,'beef0000-0000-4000-8000-000000000012','ready','unproven');"
+            )
+            with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as sealed:
+                sealed.stdin.write('begin;\n' + reserve + '\n')
+                sealed.stdin.flush()
+                assert sealed.stdout.readline().strip() == 'reserved'
+                with ThreadPoolExecutor(1) as pool:
+                    pending = pool.submit(sql, competing_ready)
+                    try:
+                        deadline = monotonic() + 8
+                        while sql("""select exists(select from pg_stat_activity
+                          where application_name='regional-reply-contender' and wait_event_type='Lock')""") != 't':
+                            assert monotonic() < deadline and not pending.done(), 'Expected contested inbox row'
+                            sleep(.03)
+                    finally:
+                        _, stderr = sealed.communicate('commit;\n', timeout=5)
+                        assert sealed.returncode == 0, stderr
+                    assert pending.result(timeout=8) == 'f'
+            assert sql("select status from public.channel_message_inbox where id=2 and reply is null") == 'processing'
+            print('PASS regional Meta reply proof, delivery revocation, concurrent legacy fence, one-shot claim and erasure')
             raise SystemExit(0)
 
         if args.paid_included:
