@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const billing = require('../services/subscriptionBilling.service');
 const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer,
-  quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit } = require('../services/creditBillingCatalog.service');
+  quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit,
+  verifyRegionalCreditProviderPlan } = require('../services/creditBillingCatalog.service');
 
 const brandId = 'credit-qa';
 const userId = 'credit-owner';
@@ -144,6 +145,41 @@ test('existing preview, recharge price and checkout gate remain bound to their o
     await assert.rejects(billing.start({ ...request, planId: version }, f), /invalid_plan/);
   }
   assert.deepEqual(f.changes, []);
+});
+
+test('regional provider read-back binds the exact monthly Test Mode plan for each market', async () => {
+  const fixtures = [
+    ['india', 'credit-subscription-inr-v2', 'plan_India', 'Teviq AI Credits INR v2 (Test)', 99_900, 'INR'],
+    ['international', 'credit-subscription-usd-v1', 'plan_Usd', 'Teviq AI Credits USD v1 (Test)', 1_999, 'USD']
+  ];
+  for (const [market, version, providerPlanId, name, amountMinor, currency] of fixtures) {
+    const mapping = { [version]: providerPlanId, [creditSubscriptionPlan.id]: 'plan_Original' };
+    let calls = 0;
+    const verify = plan => verifyRegionalCreditProviderPlan({ plan: async id => {
+      assert.equal(id, providerPlanId);
+      calls++;
+      return plan;
+    } }, mapping, market);
+    const item = { name, amount: amountMinor, currency };
+    const exact = { id: providerPlanId, entity: 'plan', period: 'monthly', interval: 1, item };
+    assert.deepEqual(await verify(exact), { version, providerPlanId, amountMinor, currency, period: 'monthly', interval: 1 });
+    for (const plan of [{ ...exact, id: 'plan_Original' }, { ...exact, interval: 12 }, { ...exact, period: 'yearly' },
+      { ...exact, entity: 'subscription' }, { ...exact, item: { ...item, amount: String(amountMinor) } },
+      { ...exact, item: { ...item, currency: currency === 'INR' ? 'USD' : 'INR' } },
+      { ...exact, item: { ...item, name: creditTestProviderPlanName } }, null]) {
+      await assert.rejects(verify(plan), /credit_plan_terms_mismatch/);
+    }
+    assert.equal(calls, 9);
+  }
+});
+
+test('read-back denies unavailable, malformed and aliased regional mappings without provider requests', async () => {
+  const shouldNotRead = { plan: async () => assert.fail('The provider was contacted for an ineligible plan') };
+  const version = 'credit-subscription-usd-v1';
+  await assert.rejects(verifyRegionalCreditProviderPlan(shouldNotRead, {}, 'unsupported'), /credit_market_unavailable/);
+  for (const mapping of [{}, null, { [version]: ['plan_A'] }, { [version]: 'plan_A', [creditSubscriptionPlan.id]: 'plan_A' }]) {
+    await assert.rejects(verifyRegionalCreditProviderPlan(shouldNotRead, mapping, 'international'), /credit_plan_not_configured/);
+  }
 });
 
 test('eligibility and explicit credit consent precede provider work', async t => {

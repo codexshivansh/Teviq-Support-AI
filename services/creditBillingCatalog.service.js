@@ -140,13 +140,27 @@ function creditTrialOffer(brandId, env = process.env) {
   };
 }
 
-function creditProviderPlanMapping(mappings) {
-  const providerPlan = mappings?.[subscription.version];
-  if (!/^plan_[A-Za-z0-9]+$/.test(providerPlan || '') ||
-      Object.entries(mappings).some(([version, id]) => version !== subscription.version && id === providerPlan)) {
+function creditProviderPlanMapping(mappings, version = subscription.version) {
+  const providerPlan = mappings?.[version];
+  if (typeof providerPlan !== 'string' || !/^plan_[A-Za-z0-9]+$/.test(providerPlan) ||
+      Object.entries(mappings).some(([otherVersion, id]) => otherVersion !== version && id === providerPlan)) {
     throw new Error('credit_plan_not_configured');
   }
   return providerPlan;
+}
+
+async function verifyRegionalCreditProviderPlan(gateway, mappings, market) {
+  const offer = getRegionalCreditOffer(market);
+  if (!offer) throw new Error('credit_market_unavailable');
+  const { version, currency, amountMinor } = offer.subscription;
+  const testPlanName = `Teviq AI Credits ${currency} ${version.split('-').at(-1)} (Test)`;
+  const providerPlanId = creditProviderPlanMapping(mappings, version);
+  const plan = await gateway.plan(providerPlanId);
+  if (plan?.id !== providerPlanId || plan.entity !== 'plan' || plan.period !== 'monthly' || plan.interval !== 1 ||
+      plan.item?.name !== testPlanName || plan.item?.amount !== amountMinor || plan.item?.currency !== currency) {
+    throw new Error('credit_plan_terms_mismatch');
+  }
+  return { version, providerPlanId, amountMinor, currency, period: plan.period, interval: plan.interval };
 }
 
 function creditOfferPreview(env) {
@@ -170,4 +184,4 @@ function creditOfferPreview(env) {
 
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
-  getRegionalCreditOffer, quoteRegionalCreditRecharge };
+  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan };
