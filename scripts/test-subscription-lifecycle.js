@@ -2123,6 +2123,14 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  console.log('PASS regional prepaid journal, usage and lot ceilings, terminal evidence and replay');
  await db.exec('rollback to savepoint regional_funding_lot_fixture');
  console.log('PASS private regional lot principal, signed window and adjustment eligibility');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221160307_correct_reviewed_workspace_billing_country.sql','utf8'));
+ await db.exec('savepoint country_correction_fixture');
+ const [correctionSetup,correctionResolve]=fs.readFileSync('scripts/test-reviewed-billing-country-correction.sql','utf8')
+  .split('do $resolved$');
+ await db.exec(correctionSetup);
+ await db.exec('do $resolved$'+correctionResolve);
+ await db.exec('rollback to savepoint country_correction_fixture');
+ console.log('PASS private pre-contract billing country correction, historical evidence, exact replay and scope');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
