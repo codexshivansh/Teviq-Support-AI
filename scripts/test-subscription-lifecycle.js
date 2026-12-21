@@ -2033,6 +2033,14 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('scripts/test-reviewed-workspace-billing-country.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS reviewed workspace billing country, eligible currency, exact replay and billing history protection');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221135000_postpaid_consent_and_exposure.sql','utf8'));
+ const {rows:[postpaidPrivileges]}=await db.query(`select
+  has_function_privilege('service_role','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as service_reserves,
+  has_function_privilege('authenticated','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as customer_reserves,
+  has_table_privilege('service_role','public.ai_postpaid_consents','insert') as service_writes_consent,
+  (select count(*)::int from public.ai_postpaid_consents) as provisioned_consents`);
+ assert.deepEqual(postpaidPrivileges, {service_reserves:true,customer_reserves:false,service_writes_consent:false,provisioned_consents:0});
+ console.log('PASS dormant postpaid schema is additive, starts empty and grants reservations only to the trusted service');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
