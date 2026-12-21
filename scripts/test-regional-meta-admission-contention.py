@@ -28,6 +28,8 @@ modes.add_argument('--paid-split-settlement', action='store_true', help='run nat
 modes.add_argument('--mixed-runtime', action='store_true', help='run signed three-rail settlement and Meta delivery')
 modes.add_argument('--funded-usage-review', choices=('INR','USD'), help='run private funded usage review in the exact original currency')
 modes.add_argument('--postpaid-consent', action='store_true', help='run reviewed regional consent for INR and USD')
+modes.add_argument('--subscription-settlement-advisory', choices=('INR','USD'),
+                   help='run the scoped recurring charge settlement advisory in the exact currency')
 args = parser.parse_args()
 
 
@@ -299,6 +301,34 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                     '20261220020135','20261220203000','20261221174004','20261221180640'
                 )]
         sql('\n'.join(setup))
+        if args.subscription_settlement_advisory:
+            # Install the saved report store and its existing legacy ledger view.
+            # Unrelated mutation RPCs are outside this read-only native fixture.
+            for version, end in (
+                ('20261208011317','create function public.record_verified_subscription_refund'),
+                ('20261208013724','create function public.record_verified_wallet_refund'),
+                ('20261216162647','create index billing_paid_upgrade_quotes_subscription_idx'),
+                ('20261216192236','create unique index billing_one_open_paid_upgrade_per_subscription'),
+                ('20261217073300','create unique index'),
+                ('20261217073845','create unique index ai_wallet_auto_topup_one_pending_reservation'),
+                ('20261217074359','-- The service must have fetched this order'),
+                ('20261217080443','create index auto_topup_adjustments_reservation'),
+                ('20261220125647','-- Exact linked provider IDs'),
+                ('20261220131437','create index razorpay_test_settled_entry_identity_idx'),
+                ('20261221153437','-- Lock current Platform Owner authority')
+            ):
+                if version == '20261217080443':
+                    sql("alter table public.billing_paid_upgrade_intents add column proration_outcome text, "
+                        "add column proration_payment_id text, add column proration_order_id text;")
+                    refund_table = migration('20261216203439').split('create table public.billing_paid_upgrade_refunds', 1)[1]
+                    sql('create table public.billing_paid_upgrade_refunds' + refund_table.split('create index', 1)[0])
+                sql(migration(version).split(end, 1)[0])
+            sql(migration('20261221182121'))
+            for fixture in ('test-regional-meta-admission-contention.sql','test-regional-subscription-settlement-advisory.sql'):
+                source = (ROOT / 'scripts' / fixture).read_text()
+                sql(f"set teviq.fixture_admission_currency='{args.subscription_settlement_advisory}'; " + source)
+            print(f'PASS signed {args.subscription_settlement_advisory} charge basis, exact scope and unallocated saved reports')
+            raise SystemExit(0)
         if args.funded_usage_review:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]

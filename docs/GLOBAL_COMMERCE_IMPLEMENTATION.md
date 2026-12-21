@@ -136,3 +136,9 @@ The private regional funded usage review verifies the current Platform Owner and
 The private regional consent records use the current signed paid cycle and reviewed owner in the original currency. A verified Platform Owner can record an exact qualified terms review. Replacing terms retains the earlier revision. Owner consent binds the reviewed document, signed cycle, tariff, cap and expiry. Replaying a revoked consent does not restore it.
 
 These tables install empty. The consent does not provide payment authority or reserve exposure. G3-04 still requires provider-supported authorization and approved funding order, tax, collection, retry and suspension policy before the runtime can use it. The legacy postpaid journal remains separate.
+
+### Regional subscription settlement evidence
+
+The private advisory totals signed recurring invoice charges by workspace, invoice paid time and original INR or USD. It keeps unsigned cycles, conflicting payment identities and signed receipts awaiting a cycle outside the charge amounts. The net and tax split comes from the frozen mandate terms. These amounts do not establish provider fees, fee tax or cash received.
+
+The saved reconciliation snapshot identifies its Test Mode source key. Regional recurring charge receipts and paid cycles do not retain the authenticated merchant/key binding, the charge payment’s creation time and order identity, or separate transfer currency and FX evidence. Invoice paid time and receipt time retain their own meanings. An exact-looking payment line stays unallocated until reviewed evidence ties those records to the same Test Mode account and preserves the original payment, fees, provider fee tax and settlement currency. Actual bank receipt still needs the approved settlement export and bank statement match under G2-06.
