@@ -2028,6 +2028,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261221064632_recheck_workspace_invitation_deadline_after_acceptance.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-workspace-invitation-acceptance-deadline.sql','utf8'));
  await db.exec('rollback');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221134500_bind_reviewed_workspace_billing_country.sql','utf8'));
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-reviewed-workspace-billing-country.sql','utf8'));
+ await db.exec('rollback');
+ console.log('PASS reviewed workspace billing country, eligible currency, exact replay and billing history protection');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
