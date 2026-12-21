@@ -7,7 +7,16 @@ declare
   operation constant uuid := 'beef0000-0000-4000-8000-000000000021';
   exact_reply constant text := 'Your verified answer.';
   signature constant text := 'public.begin_staged_regional_meta_call(text,text,bigint,uuid,uuid,text,integer,integer)';
+  other_brand constant text := 'legacy-delivery-native';
+  retry_actor constant text := 'user_NativeLegacyFenceOwner';
   inbox_id bigint;
+  processing_id bigint;
+  ready_id bigint;
+  sent_id bigint;
+  other_id bigint;
+  target_scope uuid;
+  other_scope uuid;
+  scope_state text;
   mode text;
   claimed jsonb;
   attempt uuid;
@@ -23,9 +32,58 @@ begin
     or public.begin_staged_regional_meta_call(brand,'whatsapp',inbox_id,worker,operation,'fixture',1000,20000)->>'status'
       is distinct from 'routing_unavailable'
   then raise exception 'An unassigned workspace entered the regional runtime'; end if;
+  insert into public.brands(id,brand_name,brand_category,support_language)
+    values(other_brand,'Legacy delivery fixture','Software','English');
+  insert into public.platform_team_members(user_id,role,status,verified_by,verification_reference,verified_at)
+    values(retry_actor,'platform_owner','active','fixture','fixture',statement_timestamp()-interval '1 minute');
+  insert into public.platform_team_workspace_scopes(user_id,brand_id,granted_by,evidence_reference,expires_at)
+    values(retry_actor,brand,'fixture','fixture',statement_timestamp()+interval '5 minutes') returning id into target_scope;
+  insert into public.platform_team_workspace_scopes(user_id,brand_id,granted_by,evidence_reference,expires_at)
+    values(retry_actor,other_brand,'fixture','fixture',statement_timestamp()+interval '5 minutes') returning id into other_scope;
+  insert into public.channel_message_inbox(channel,account_id,message_id,brand_id,customer_id,message,
+    event_at,status,worker_id,lease_until)
+  select 'whatsapp','legacy-fence',fixture.message_id,fixture.brand_id,'fixture','Fixture message',
+    now(),fixture.status,worker,now()+interval '5 minutes'
+  from (values('processing',brand,'processing'),('ready',brand,'ready'),
+    ('in-flight',brand,'sending'),('other',other_brand,'processing')) fixture(message_id,brand_id,status);
+  select id into strict processing_id from public.channel_message_inbox where account_id='legacy-fence' and message_id='processing';
+  select id into strict ready_id from public.channel_message_inbox where account_id='legacy-fence' and message_id='ready';
+  select id into strict sent_id from public.channel_message_inbox where account_id='legacy-fence' and message_id='in-flight';
+  select id into strict other_id from public.channel_message_inbox where account_id='legacy-fence' and message_id='other';
+  update public.channel_message_inbox set reply='Legacy draft',platform_retry_actor_id=retry_actor,
+      platform_retry_scope_id=target_scope where id=ready_id;
+
   if teviq_billing_private.set_regional_meta_runtime_scope(brand,contract,'enabled','qa-stage-meta')
     is distinct from 'assigned'
   then raise exception 'Could not assign the exact synthetic staging workspace'; end if;
+
+  foreach scope_state in array array['enabled','paused'] loop
+    if scope_state='paused' and
+      teviq_billing_private.set_regional_meta_runtime_scope(brand,contract,'paused','qa-stage-meta-pause')
+        is distinct from 'state_changed'
+    then raise exception 'Could not pause the legacy delivery fence fixture'; end if;
+
+    if public.transition_channel_message(processing_id,worker,'ready','legacy draft')
+      or public.transition_channel_message(ready_id,worker,'sending')
+      or public.authorize_platform_retry_send(ready_id,worker,false,true) is not null
+      or public.authorize_funded_channel_send(ready_id,worker) is not null
+      or not exists (select from public.channel_message_inbox
+        where id=ready_id and status='ready' and regional_reservation_id is null)
+    then raise exception 'Unmarked historical inbox authorized legacy delivery while %',scope_state; end if;
+  end loop;
+
+  if not public.transition_channel_message(sent_id,worker,'sent',null,'legacy-provider-receipt')
+    or not public.transition_channel_message(ready_id,worker,'needs_review',null,null,'send_uncertain')
+    or not public.transition_channel_message(other_id,worker,'ready','Unaffiliated legacy reply')
+  then raise exception 'Legacy receipt, review, or non-target ready transition changed'; end if;
+  update public.channel_message_inbox set platform_retry_actor_id=retry_actor,platform_retry_scope_id=other_scope
+    where id=other_id;
+  if public.authorize_platform_retry_send(other_id,worker,false,true) is null
+    or not public.transition_channel_message(other_id,worker,'sent',null,'other-provider-receipt')
+  then raise exception 'Non-target scoped retry or receipt confirmation changed'; end if;
+  if teviq_billing_private.set_regional_meta_runtime_scope(brand,contract,'enabled','qa-stage-meta-resume')
+    is distinct from 'state_changed'
+  then raise exception 'Could not resume the legacy delivery fence fixture'; end if;
 
   foreach mode in array array['prepaid_grace','paid_included'] loop
     begin

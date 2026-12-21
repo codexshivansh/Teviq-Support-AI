@@ -2,6 +2,7 @@
 
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack
 from pathlib import Path
 import json
 import re
@@ -144,6 +145,36 @@ def check_runtime_scope(sql, psql):
 
 
 
+def check_runtime_delivery(sql, psql):
+    worker = 'beef0000-0000-4000-8000-000000000011'
+    inbox = sql(f"select id from public.channel_message_inbox where worker_id='{worker}'")
+    retry_inbox = sql(f"""
+      insert into public.channel_message_inbox(channel,account_id,message_id,brand_id,customer_id,
+        message,event_at,status,worker_id,lease_until)
+      select channel,account_id,'legacy-stale-retry',brand_id,customer_id,message,event_at,'ready',worker_id,lease_until
+      from public.channel_message_inbox where id={inbox} returning id;
+    """)
+    attempts = [
+        f"select public.transition_channel_message({inbox},'{worker}','ready','stale reply')",
+        f"select public.authorize_platform_retry_send({retry_inbox},'{worker}',false,true)"
+    ]
+    with ExitStack() as stack:
+        snapshots = [stack.enter_context(subprocess.Popen(
+            [str(BIN / 'psql'), *psql], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True)) for _ in attempts]
+        for stale in snapshots:
+            stale.stdin.write("begin isolation level repeatable read; select 'snapshot';\n")
+            stale.stdin.flush()
+            assert stale.stdout.readline().strip() == 'snapshot'
+
+        sql((ROOT / 'scripts' / 'test-regional-meta-runtime-wrapper.sql').read_text())
+        for stale, attempt in zip(snapshots, attempts):
+            _, stderr = stale.communicate(attempt + ';\n', timeout=5)
+            assert stale.returncode and 'could not serialize access due to concurrent update' in stderr, stderr
+
+    print('PASS enrolled regional runtime: both rails, pause/recovery, one-shot send, and legacy delivery fence')
+
+
 def command(executable, *args, source=None, timeout=25):
     result = subprocess.run([str(BIN / executable), *args], input=source, text=True, capture_output=True, timeout=timeout)
     if result.returncode:
@@ -223,8 +254,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                 check_runtime_scope(sql, psql)
             else:
                 sql(migration('20261221174526'))
-                sql((ROOT / 'scripts' / 'test-regional-meta-runtime-wrapper.sql').read_text())
-                print('PASS enrolled regional runtime: both rails, exact reply, pause/recovery, and one-shot send')
+                sql(migration('20261221175407'))
+                check_runtime_delivery(sql, psql)
             raise SystemExit(0)
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
