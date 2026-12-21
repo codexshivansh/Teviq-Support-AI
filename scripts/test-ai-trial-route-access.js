@@ -11,6 +11,7 @@ let analyticsGranted = true;
 let saves = 0;
 let sharedReads = 0;
 let sharedAllowed = true;
+let legacyRole = 'teviq_admin';
 stub('@supabase/supabase-js', {
   createClient: () => ({
     async rpc(name, args) {
@@ -22,7 +23,7 @@ stub('@supabase/supabase-js', {
   })
 });
 stub('../services/clerkMetadata.service', {
-  getUserPublicMetadata: async () => ({ role: 'teviq_admin' }),
+  getUserPublicMetadata: async () => ({ role: legacyRole }),
   getMetadataBrandId: () => 'fixture'
 });
 stub('../services/aiUsage.service', {
@@ -81,8 +82,20 @@ async function main() {
     process.env.WORKSPACE_TEAM_STAGING_ENABLED = 'false';
     const legacy = await fetch(base + '/fixture');
     assert.equal(legacy.status, 200);
+    assert.equal(legacy.headers.get('cache-control'), 'private, no-store');
     assert.equal((await legacy.json()).estimatedUsd, 1);
     assert.equal((await put()).status, 200);
+    assert.equal(saves, 1);
+
+    legacyRole = 'client';
+    const legacyCustomer = await fetch(base + '/fixture');
+    assert.equal(legacyCustomer.status, 200);
+    assert.equal(legacyCustomer.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await legacyCustomer.json(), {
+      meteringEnabled: true, calls: 2, tokens: 30, trial: { enabled: true, max_calls_per_day: 30 }
+    });
+    assert.equal((await fetch(base + '/foreign')).status, 403);
+    assert.equal((await put()).status, 403);
     assert.equal(saves, 1);
     console.log('PASS Team AI usage scope, revocation, cost redaction and legacy settings gate');
   } finally {

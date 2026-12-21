@@ -11,9 +11,15 @@ router.get('/:brandId', requireWorkspacePermission('analytics.read'), asyncHandl
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'brand_access_denied' });
   if (!meteringEnabled()) return res.json({ meteringEnabled: false, trial: null });
   const { brandId } = req.params;
-  if (!isWorkspaceTeamMode()) return res.json(await getAiUsageSummary(brandId));
-  const usage = await getSharedAiUsageSummary(brandId, req.auth.userId);
+  const teamMode = isWorkspaceTeamMode();
+  const usage = teamMode
+    ? await getSharedAiUsageSummary(brandId, req.auth.userId)
+    : await getAiUsageSummary(brandId);
   if (usage === null) return res.status(403).json({ error: 'workspace_access_denied' });
+  if (!teamMode) {
+    res.set('Cache-Control', 'private, no-store');
+    if (res.locals.isTeviqAdmin) return res.json(usage);
+  }
   const { day, calls, tokens, remainingCalls, remainingTokens, trial } = usage;
   return res.json({
     day, meteringEnabled: true, calls, tokens, remainingCalls, remainingTokens,
