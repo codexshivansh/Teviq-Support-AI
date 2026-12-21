@@ -185,3 +185,111 @@ test('dual delivery keeps legacy reconciliation separate from regional signed ch
   assert.equal((await deliver('/legacy', legacy, env.RAZORPAY_WEBHOOK_SECRET)).status, 200);
   assert.equal(legacyReconciliations, 1);
 });
+
+test('regional renewal requires isolated signed scope and retries through the same durable receipt', async t => {
+  const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    BILLING_TEST_ENABLED: 'true', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', RAZORPAY_KEY_ID: 'rzp_test_Fixture',
+    RAZORPAY_KEY_SECRET: 'fixture', RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture',
+    REGIONAL_PAID_CYCLE_TEST_ENABLED: 'true', REGIONAL_PAID_CYCLE_TEST_BRAND: 'regional-qa',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ENABLED: 'true', REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT: 'acc_Fixture',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: 'regional-fixture', REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED: 'true',
+    REGIONAL_RENEWAL_EVIDENCE_TEST_ENABLED: 'true', REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND: 'regional-qa'
+  };
+  const paidThrough = Math.floor(Date.now() / 1000) - 60;
+  const start = paidThrough - 30 * 86400;
+  const subscription = { id: 'sub_RegionalRenewal', entity: 'subscription', plan_id: 'plan_RegionalRenewal',
+    start_at: start, quantity: 1, status: 'pending' };
+  const event = { entity: 'event', account_id: 'acc_Fixture', event: 'subscription.pending', created_at: paidThrough + 1,
+    payload: { subscription: { entity: subscription } } };
+  const invoice = { id: 'inv_RegionalUnpaid', subscription_id: subscription.id, status: 'issued', currency: 'USD', amount: 2099,
+    amount_paid: 0, amount_due: 2099, billing_start: paidThrough, billing_end: paidThrough + 30 * 86400 };
+  const originalBody = JSON.stringify(event, null, 2);
+  const digest = createHash('sha256').update(originalBody).digest('hex');
+  const calls = [];
+  let receiptStatus = 'ready';
+  let providerUnavailable = true;
+  let exactMandate = true;
+  let completeHistory = true;
+  let providerReads = 0;
+  const app = express();
+  app.use(express.json({ verify: (req, res, bytes) => { req.rawBody = Buffer.from(bytes); } }));
+  app.use('/regional', createRegionalSubscriptionWebhook({ env,
+    connect: () => ({ async rpc(name, args) {
+      calls.push([name, args]);
+      if (name === 'record_regional_renewal_receipt') {
+        return { data: { status: receiptStatus, mandate: {
+          providerSubscriptionId: subscription.id, providerPlanId: subscription.plan_id, currency: 'USD', totalMinor: 2099,
+          firstDebitAt: new Date(start * 1000).toISOString(), paidThrough: new Date(paidThrough * 1000).toISOString()
+        } } };
+      }
+      assert.equal(name, 'record_verified_regional_renewal_observation');
+      receiptStatus = 'complete';
+      return { data: 'recorded' };
+    } }),
+    createGateway({ keyId }) {
+      providerReads++;
+      assert.equal(calls.at(-1)[0], 'record_regional_renewal_receipt');
+      return { keyId, async get() {
+        if (providerUnavailable) throw new Error('Test Mode read unavailable');
+        return { ...subscription, notes: { teviq_workspace_id: exactMandate ? 'regional-qa' : 'foreign' } };
+      }, async invoices() { return { complete: completeHistory, items: [invoice] }; } };
+    },
+    createAdjustments() { assert.fail('Lifecycle verification does not read payment adjustments'); }
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const sign = (body, secret = env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET) =>
+    createHmac('sha256', secret).update(body).digest('hex');
+  const deliver = (body = originalBody, signature = sign(body), eventId = 'evt_Renewal') =>
+    fetch(`http://127.0.0.1:${server.address().port}/regional`, {
+      method: 'POST', body, signal: AbortSignal.timeout(5000), headers: { 'content-type': 'application/json',
+        'x-razorpay-signature': signature, 'x-razorpay-event-id': eventId }
+    });
+
+  env.REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED = 'false';
+  assert.equal((await deliver()).status, 404);
+  env.REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED = 'true';
+  env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND = 'foreign';
+  assert.equal((await deliver()).status, 404);
+  env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND = 'regional-qa';
+  assert.equal((await deliver(originalBody, sign(originalBody, env.RAZORPAY_WEBHOOK_SECRET))).status, 401);
+  assert.equal((await deliver(originalBody, sign(JSON.stringify(event)))).status, 401);
+  assert.equal((await deliver(JSON.stringify({ ...event, account_id: 'acc_Foreign' }))).status, 403);
+  assert.equal((await deliver(JSON.stringify({ ...event, event: 'subscription.halted' }))).status, 400);
+  assert.equal((await deliver(originalBody, sign(originalBody), '')).status, 400);
+  assert.deepEqual(calls, []);
+
+  assert.equal((await deliver()).status, 503);
+  assert.deepEqual(calls[0], ['record_regional_renewal_receipt', {
+    p_brand: 'regional-qa', p_subscription: subscription.id, p_plan: subscription.plan_id,
+    p_first_debit: new Date(start * 1000).toISOString(), p_kind: event.event, p_status: 'pending',
+    p_at: new Date(event.created_at * 1000).toISOString(), p_event: 'evt_Renewal', p_digest: digest
+  }]);
+  providerUnavailable = false;
+  exactMandate = false;
+  assert.equal((await deliver()).status, 503);
+  exactMandate = true;
+  completeHistory = false;
+  assert.equal((await deliver()).status, 503);
+  assert.equal(calls.length, 3);
+  completeHistory = true;
+  assert.equal((await deliver(originalBody, sign(originalBody), 'evt_ChangedTransportId')).status, 200);
+  assert.equal(calls[3][1].p_digest, digest);
+  assert.deepEqual(calls[4], ['record_verified_regional_renewal_observation', {
+    p_brand: 'regional-qa', p_subscription: subscription.id, p_status: 'pending', p_at: new Date(event.created_at * 1000).toISOString(),
+    p_digest: digest, p_invoice: invoice.id, p_currency: 'USD', p_total_minor: 2099,
+    p_cycle_start: new Date(paidThrough * 1000).toISOString()
+  }]);
+  assert.equal((await deliver()).status, 200);
+  receiptStatus = 'receipt_conflict';
+  assert.equal((await deliver()).status, 409);
+  receiptStatus = 'await_cycle';
+  assert.equal((await deliver()).status, 503);
+  receiptStatus = 'unmatched';
+  assert.equal((await deliver()).status, 200);
+  assert.equal(providerReads, 4);
+});
