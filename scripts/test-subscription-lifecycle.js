@@ -2040,7 +2040,11 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
   has_table_privilege('service_role','public.ai_postpaid_consents','insert') as service_writes_consent,
   (select count(*)::int from public.ai_postpaid_consents) as provisioned_consents`);
  assert.deepEqual(postpaidPrivileges, {service_reserves:true,customer_reserves:false,service_writes_consent:false,provisioned_consents:0});
+ await db.exec('begin');
+ await db.exec(fs.readFileSync('scripts/test-postpaid-verified-lifecycle.sql','utf8'));
+ await db.exec('rollback');
  console.log('PASS dormant postpaid schema is additive, starts empty and grants reservations only to the trusted service');
+ console.log('PASS verified billing cycle authorizes exact postpaid exposure, revocation and isolated settlement');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');

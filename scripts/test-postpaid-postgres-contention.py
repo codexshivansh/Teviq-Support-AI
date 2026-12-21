@@ -40,10 +40,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
 
         sql('''create role anon; create role authenticated; create role service_role bypassrls;
           create table public.brands(id text primary key, is_active boolean default true);''')
-        for name in ('0040_subscription_trials.sql', '0042_atomic_workspace_ownership.sql',
+        for name in ('0027_add_ai_trial_usage.sql', '0031_add_ai_access_modes.sql',
+                     '0040_subscription_trials.sql', '0042_atomic_workspace_ownership.sql',
                      '0064_wallet_usage_foundation.sql', '0065_subscription_usage_cycles.sql'):
             sql((MIGRATIONS / name).read_text())
-        sql('''alter table public.billing_subscription_payments add column provider_paid_at timestamptz;
+        sql('''alter table public.billing_subscription_payments add column provider_paid_at timestamptz,
+            add column provider_subscription_id text;
           alter table public.billing_subscriptions add column renewal_charge_review_required boolean not null default false;
           alter table public.billing_subscriptions add column subscription_refund_review_required boolean not null default false;''')
         sql((MIGRATIONS / '20261221135000_postpaid_consent_and_exposure.sql').read_text())
@@ -60,9 +62,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
               values ('{subscription}','{brand}','{owner}','fixture','fixture','sub_{brand}',99900,'INR',
                 '["widget","whatsapp","instagram"]',30,30000,'fixture','active',{end});
               insert into public.billing_subscription_payments
-                (payment_id,invoice_id,subscription_id,period_start,period_end,amount_paise,provider_paid_at)
-              values ('pay_{brand}','inv_{brand}','{subscription}',now()-interval '2 hours',{end},99900,
+                (payment_id,invoice_id,subscription_id,provider_subscription_id,
+                  period_start,period_end,amount_paise,provider_paid_at)
+              values ('pay_{brand}','inv_{brand}','{subscription}','sub_{brand}',now()-interval '2 hours',{end},99900,
                 {"now()-interval '1 hour'" if verified else 'null'});
+              insert into public.ai_trial_limits (brand_id,enabled,access_mode,starts_at,ends_at)
+              values ('{brand}',true,'paid',now()-interval '2 hours',{end});
               insert into public.ai_usage_cycles
                 (id,brand_id,subscription_id,period_start,period_end,included_allowance,cycle_kind,source_payment_id)
               values ('{cycle}','{brand}','{subscription}',now()-interval '2 hours',{end},1000,'{cycle_kind}','pay_{brand}');''')
@@ -200,6 +205,16 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
             sql(f"update public.billing_subscriptions set {flag}=true where brand_id='b'")
             assert reserve('b', consent_b, str(uuid4()), 1) == 'unavailable'
             sql(f"update public.billing_subscriptions set {flag}=false where brand_id='b'")
+        for changed_terms in ("provider_subscription_id='sub_replacement'", 'amount_paise=100000'):
+            sql(f"update public.billing_subscriptions set {changed_terms} where brand_id='b'")
+            assert reserve('b', consent_b, str(uuid4()), 1) == 'unavailable'
+            sql("update public.billing_subscriptions set provider_subscription_id='sub_b',amount_paise=99900 where brand_id='b'")
+        sql("update public.ai_trial_limits set enabled=false where brand_id='b'")
+        assert reserve('b', consent_b, str(uuid4()), 1) == 'unavailable'
+        sql("update public.ai_trial_limits set enabled=true,ends_at=now() where brand_id='b'")
+        assert reserve('b', consent_b, str(uuid4()), 1) == 'unavailable'
+        sql("delete from public.ai_trial_limits where brand_id='b'")
+        assert reserve('b', consent_b, str(uuid4()), 1) == 'unavailable'
 
         c, d = seed('c'), seed('d')
         consent_c, consent_d, held_after_revoke, hold_before_revoke = ids[5:9]

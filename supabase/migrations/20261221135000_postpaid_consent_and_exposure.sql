@@ -64,6 +64,7 @@ create function public.lock_postpaid_paid_cycle(p_brand text, p_cycle uuid, p_ow
 returns uuid language plpgsql set search_path = '' as $$
 declare
   subscription public.billing_subscriptions%rowtype;
+  access_limit public.ai_trial_limits%rowtype;
   cycle public.ai_usage_cycles%rowtype;
   observed_at timestamptz;
 begin
@@ -74,6 +75,8 @@ begin
     select from public.client_workspace_owners where brand_id = p_brand and owner_user_id = p_owner
   ) then return null; end if;
 
+  select * into access_limit from public.ai_trial_limits where brand_id = p_brand for share;
+  if not found then return null; end if;
   select * into cycle from public.ai_usage_cycles
   where id = p_cycle and brand_id = p_brand and subscription_id = subscription.id for share;
   if not found then return null; end if;
@@ -82,10 +85,15 @@ begin
     or subscription.provider_subscription_id is null or subscription.review_required
     or subscription.renewal_charge_review_required or subscription.subscription_refund_review_required
     or subscription.cancel_requested_at is not null or subscription.cancelled_at is not null
+    or not access_limit.enabled or access_limit.access_mode <> 'paid'
+    or access_limit.starts_at is null or access_limit.starts_at > observed_at
+    or access_limit.ends_at is distinct from cycle.period_end
     or cycle.cycle_kind <> 'paid' or cycle.period_start > observed_at or cycle.period_end <= observed_at
     or cycle.period_end is distinct from subscription.paid_until or not exists (
       select from public.billing_subscription_payments payment
       where payment.payment_id = cycle.source_payment_id and payment.subscription_id = subscription.id
+        and payment.provider_subscription_id = subscription.provider_subscription_id
+        and payment.amount_paise = subscription.amount_paise
         and payment.period_start = cycle.period_start and payment.period_end = cycle.period_end
         and payment.provider_paid_at > 'epoch'::timestamptz and payment.provider_paid_at <= observed_at
   ) then return null; end if;
