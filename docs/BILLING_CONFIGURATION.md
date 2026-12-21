@@ -20,6 +20,8 @@ The separate `POST /api/wallet/:brandId/credit-recharges` route re-quotes the su
 
 Signed-in workspace owners on the new plan can read `GET /api/wallet/:brandId/credit-balance` and `GET /api/wallet/:brandId/credit-usage?from=YYYY-MM-DD&to=YYYY-MM-DD` in Team mode with the same staged offer flag. Responses are private and include exact decimal strings. Usage dates follow India Standard Time. The dashboard uses a matched conversation sample or the fallback range.
 
+Migration `20261221033000` adds `dailyChannels` to owner Billing usage and authorized workspace Analytics. Credits follow the settled request's reservation date. AI and team reply counts follow the chat log date. Daily session counts can include the same session on adjacent dates. Period counts remain deduplicated. The shared report exposes aggregate activity and keeps owner funding and payment data private.
+
 `GET /api/wallet/:brandId/credit-spending` uses the same owner, Team and staging gates. Apply migration `20261220210000` before deploying the matching backend and dashboard. The read is private and requires no additional provider credential or flag. The dashboard shows the exact period in IST.
 
 The credit Billing page reads and saves limits using `GET` and `PUT /api/subscriptions/:brandId/spending-caps`. The existing audited policy applies future purchased-credit reservations under the account lock, including during eligible grace. Blank caps use `null` for unlimited spending. Zero blocks purchased-credit usage. The owner chooses the daily reset timezone. The billing-cycle cap is independent of any automatic recharge cap.
