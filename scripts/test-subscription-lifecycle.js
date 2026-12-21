@@ -1995,6 +1995,13 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
    '20260715201603_add_brand_scoped_leads.sql']) {
    await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  }
+ // The surrounding test transaction rolls the inbox operation column back.
+ // Exercise the independent Meta projection against the actual migrated column.
+ await db.exec('savepoint regional_meta_fixture');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221164324_resolve_regional_meta_execution_evidence.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-meta-execution-evidence.sql','utf8'));
+ console.log('PASS regional Meta connection, worker lease, takeover and revocation evidence');
+ await db.exec('rollback to savepoint regional_meta_fixture');
  await db.exec(fs.readFileSync('supabase/migrations/20261221021542_share_reconciled_credit_usage_in_analytics.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221025913_optimize_credit_conversation_report.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221030748_resolve_funded_chat_replays_before_limits.sql','utf8'));
