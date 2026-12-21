@@ -4,7 +4,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { verifyWebhookSignature } = require('../services/billingVerification.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
-const { regionalSubscriptionWebhookConfig, readRegionalSubscriptionCharge } =
+const { regionalSubscriptionWebhookConfig, regionalRenewalIngressEnabled, readRegionalSubscriptionCharge } =
   require('../services/regionalSubscriptionWebhookEvidence.service');
 const { recordRegionalPaidCycle } = require('../services/regionalPaidCycle.service');
 const { isRegionalRenewalLifecycleEvent, readRegionalRenewalLifecycleEvent, recordRegionalRenewalEvidence } =
@@ -21,8 +21,7 @@ function createRegionalSubscriptionWebhook({
     if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), secret)) return res.sendStatus(401);
     if (req.body?.entity !== 'event' || req.body.account_id !== account) return res.sendStatus(403);
     const renewal = isRegionalRenewalLifecycleEvent(req.body.event);
-    if (renewal && (env.REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED !== 'true' ||
-      env.REGIONAL_RENEWAL_EVIDENCE_TEST_ENABLED !== 'true' || env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND !== brand)) {
+    if (renewal && !regionalRenewalIngressEnabled(brand, env)) {
       return res.sendStatus(404);
     }
     if (!renewal && req.body.event !== 'subscription.charged') return res.sendStatus(200);

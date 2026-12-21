@@ -2091,6 +2091,10 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(fs.readFileSync('scripts/test-regional-subscription-dual-delivery.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221154310_record_regional_verified_grace.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221154712_ingest_regional_renewal_lifecycle.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221155427_route_regional_renewal_lifecycle_deliveries.sql','utf8'));
+ await db.exec('savepoint regional_renewal_dual_delivery_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-renewal-dual-delivery.sql','utf8'));
+ await db.exec('rollback to savepoint regional_renewal_dual_delivery_fixture');
  await db.exec('savepoint regional_grace_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-verified-grace.sql','utf8'));
  await db.exec('rollback to savepoint regional_grace_fixture');
