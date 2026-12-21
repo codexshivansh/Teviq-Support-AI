@@ -2065,6 +2065,10 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
   .split('\ndo $unattested$');
  await db.exec(contractSetup);
  await db.exec('do $unattested$'+contractAssertions);
+ await db.exec(fs.readFileSync('supabase/migrations/20261221164318_save_regional_paid_usage_cap_policy.sql','utf8'));
+ await db.exec('savepoint regional_paid_usage_cap_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-paid-usage-cap-policy.sql','utf8'));
+ await db.exec('rollback to savepoint regional_paid_usage_cap_fixture');
  await db.exec(fs.readFileSync('supabase/migrations/20261221144144_regional_prepaid_capture_posting.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221144737_ingest_verified_regional_capture.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221145232_record_signed_regional_adjustments.sql','utf8'));
