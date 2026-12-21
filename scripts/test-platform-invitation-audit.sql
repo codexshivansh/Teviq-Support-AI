@@ -14,6 +14,8 @@ begin
   first_id := public.reserve_platform_team_invitation(owner_id,email,'support_staff',repeat('1',64));
   replacement_id := public.reserve_platform_team_invitation(owner_id,null,null,repeat('2',64),first_id);
   if replacement_id is null then raise exception 'Replacement failed'; end if;
+  perform set_config('teviq.invitation_audit_first_id',first_id::text,true);
+  perform set_config('teviq.invitation_audit_replacement_id',replacement_id::text,true);
   if not public.accept_platform_team_invitation('platform-invite-audit-recipient',array[email],repeat('2',64))
      or public.accept_platform_team_invitation('platform-invite-audit-replay',array[email],repeat('2',64)) then
     raise exception 'Acceptance or replay denial failed';
@@ -26,7 +28,9 @@ declare
   actions text[];
 begin
   select array_agg(event->>'action' order by event->>'action') into actions
-    from jsonb_array_elements(events) event where event->>'action' like 'platform.invitation.%';
+    from jsonb_array_elements(events) event where event->>'action' like 'platform.invitation.%'
+      and event->>'invitationId' in (current_setting('teviq.invitation_audit_first_id'),
+        current_setting('teviq.invitation_audit_replacement_id'));
   if actions is distinct from array[
     'platform.invitation.accepted','platform.invitation.created','platform.invitation.replaced','platform.invitation.revoked'
   ] or events::text like '%platform-audit@example.invalid%' or events::text like '%' || repeat('1',64) || '%'
