@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
+const { mock } = require("node:test");
 const { checkStagingEmailDelivery } = require("./check-staging-email-delivery");
+const { workspaceInvitationEmailConfig, platformInvitationEmailConfig, startWorkspaceInvitationEmailWorker,
+  startPlatformInvitationEmailWorker } = require("../services/workspaceInvitationEmail.service");
 
 const staging = "https://eqhuiejxacgjmgrbubgw.supabase.co";
 const env = { SUPABASE_URL: staging, ISOLATED_TEST_SUPABASE_URL: staging,
@@ -36,7 +39,46 @@ const run = (provider, options = {}) => checkStagingEmailDelivery({
   env, kind: "member", brandId, eventId: id, expected: "delivered", request: provider.request, ...options
 });
 
+function verifySenderConfiguration() {
+  const simulator = "delivered+fixture@resend.dev";
+  const encryptionKey = Buffer.alloc(32, 42).toString("base64");
+  const stagingEnv = { ...env, NODE_ENV: "staging", BILLING_TEST_ENABLED: "true",
+    ISOLATED_TEST_DASHBOARD_URL: "https://teviq-support-ai-dashboard-git-staging-teviq-ai.vercel.app",
+    WORKSPACE_TEAM_STAGING_ENABLED: "true", WORKSPACE_INVITATION_EMAIL_STAGING_ENABLED: "true",
+    WORKSPACE_INVITATION_EMAIL_STAGING_BRAND: brandId, WORKSPACE_INVITATION_EMAIL_STAGING_TO: simulator,
+    WORKSPACE_INVITATION_RESEND_API_KEY: "re_fixture", WORKSPACE_INVITATION_EMAIL_ENCRYPTION_KEY: encryptionKey,
+    PLATFORM_TEAM_STAGING_ENABLED: "true", PLATFORM_INVITATION_EMAIL_STAGING_ENABLED: "true",
+    PLATFORM_INVITATION_EMAIL_STAGING_TO: simulator, PLATFORM_INVITATION_RESEND_API_KEY: "re_fixture",
+    PLATFORM_INVITATION_EMAIL_ENCRYPTION_KEY: encryptionKey };
+  assert.equal(workspaceInvitationEmailConfig(stagingEnv)?.brand, brandId);
+  assert.equal(platformInvitationEmailConfig(stagingEnv)?.recipient, simulator);
+  const log = mock.method(console, "info", () => {});
+  try {
+    const workspace = { ...stagingEnv, WORKSPACE_INVITATION_EMAIL_STAGING_TO: "private@example.invalid",
+      WORKSPACE_INVITATION_EMAIL_ENCRYPTION_KEY: encryptionKey.slice(0, -2) + "p=" };
+    assert.equal(workspaceInvitationEmailConfig(workspace), null);
+    startWorkspaceInvitationEmailWorker(workspace)();
+    const platform = { ...stagingEnv, PLATFORM_INVITATION_RESEND_API_KEY: "private-credential-fixture" };
+    assert.equal(platformInvitationEmailConfig(platform), null);
+    startPlatformInvitationEmailWorker(platform)();
+    startWorkspaceInvitationEmailWorker({ ...stagingEnv, WORKSPACE_INVITATION_EMAIL_STAGING_ENABLED: "false" })();
+    const production = { ...stagingEnv, NODE_ENV: "production" };
+    assert.equal(workspaceInvitationEmailConfig(production), null);
+    assert.equal(platformInvitationEmailConfig(production), null);
+    startWorkspaceInvitationEmailWorker(production)();
+    startPlatformInvitationEmailWorker(production)();
+    assert.deepEqual(log.mock.calls.map(call => call.arguments), [
+      ["[workspace-invitation-email] Sender inactive. Check WORKSPACE_INVITATION_EMAIL_STAGING_TO, WORKSPACE_INVITATION_EMAIL_ENCRYPTION_KEY."],
+      ["[platform-invitation-email] Sender inactive. Check PLATFORM_INVITATION_RESEND_API_KEY."],
+      ["[workspace-invitation-email] Sender inactive. Check WORKSPACE_INVITATION_EMAIL_STAGING_ENABLED."]
+    ]);
+  } finally {
+    log.mock.restore();
+  }
+}
+
 async function main() {
+  verifySenderConfiguration();
   const valid = fixture({ ...membership, recipient: "private", provider_id: "private" }, "member");
   assert.deepEqual(await run(valid), { kind: "member", ...membership });
   const bounded = fixture({ alerts: [{ id: "unrelated", status: "accepted" }, wallet], truncated: true }, "wallet");

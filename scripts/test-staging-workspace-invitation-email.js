@@ -27,10 +27,10 @@ async function main() {
     outcome: { type: 'string' }, 'ca-file': { type: 'string' }
   } });
   const { action, run, outcome } = values;
-  assert.ok(['inspect', 'prepare', 'queue', 'verify', 'cleanup'].includes(action) &&
+  assert.ok(['inspect', 'prepare', 'probe', 'queue', 'verify', 'cleanup'].includes(action) &&
     /^[a-f0-9]{12}$/.test(run || '') && values['ca-file'] &&
-    (['queue', 'verify'].includes(action) ? outcomes.includes(outcome) : outcome === undefined),
-  'Supply --action, --run with 12 hex characters, --ca-file, and --outcome for queue or verify.');
+    (['probe', 'queue', 'verify'].includes(action) ? outcomes.includes(outcome) : outcome === undefined),
+  'Supply --action, --run with 12 hex characters, --ca-file, and --outcome for probe, queue or verify.');
 
   const env = parse(readFileSync(join(__dirname, '../.env.staging')));
   const connection = { ...stagingConnection(env), PGSSLMODE: 'verify-full', PGSSLROOTCERT: resolve(values['ca-file']) };
@@ -135,10 +135,10 @@ async function main() {
     assert.equal(fixture?.currentSeats, 3, 'The synthetic paid seat cycle was not available.');
   }
 
-  if (action === 'queue') {
+  if (action === 'probe' || action === 'queue') {
     assert.equal(fixture?.currentSeats, 3, 'Prepare a current isolated workspace first.');
     const existing = fixture.invitations.find(invite => invite.email === recipients[outcome]);
-    if (existing) {
+    if (action === 'queue' && existing) {
       console.log(JSON.stringify({ brand, outcome, invitationId: existing.id, priorState: existing.state }));
       return;
     }
@@ -160,9 +160,24 @@ async function main() {
       } catch {
         throw new Error('The bearer must be a short-lived token for the exact test session.');
       }
-      const response = await fetch(backend + '/api/workspace-team/' + brand + '/invitations', {
+      const endpoint = backend + '/api/workspace-team/' + brand + '/invitations';
+      const headers = { authorization: 'Bearer ' + jwt, origin };
+      const readiness = await fetch(endpoint, { headers, redirect: 'error', signal: AbortSignal.timeout(18000) });
+      if (!readiness.ok) throw new Error('Hosted invitation readiness returned HTTP ' + readiness.status + '.');
+      assert.match(readiness.headers.get('cache-control') || '', /no-store/);
+      const scope = await readiness.json();
+      assert.ok(Array.isArray(scope?.invitations), 'Expected the hosted invitation list.');
+      const sender = scope.emailTestRecipient === undefined ? 'unavailable' :
+        scope.emailTestRecipient === recipients[outcome] ? 'ready' : 'recipient_mismatch';
+      if (action === 'probe') {
+        console.log(JSON.stringify({ brand, outcome, sender, revision: deployment.revision }));
+        return;
+      }
+      assert.equal(sender, 'ready', 'Hosted workspace invitation sender is ' + sender + '.');
+
+      const response = await fetch(endpoint, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(18000),
-        headers: { authorization: 'Bearer ' + jwt, origin, 'content-type': 'application/json' },
+        headers: { ...headers, 'content-type': 'application/json' },
         body: JSON.stringify({ email: recipients[outcome], role: 'viewer', delivery: 'email' })
       });
       if (response.status !== 201) {
