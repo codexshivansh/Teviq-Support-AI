@@ -25,9 +25,12 @@ begin
     100,50,'fixture-reviewed-tax','fixture-reviewed-authorization',clock_timestamp()-interval '1 minute',
     clock_timestamp()+interval '1 hour',null
   );
+  update public.billing_verified_businesses
+    set trial_consumed_at=clock_timestamp(),trial_subscription_id='bc01c27f-6818-4fce-90e0-8871eb71cbaa'
+    where id='d428e5ac-7073-4fc8-adb3-f9428bc624a1';
   if public.read_reviewed_regional_mandate_consent(brand,actor) is not null
   then raise exception 'A previously consumed business trial exposed new consent'; end if;
-  -- Roll back the prior paid fixture's trial state within this isolated test.
+  -- Continue with an eligible business inside the same rollback fixture.
   update public.billing_verified_businesses set trial_consumed_at=null,trial_subscription_id=null
     where id='d428e5ac-7073-4fc8-adb3-f9428bc624a1';
   proposed := public.read_reviewed_regional_mandate_consent(brand,actor);
