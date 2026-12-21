@@ -184,6 +184,8 @@ async function main(){
   assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
   ledger=[{...row,period_end:iso(later+1000)}];
   assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  ledger=[{...row,amount_paise:row.amount_paise+1}];
+  assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
   reset();
   openReplacement={id:'replacement',subscription_id:subscription.id,activated_at:null,closed_at:null};
   assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
