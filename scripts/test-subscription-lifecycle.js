@@ -2118,6 +2118,9 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(fs.readFileSync('supabase/migrations/20261221155629_lock_regional_prepaid_funding_lot.sql','utf8'));
  await db.exec('savepoint regional_funding_lot_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-prepaid-funding-lot.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221160224_journal_regional_prepaid_allocations.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-prepaid-allocations.sql','utf8'));
+ console.log('PASS regional prepaid journal, usage and lot ceilings, terminal evidence and replay');
  await db.exec('rollback to savepoint regional_funding_lot_fixture');
  console.log('PASS private regional lot principal, signed window and adjustment eligibility');
  await db.exec('rollback');
