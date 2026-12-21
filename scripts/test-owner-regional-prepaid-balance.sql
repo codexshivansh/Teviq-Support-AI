@@ -20,6 +20,12 @@ begin
     or has_function_privilege('service_role','teviq_billing_private.read_owner_regional_prepaid_balance(text,text,uuid)','execute')
   then raise exception 'Private balance became directly accessible to an application role'; end if;
   baseline := teviq_billing_private.read_owner_regional_prepaid_balance(brand,owner_id,contract);
+  if public.read_owner_regional_prepaid_balance(brand,owner_id) is distinct from baseline
+    or public.read_owner_regional_prepaid_balance(brand,'user_RegionalContractindia') is not null
+    or not has_function_privilege('service_role','public.read_owner_regional_prepaid_balance(text,text)','execute')
+    or has_function_privilege('anon','public.read_owner_regional_prepaid_balance(text,text)','execute')
+    or has_function_privilege('authenticated','public.read_owner_regional_prepaid_balance(text,text)','execute')
+  then raise exception 'Server balance read escaped the contract, current owner or service-only grants'; end if;
   india := teviq_billing_private.read_owner_regional_prepaid_balance(
     'qa-regional-contract-india','user_RegionalContractindia',india_contract);
   if (baseline->>'currency',baseline->>'commercialVersion',baseline->>'usagePriceVersion',baseline->>'contractRequestId')

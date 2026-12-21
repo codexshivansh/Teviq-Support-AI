@@ -17,6 +17,7 @@ parser = ArgumentParser()
 modes = parser.add_mutually_exclusive_group()
 modes.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
 modes.add_argument('--paid-included', action='store_true', help='run the active paid included-only database fixtures')
+modes.add_argument('--paid-included-settlement', action='store_true', help='run the native included receipt settlement fixture')
 args = parser.parse_args()
 
 
@@ -72,11 +73,18 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
+        if args.settlement or args.paid_included_settlement:
+            setup.append(migration('20261221173002'))
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
             print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
+            raise SystemExit(0)
+
+        if args.paid_included_settlement:
+            sql((ROOT / 'scripts' / 'test-regional-paid-included-settlement.sql').read_text())
+            print('PASS included settlement: exact actual usage, verified zero, late evidence and preserved unknown holds')
             raise SystemExit(0)
 
         if args.paid_included:

@@ -63,7 +63,7 @@ begin
 
   delete from public.channel_message_inbox where id=inbox_id;
   update public.brands set is_active=false where id=brand;
-  update public.ai_usage_events set status='unknown',total_tokens=reserved_tokens where id=reservation;
+  update public.ai_usage_events set status='unknown',total_tokens=reserved_tokens,completed_at=clock_timestamp() where id=reservation;
   if teviq_billing_private.record_regional_groq_receipt(brand,reservation,worker,attempt,
       'req_fixtureIncludedActual','chatcmpl-fixtureIncludedActual',200,500,123,623,null,null) is distinct from 'recorded'
     or teviq_billing_private.sum_regional_paid_included_commitments(payment)<>before_tokens+7000

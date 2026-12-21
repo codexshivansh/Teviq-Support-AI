@@ -182,7 +182,7 @@ begin
     then return 'settlement_conflict'; end if;
     return 'already_settled';
   end if;
-  if event.status not in ('reserved','unknown') or event.completed_at is not null
+  if event.status not in ('reserved','unknown') or (event.status='reserved' and event.completed_at is not null)
     or event.prompt_tokens is not null or event.completion_tokens is not null
     or (event.total_tokens is not null and (event.status<>'unknown' or event.total_tokens<>event.reserved_tokens))
   then return 'settlement_conflict'; end if;
