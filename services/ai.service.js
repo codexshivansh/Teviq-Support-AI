@@ -1,7 +1,9 @@
 const { REPLY_TONES } = require("./assistantSettings");
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 const { getEscalationContact } = require("./escalation.service");
-const { reserveAiCall, finishAiCall } = require("./aiUsage.service");
+const { reserveAiCall, finishAiCall, getAiCallBudget } = require("./aiUsage.service");
+const { runRegionalMetaGroq, readRegionalMetaRoute, beginRegionalMetaCall,
+  finalizeRegionalMetaCall } = require("./regionalMetaGroq.service");
 
 const STRONG_UNCERTAINTY_PATTERNS = [
   /\b(?:i|we) (?:do not|don't|cannot|can't) have (?:enough )?(?:confirmed|verified|specific) (?:information|details|data)\b/i,
@@ -45,7 +47,8 @@ async function postJson(url, payload, options = {}) {
         ...(options.headers || {})
       },
       body: JSON.stringify(payload),
-      signal: controller.signal
+      signal: controller.signal,
+      ...(options.strictRedirect ? { redirect: "error" } : {})
     });
 
     const data = await response.json().catch(() => null);
@@ -187,13 +190,8 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
 
   const supportsReasoningControls = /^openai\/gpt-oss-(?:20b|120b)$/i.test(GROQ_MODEL);
 
-  async function requestCompletion(maxCompletionTokens, attempt) {
-    const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt,
-      maxCompletionTokens, operation, attempt });
-    let data, receipt;
-    let rejectedBeforeInference = false;
-    try {
-      ({ data, receipt } = await postJson(
+  function sendCompletion(maxCompletionTokens, strictRedirect = false) {
+    return postJson(
       "https://api.groq.com/openai/v1/chat/completions",
       {
         model: GROQ_MODEL,
@@ -218,11 +216,35 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
       },
       {
         timeout: 15000,
+        strictRedirect,
         headers: {
           Authorization: `Bearer ${process.env.GROQ_API_KEY}`
         }
       }
-      ));
+    );
+  }
+
+  const route = await readRegionalMetaRoute(brandId);
+  if (route) {
+    const completionLimit = 1024;
+    const { reservedTokens, globalMaxTokens } = getAiCallBudget(prompt, completionLimit);
+    const proof = await runRegionalMetaGroq({
+      scope: { ...route, channel }, operation, model: GROQ_MODEL, reservedTokens,
+      globalDailyMax: globalMaxTokens, completionLimit, isIncompleteReply
+    }, {
+      begin: beginRegionalMetaCall, request: limit => sendCompletion(limit, true), finalize: finalizeRegionalMetaCall
+    });
+    operation.regionalMetaClaim.proof = proof;
+    return proof.reply;
+  }
+
+  async function requestCompletion(maxCompletionTokens, attempt) {
+    const reservation = await reserveAiCall({ brandId, channel, model: GROQ_MODEL, prompt,
+      maxCompletionTokens, operation, attempt });
+    let data, receipt;
+    let rejectedBeforeInference = false;
+    try {
+      ({ data, receipt } = await sendCompletion(maxCompletionTokens));
     } catch (error) {
       receipt = error.providerReceipt;
       rejectedBeforeInference = error.rejectedBeforeInference === true;

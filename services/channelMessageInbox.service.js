@@ -44,7 +44,12 @@ async function enqueueChannelMessages(channel, messages, resolveConnection) {
 }
 
 async function claimChannelMessage(workerId) {
-  const rows = await rest('rpc/claim_channel_message', {
+  const staged = process.env.NODE_ENV === 'staging' &&
+    process.env.SUPABASE_URL === 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  // Keep bigint inbox IDs exact at the JSON boundary for scoped routing.
+  const fields = 'id::text,brand_id,channel,account_id,customer_id,message,event_at,worker_id,reply_operation_id,reply,platform_retry_scope_id';
+  const path = staged ? `rpc/claim_channel_message?select=${fields}` : 'rpc/claim_channel_message';
+  const rows = await rest(path, {
     method: 'POST', body: JSON.stringify({ p_worker_id: workerId })
   });
   return rows?.[0] || null;

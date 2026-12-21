@@ -553,6 +553,7 @@ async function processMessage({
   customerId = "guest",
   channel = "widget",
   replyOperationId,
+  regionalMetaClaim,
   playground = false,
   context: requestContext,
   requestIp = "unknown"
@@ -747,7 +748,8 @@ async function processMessage({
   addConversationMessage(brandId, customerId, "user", storedMessage, channel);
   const memory = await getConversationMemory(brandId, customerId, channel);
 
-  const operation = { id: replyOperationId || randomUUID(), origin: playground ? "playground" : "customer" };
+  const operation = { id: replyOperationId || randomUUID(), origin: playground ? "playground" : "customer",
+    ...(regionalMetaClaim ? { regionalMetaClaim } : {}) };
   const toolResult = await routeTools({ brand, intent, entities, message, channel, operation });
 
   if (toolResult.allowAI && intent === "general_faq") {

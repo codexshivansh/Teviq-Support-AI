@@ -104,4 +104,66 @@ async function runRegionalMetaGroq({ scope, operation, model, reservedTokens, gl
   return { reply, reservationId: dispatch.reservationId, dispatchId: dispatch.dispatchId };
 }
 
-module.exports = { isRegionalMetaStaging, runRegionalMetaGroq };
+async function rpc(name, body) {
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!isRegionalMetaStaging(process.env) || !key) throw unavailable();
+  const response = await fetch(`${stageDatabase}/rest/v1/rpc/${name}`, {
+    method: 'POST', signal: AbortSignal.timeout(8000),
+    headers: { apikey: key, Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  if (!response.ok) throw unavailable();
+  return JSON.parse(await response.text());
+}
+
+async function readRegionalMetaRoute(brandId) {
+  if (!isRegionalMetaStaging(process.env) || !brandId) return null;
+  try {
+    const route = await rpc('read_staged_regional_meta_route', { p_brand: brandId });
+    if (route===null && !isReadyRegionalMetaTarget(brandId, process.env)) return null;
+    if (route?.brandId !== brandId || !['enabled', 'paused'].includes(route?.state) ||
+      !['INR', 'USD'].includes(route.currency) || typeof route.contractRequestId !== 'string' ||
+      !uuid.test(route.contractRequestId)) throw unavailable();
+    return route;
+  } catch {
+    throw unavailable();
+  }
+}
+
+function beginRegionalMetaCall({ brandId, channel, inboxId, workerId, operationId, model, reservedTokens, globalDailyMax }) {
+  return rpc('begin_staged_regional_meta_call', {
+    p_brand: brandId, p_channel: channel, p_inbox: inboxId, p_worker: workerId, p_operation: operationId,
+    p_model: model, p_reserved_tokens: reservedTokens, p_global_daily_max: globalDailyMax
+  });
+}
+
+function finalizeRegionalMetaCall({ brandId, reservationId, workerId, dispatchId, receipt, usage, reply }) {
+  return rpc('finalize_staged_regional_meta_call', {
+    p_brand: brandId, p_reservation: reservationId, p_worker: workerId, p_dispatch: dispatchId,
+    p_request: receipt.requestId, p_completion_id: receipt.completionId, p_http_status: receipt.httpStatus,
+    p_prompt: usage.prompt, p_completion: usage.completion, p_total: usage.total,
+    p_model: receipt.responseModel ?? null, p_cached: usage.cached, p_reply: reply
+  });
+}
+
+function getWorkerMetaClaim(event) {
+  const id = typeof event.id === 'string' ? event.id : Number.isSafeInteger(event.id) ? String(event.id) : null;
+  return { inboxId: id, brandId: event.brand_id, channel: event.channel,
+    workerId: event.worker_id, operationId: event.reply_operation_id };
+}
+
+function publishRegionalMetaReply(claim, proof) {
+  return rpc('publish_staged_regional_meta_reply', {
+    p_brand: claim.brandId, p_reservation: proof.reservationId, p_worker: claim.workerId,
+    p_dispatch: proof.dispatchId, p_reply: proof.reply
+  });
+}
+
+function claimRegionalMetaSend(claim) {
+  return rpc('claim_staged_regional_meta_send', {
+    p_brand: claim.brandId, p_inbox: claim.inboxId, p_worker: claim.workerId, p_operation: claim.operationId
+  });
+}
+
+module.exports = { isRegionalMetaStaging, isReadyRegionalMetaTarget, runRegionalMetaGroq, readRegionalMetaRoute,
+  beginRegionalMetaCall, finalizeRegionalMetaCall, getWorkerMetaClaim, publishRegionalMetaReply, claimRegionalMetaSend };

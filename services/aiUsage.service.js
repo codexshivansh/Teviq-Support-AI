@@ -39,14 +39,7 @@ async function rest(path, options = {}) {
   return data;
 }
 
-async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens, operation, attempt }) {
-  if (fundedUsageEnabled() &&
-      (!meteringEnabled() || process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true')) {
-    throw new Error('Funded usage requires AI metering and subscription usage cycles');
-  }
-  if (!meteringEnabled()) return null;
-  if (!brandId) throw new Error('AI usage requires a brand ID');
-  const id = randomUUID();
+function getAiCallBudget(prompt, maxCompletionTokens) {
   // A byte is a conservative upper bound for ordinary UTF-8 prompt tokenization.
   // Include the system message and output ceiling so concurrent calls reserve
   // capacity before Groq is contacted, not after it has already been billed.
@@ -57,6 +50,18 @@ async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCo
   if (!Number.isSafeInteger(globalMaxTokens) || globalMaxTokens < 1 || globalMaxTokens > 2147483647) {
     throw new Error('Invalid global AI token capacity');
   }
+  return { reservedTokens, globalMaxTokens };
+}
+
+async function reserveAiCall({ brandId, channel = 'widget', model, prompt, maxCompletionTokens, operation, attempt }) {
+  if (fundedUsageEnabled() &&
+      (!meteringEnabled() || process.env.AI_WALLET_FOUNDATION_ENABLED !== 'true')) {
+    throw new Error('Funded usage requires AI metering and subscription usage cycles');
+  }
+  if (!meteringEnabled()) return null;
+  if (!brandId) throw new Error('AI usage requires a brand ID');
+  const id = randomUUID();
+  const { reservedTokens, globalMaxTokens } = getAiCallBudget(prompt, maxCompletionTokens);
   const funded = fundedUsageEnabled();
   const rate = funded ? configuredIndianWalletRate() : null;
   if (funded && rate === null) {
@@ -195,4 +200,4 @@ async function saveTrialLimit(brandId, values) {
   return rows[0];
 }
 
-module.exports = { meteringEnabled, reserveAiCall, finishAiCall, getAiUsageSummary, getSharedAiUsageSummary, saveTrialLimit };
+module.exports = { meteringEnabled, getAiCallBudget, reserveAiCall, finishAiCall, getAiUsageSummary, getSharedAiUsageSummary, saveTrialLimit };
