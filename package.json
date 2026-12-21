@@ -8,7 +8,7 @@
     "dev": "nodemon server.js",
     "smoke:test": "node scripts/smoke-test.js",
     "validate:brands": "node scripts/validate-brands.js",
-    "test:brain": "node scripts/test-brain.js",
+    "test:brain": "node scripts/test-structured-faq-resolver.js && node scripts/test-brain.js",
     "test:whatsapp-webhook-security": "node scripts/test-whatsapp-webhook-security.js",
     "test:channel-inbox": "node scripts/test-channel-message-inbox.js",
     "test:provider-delivery-status": "node scripts/test-provider-delivery-status.js",

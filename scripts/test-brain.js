@@ -1,9 +1,12 @@
+const assert = require("node:assert/strict");
+
 const demoBrands = new Map(
   ["vastra-demo", "urban-demo", "beauty-demo"].map((brandId) => [
     brandId,
     require(`../data/brands/${brandId}.json`)
   ])
 );
+demoBrands.set("teviq", { ...demoBrands.get("vastra-demo"), brandId: "teviq", brandName: "Teviq" });
 const state = new Map();
 
 function replaceModule(relativePath, exports) {
@@ -37,16 +40,20 @@ replaceModule("../knowledge/retrieval.service", {
     contextText: ""
   })
 });
+let aiCalls = 0;
 replaceModule("../services/ai.service", {
-  generateSupportReply: async ({ brand, intent }) => ({
-    reply:
-      intent === "payment_cod"
-        ? brand.policies.cod
-        : "I can help with confirmed brand information.",
-    source: "system",
-    confidence: "high",
-    needsEscalation: false
-  })
+  generateSupportReply: async ({ brand, intent }) => {
+    aiCalls++;
+    return {
+      reply:
+        intent === "payment_cod"
+          ? brand.policies.cod
+          : "I can help with confirmed brand information.",
+      source: "system",
+      confidence: "high",
+      needsEscalation: false
+    };
+  }
 });
 
 const { processMessage } = require("../brain/supportBrain");
@@ -118,6 +125,37 @@ async function run() {
   }
 
   if (failed) process.exit(1);
+
+  const db = "https://eqhuiejxacgjmgrbubgw.supabase.co";
+  const stage = {
+    NODE_ENV: "staging",
+    SUPABASE_URL: db,
+    ISOLATED_TEST_SUPABASE_URL: db,
+    PRODUCTION_SUPABASE_URL: "https://production-fixture.supabase.co",
+    CREDIT_BILLING_OFFER_TEST_ENABLED: "true",
+    REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED: "true"
+  };
+  const before = Object.fromEntries(Object.keys(stage).map(key => [key, process.env[key]]));
+  Object.assign(process.env, stage);
+  try {
+    const callsBeforePreview = aiCalls;
+    const result = await processMessage({
+      brandId: "teviq", message: "What is the regional credit pricing?", customerId: "brain_regional_catalog"
+    });
+    assert.equal(result.intent, "general_faq");
+    assert.equal(result.source, "system");
+    assert.equal(result.escalated, false);
+    assert.match(result.reply, /₹999\/month.*₹200 per extra 1,000 credits.*\$19\.99\/month.*\$3\.99 per extra 1,000 credits/);
+    assert.match(result.reply, /Regional checkout and recharge are unavailable here.*78 hours after setup/);
+    assert.match(result.reply, /Existing subscriptions retain their terms\./);
+    assert.equal(aiCalls, callsBeforePreview);
+    console.log("PASS official Teviq Brain answers the isolated regional catalog preview without an AI call");
+  } finally {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 run().catch((error) => {
