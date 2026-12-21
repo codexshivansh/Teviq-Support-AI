@@ -12,6 +12,24 @@ const statusByEvent = Object.freeze({
   'subscription.expired': 'expired'
 });
 
+function isRegionalRenewalLifecycleEvent(event) {
+  return typeof event === 'string' && Object.hasOwn(statusByEvent, event);
+}
+
+function readRegionalRenewalLifecycleEvent(event) {
+  const subscription = event.payload?.subscription?.entity;
+  if (!isRegionalRenewalLifecycleEvent(event.event) || subscription?.entity !== 'subscription' ||
+      !/^sub_[A-Za-z0-9]{1,120}$/.test(subscription.id || '') || !/^plan_[A-Za-z0-9]+$/.test(subscription.plan_id || '') ||
+      subscription.quantity !== 1 || subscription.status !== statusByEvent[event.event] ||
+      !Number.isSafeInteger(subscription.start_at) || subscription.start_at <= 0 || subscription.start_at > 253402300799 ||
+      !Number.isSafeInteger(event.created_at) || event.created_at <= 0 || event.created_at * 1000 > Date.now()) return null;
+  return {
+    p_subscription: subscription.id, p_plan: subscription.plan_id,
+    p_first_debit: new Date(subscription.start_at * 1000).toISOString(), p_kind: event.event,
+    p_status: subscription.status, p_at: new Date(event.created_at * 1000).toISOString()
+  };
+}
+
 // The caller must supply a verified signed lifecycle receipt and server-owned
 // reviewed mandate. The write RPC rechecks the latest paid cycle and authority.
 async function recordRegionalRenewalEvidence({ brandId, mandate, signedReceipt }, { db, gateway, env = process.env }) {
@@ -21,7 +39,7 @@ async function recordRegionalRenewalEvidence({ brandId, mandate, signedReceipt }
       !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID) {
     throw new Error('regional_renewal_evidence_unavailable');
   }
-  const status = Object.hasOwn(statusByEvent, signedReceipt?.event) && statusByEvent[signedReceipt.event];
+  const status = isRegionalRenewalLifecycleEvent(signedReceipt?.event) && statusByEvent[signedReceipt.event];
   if (!status || !/^[a-f0-9]{64}$/.test(signedReceipt.digest || '') ||
       !Number.isSafeInteger(signedReceipt.createdAt) || signedReceipt.createdAt <= 0 || signedReceipt.createdAt * 1000 > Date.now() ||
       !/^sub_[A-Za-z0-9]{1,120}$/.test(mandate?.providerSubscriptionId || '') ||
@@ -61,4 +79,4 @@ async function recordRegionalRenewalEvidence({ brandId, mandate, signedReceipt }
   return data;
 }
 
-module.exports = { recordRegionalRenewalEvidence };
+module.exports = { isRegionalRenewalLifecycleEvent, readRegionalRenewalLifecycleEvent, recordRegionalRenewalEvidence };
