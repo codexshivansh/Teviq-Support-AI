@@ -53,7 +53,7 @@ async function recordRegionalPaidCycle({ brandId, mandate, signedReceipt }, { db
     p_receipt: signedReceipt.reference
   });
   if (error || !['recorded','already_recorded','mandate_unavailable','invoice_mismatch','invoice_conflict',
-    'cycle_boundary_mismatch'].includes(data)) throw new Error('regional_paid_cycle_unconfirmed');
+    'cycle_boundary_mismatch','signed_receipt_required'].includes(data)) throw new Error('regional_paid_cycle_unconfirmed');
   return data;
 }
 
