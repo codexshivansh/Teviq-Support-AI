@@ -52,6 +52,24 @@ async function creditUsage({brandId,userId,from,to},deps=dependencies()){
  dates(from,to);
  return readOwnerCredits({brandId,userId},'read_customer_credit_usage',{p_from:from,p_to:to},deps);
 }
+
+async function sharedCreditUsage({ brandId, userId, from, to }, { db } = dependencies()) {
+  if (!creditReadEnabled()) throw new Error('credit_read_unavailable');
+  if (typeof from !== 'string' || typeof to !== 'string') throw new Error('invalid_date_range');
+  dates(from, to);
+
+  const { data, error } = await db.rpc('read_shared_workspace_credit_usage', {
+    p_brand: brandId, p_actor: userId, p_from: from, p_to: to
+  });
+  if (error) throw error;
+  const access = await db.rpc('workspace_team_read_allowed', {
+    p_brand_id: brandId, p_user_id: userId, p_permission: 'analytics.read'
+  });
+  if (access.error) throw access.error;
+  if (access.data !== true) throw new Error('workspace_access_denied');
+  if (!data) throw new Error('subscription_not_found');
+  return data;
+}
 async function creditSpending(target,deps=dependencies()){
  return readOwnerCredits(target,'read_customer_credit_spending',{},deps);
 }
@@ -86,5 +104,5 @@ async function updateCreditNotifications({brandId,userId,usage,payments},deps=de
  if(typeof usage!=='boolean'||typeof payments!=='boolean')throw new Error('invalid_credit_notification_preferences');
  return readOwnerCredits({brandId,userId},'update_customer_credit_notifications',{p_usage:usage,p_payments:payments},deps);
 }
-module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,creditSpending,creditBillingHistory,
+module.exports={enabled,dependencies,summary,creditReadEnabled,creditBalance,creditUsage,sharedCreditUsage,creditSpending,creditBillingHistory,
  creditNotifications,updateCreditNotifications};
