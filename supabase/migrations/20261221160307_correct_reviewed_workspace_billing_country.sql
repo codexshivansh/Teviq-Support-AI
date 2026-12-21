@@ -1,3 +1,7 @@
+-- Apply the lock, reference backfill and access controls as one PostgreSQL
+-- statement when the migration runner sends statements individually.
+do $country_correction_migration$
+begin
 -- Keep every country review reference reserved after the binding advances.
 -- The base binder still receives its existing review_conflict outcome on reuse.
 lock table teviq_billing_private.workspace_billing_country_bindings in share row exclusive mode;
@@ -142,3 +146,5 @@ $$;
 revoke all on function teviq_billing_private.correct_reviewed_workspace_billing_country(
   text, uuid, text, text, text, text, text, text, text, text
 ) from public, anon, authenticated, service_role;
+end;
+$country_correction_migration$;
