@@ -58,8 +58,82 @@ function resolvePlaygroundSession(brandId, token, { userId, sessionId } = {}, no
   return resolveChatSession(brandId, token, now, { userId, sessionId });
 }
 
+const REGIONAL_WEBSITE_SESSION_VERSION = 3;
+const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+function isRegionalWebsiteSessionScope(scope) {
+  const { brandId, installationId, revision, origin } = scope || {};
+  if (typeof brandId !== 'string' || !/^[a-z0-9-]+$/.test(brandId) || brandId === 'teviq' ||
+      typeof installationId !== 'string' || !UUID.test(installationId) ||
+      !Number.isInteger(revision) || revision < 1 || revision > 2147483647 ||
+      typeof origin !== 'string' || origin.length > 267 || !origin.startsWith('https://')) return false;
+  try {
+    const parsed = new URL(origin);
+    return parsed.origin === origin && parsed.hostname.length <= 253 &&
+      /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function signRegionalWebsitePayload(payload) {
+  return sign('teviq-regional-website-session-v3:' + payload, getSecret());
+}
+
+// This signer builds a prospective session. Independently authenticated site
+// bootstrap evidence must bind its exact fingerprint before any operation.
+function createRegionalWebsiteSession(scope, now = Date.now()) {
+  if (!isRegionalWebsiteSessionScope(scope) || !Number.isFinite(now)) throw new Error('Invalid Website session scope');
+  const iat = Math.floor(now / 1000);
+  const { brandId, installationId, revision, origin } = scope;
+  const claims = {
+    v: REGIONAL_WEBSITE_SESSION_VERSION, brandId, installationId, revision, origin,
+    customerId: 'widget_' + crypto.randomUUID(), iat, exp: iat + TTL_SECONDS
+  };
+  const payload = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  return payload + '.' + signRegionalWebsitePayload(payload).toString('base64url');
+}
+
+function verifyRegionalWebsiteSession(token, scope, now = Date.now()) {
+  if (typeof token !== 'string' || token.length > 2048 || !isRegionalWebsiteSessionScope(scope) || !Number.isFinite(now)) return null;
+  const [payload, signature, extra] = token.split('.');
+  if (extra !== undefined || !/^[A-Za-z0-9_-]+$/.test(payload) ||
+      typeof signature !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(signature)) return null;
+  const decoded = Buffer.from(payload, 'base64url');
+  const supplied = Buffer.from(signature, 'base64url');
+  if (decoded.toString('base64url') !== payload || supplied.toString('base64url') !== signature) return null;
+  const expected = signRegionalWebsitePayload(payload);
+  if (supplied.length !== expected.length || !crypto.timingSafeEqual(supplied, expected)) return null;
+
+  let claims;
+  try {
+    claims = JSON.parse(decoded.toString('utf8'));
+  } catch {
+    return null;
+  }
+  const seconds = Math.floor(now / 1000);
+  if (!claims || claims.v !== REGIONAL_WEBSITE_SESSION_VERSION ||
+      claims.brandId !== scope.brandId || claims.installationId !== scope.installationId ||
+      claims.revision !== scope.revision || claims.origin !== scope.origin ||
+      typeof claims.customerId !== 'string' || !claims.customerId.startsWith('widget_') ||
+      !UUID_V4.test(claims.customerId.slice('widget_'.length)) ||
+      !Number.isInteger(claims.iat) || claims.iat > seconds || !Number.isInteger(claims.exp) ||
+      claims.exp <= seconds || claims.exp !== claims.iat + TTL_SECONDS) return null;
+
+  const fingerprint = crypto.createHash('sha256').update(token, 'utf8').digest('hex');
+  return {
+    version: claims.v, brandId: claims.brandId, installationId: claims.installationId,
+    revision: claims.revision, origin: claims.origin, customerId: claims.customerId,
+    expiresAt: new Date(claims.exp * 1000).toISOString(), fingerprint
+  };
+}
+
 function fingerprintWidgetRequest(message, context) {
   return sign(JSON.stringify(['teviq-widget-request-v1', message, context]), getSecret()).toString('hex');
 }
 
-module.exports = { resolveWidgetSession, resolvePlaygroundSession, fingerprintWidgetRequest, TTL_SECONDS };
+module.exports = {
+  resolveWidgetSession, resolvePlaygroundSession, fingerprintWidgetRequest, TTL_SECONDS,
+  createRegionalWebsiteSession, verifyRegionalWebsiteSession
+};

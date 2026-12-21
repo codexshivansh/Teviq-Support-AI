@@ -1,5 +1,6 @@
 """Verify Website installation and one-shot bootstrap with a disposable PostgreSQL."""
 
+from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
@@ -11,6 +12,9 @@ from time import monotonic, sleep
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / 'supabase' / 'migrations'
 BIN = Path(os.environ.get('TEVIQ_PG_BIN', '/opt/homebrew/opt/postgresql@17/bin'))
+parser = ArgumentParser()
+parser.add_argument('--operation', action='store_true', help='verify private v3 operation binding and actual support erasure')
+args = parser.parse_args()
 
 
 def command(program, *args, source=None, timeout=25):
@@ -37,17 +41,34 @@ with tempfile.TemporaryDirectory(prefix='teviq-website-installation-', dir='/tmp
         owners = next(MIGRATIONS.glob('0042_*.sql')).read_text()
         sql(owners.split('create function', 1)[0])
         sql(next(MIGRATIONS.glob('20261221175333_*.sql')).read_text())
-        sql((ROOT / 'scripts' / 'test-regional-website-installation.sql').read_text())
-        consume = """select teviq_billing_private.consume_regional_website_bootstrap(
-          'site-a','ea000000-0000-4000-8000-000000000001',4,'https://shop.example.test',
-          decode(repeat('ab',32),'hex'),decode(repeat('05',32),'hex')) is not null;"""
+        if args.operation:
+            sql('\n'.join(
+                f'create table public.{table}(brand_id text,customer_id text);'
+                for table in ('chat_logs','conversation_states','leads','return_requests')
+            ))
+            for version in ('0028','0029','0030','0032','20261218194000','20261218195000','20261220203000','20261221180641'):
+                sql(next(MIGRATIONS.glob(version + '_*.sql')).read_text())
+            sql((ROOT / 'scripts' / 'test-regional-website-session-operation.sql').read_text())
+            consume = """select teviq_billing_private.bind_regional_website_widget_operation(
+              'site-a','ea000000-0000-4000-8000-000000000001',2,'https://shop.example.test',3,
+              decode(repeat('ab',32),'hex'),'widget_ea000000-0000-4000-8000-000000000001',
+              (select expires_at from public.website_test_session),
+              'ea000000-0000-4000-8000-000000000003',repeat('9',64),decode(repeat('05',32),'hex')
+            )->>'state';"""
+            winner, loser = 'started', 'unavailable'
+        else:
+            sql((ROOT / 'scripts' / 'test-regional-website-installation.sql').read_text())
+            consume = """select teviq_billing_private.consume_regional_website_bootstrap(
+              'site-a','ea000000-0000-4000-8000-000000000001',4,'https://shop.example.test',
+              decode(repeat('ab',32),'hex'),decode(repeat('05',32),'hex')) is not null;"""
+            winner, loser = 't', 'f'
         with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as first:
             first.stdin.write('begin;\n' + consume + '\n')
             first.stdin.flush()
             with ThreadPoolExecutor(1) as pool:
                 try:
-                    assert first.stdout.readline().strip() == 't'
+                    assert first.stdout.readline().strip() == winner
                     contender = pool.submit(sql, "set application_name='website-bootstrap-contender';\n" + consume)
                     deadline = monotonic() + 8
                     while sql("""select exists(select from pg_stat_activity
@@ -57,8 +78,16 @@ with tempfile.TemporaryDirectory(prefix='teviq-website-installation-', dir='/tmp
                 finally:
                     _, stderr = first.communicate('commit;\n', timeout=5)
                     assert first.returncode == 0, stderr
-                assert contender.result(timeout=8) == 'f'
-        print('PASS private Website installation and bootstrap scope, expiry, revocation, and exactly one concurrent consumer')
+                assert contender.result(timeout=8) == loser
+        if args.operation:
+            assert sql("""select count(*) from teviq_billing_private.regional_website_widget_operations""") == '1'
+            assert sql("""select public.erase_customer_support_records(
+              'site-a','widget_ea000000-0000-4000-8000-000000000001',true)->>'widget_chat_operations';""") == '1'
+            assert sql("""select count(*) from teviq_billing_private.regional_website_widget_operations""") == '0'
+            assert sql(consume) == 'erased'
+            print('PASS private Website operation binding, preserved legacy replay, concurrent proof use and support erasure')
+        else:
+            print('PASS private Website installation and bootstrap scope, expiry, revocation, and exactly one concurrent consumer')
     except subprocess.CalledProcessError as error:
         raise RuntimeError(error.stderr) from error
     finally:
