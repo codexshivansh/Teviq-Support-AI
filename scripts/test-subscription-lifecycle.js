@@ -2167,6 +2167,16 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(fs.readFileSync('scripts/test-signed-regional-ai-grace.sql','utf8'));
  await db.exec('rollback to savepoint signed_regional_ai_grace_fixture');
  console.log('PASS signed regional AI grace evidence, entitlement, cutoff and unresolved renewal fences');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221165346_resolve_regional_paid_daily_safety.sql','utf8'));
+ await db.exec('savepoint regional_daily_safety_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-paid-daily-safety.sql','utf8'));
+ await db.exec('rollback to savepoint regional_daily_safety_fixture');
+ const {creditSubscriptionPlan}=require('../services/creditBillingCatalog.service');
+ const {rows:[regionalSafety]}=await db.query(`select teviq_billing_private.resolve_regional_paid_daily_safety(
+   'qa-regional-contract-global','USD','a49c516f-f5ad-4126-8649-63f883716a02','pay_SignedRegional') as ceiling`);
+ assert.equal(regionalSafety.ceiling?.maxCallsPerDay,creditSubscriptionPlan.max_calls_per_day);
+ assert.equal(regionalSafety.ceiling?.maxTokensPerDay,creditSubscriptionPlan.max_tokens_per_day);
+ console.log('PASS signed regional paid daily safety, catalog parity, exact scope and stricter explicit limits');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
