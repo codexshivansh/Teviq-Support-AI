@@ -1,5 +1,7 @@
 # Subscription and wallet implementation tracker
 
+[Point 7](TEVIQ_FINAL_COMMERCIAL_AMENDMENT.txt) governs the single new Teviq offer. India uses ₹999/month and ₹200 per extra 1,000 credits. Supported international markets use $19.99/month and $3.99 per extra 1,000 credits. Both include 1,000 monthly credits, equivalent to 1,000,000 tokens, and all three channels. Legacy amounts and tier transitions below document existing contract and test evidence. Preserve original prices, commitments and invoice records. The new parallel Billing workstream must verify fractional token settlement, currency-bound prepaid funding, explicitly authorized postpaid exposure and collection, and retention of approved caps and prepaid-only grace. No unfunded AI requests may reach Groq. See the [consolidated tracker](TEVIQ_MASTER_TRACKER.md) for gating decisions and dependencies.
+
 Source of truth: the two v1 architecture documents on the user's Desktop, subsequent approved decisions and Goal 1 of the [Teviq Master Engineering Program](TEVIQ_MASTER_ENGINEERING_PROGRAM.txt). Existing first-charge schedule remains 78 hours. Staging only. Production feature flags remain off.
 
 - [x] Phase 1 foundation implemented and locally verified, with staging schema/deployment checks. See `PHASE_1_USAGE_FOUNDATION_REPORT.md`. Isolated staging has the funded flags enabled for acceptance. Hosted Groq settlement is verified in staging. Independent resolution of historical unknown usage and production rollout remain open.
