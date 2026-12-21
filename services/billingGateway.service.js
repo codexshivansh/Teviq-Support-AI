@@ -93,6 +93,30 @@ function createBillingGateway({ keyId, keySecret, fetchImpl = fetch }) {
       return request(`payments/${paymentId}`);
     },
     refundsForPayment: paymentId => fetchRefundsForPayment(request, paymentId),
+    async disputesForPayment(paymentId) {
+      if (!/^pay_[A-Za-z0-9]+$/.test(paymentId || '')) throw new Error('invalid_payment_id');
+      const matches = [];
+      const ids = new Set();
+      for (let skip = 0; skip <= 500; skip += 100) {
+        const page = await request(`disputes?count=100&skip=${skip}`);
+        if (page?.entity !== 'collection' || !Array.isArray(page.items) ||
+            ![page.items.length, String(page.items.length)].includes(page.count) ||
+            typeof page.has_more !== 'boolean' || page.items.length > 100 ||
+            (page.has_more && page.items.length !== 100) || ids.size + page.items.length > 500) {
+          throw new Error('incomplete_dispute_evidence');
+        }
+        for (const dispute of page.items) {
+          if (dispute?.entity !== 'dispute' || !/^disp_[A-Za-z0-9]+$/.test(dispute.id || '') ||
+              !/^pay_[A-Za-z0-9]+$/.test(dispute.payment_id || '') || ids.has(dispute.id)) {
+            throw new Error('incomplete_dispute_evidence');
+          }
+          ids.add(dispute.id);
+          if (dispute.payment_id === paymentId) matches.push(dispute);
+        }
+        if (!page.has_more) return matches;
+      }
+      throw new Error('incomplete_dispute_evidence');
+    },
     findOrdersByReceipt: async (receipt) => {
       if (!/^(?:[0-9a-f-]{36}|w[ar]_[0-9a-f]{32})$/i.test(receipt || '')) throw new Error('invalid_receipt');
       const matches = [];

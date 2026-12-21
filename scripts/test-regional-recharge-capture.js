@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { verifyRegionalPrepaidRechargeCapture: verify } = require('../services/regionalRechargeCapture.service');
+const { verifyRegionalPrepaidRechargeCapture: verify, readRegionalPrepaidRechargeCapture: readCapture } = require('../services/regionalRechargeCapture.service');
+const { createBillingGateway } = require('../services/billingGateway.service');
 
 const examples = [
   { market: 'india', currency: 'INR', priceVersion: 'credit-recharge-inr-v2', totalMinor: 23_600 },
@@ -103,3 +104,67 @@ test('requires conclusive refund and dispute observations for the same payment',
     assert.throws(() => verify({ ...input, adjustments: { ...input.adjustments, ...patch } }), review);
   }
 });
+
+test('reads exact INR and USD capture evidence through the Test Mode gateway', async () => {
+  for (const example of examples) {
+    const input = fixture(example);
+    const { gateway, requests } = providerFixture(input);
+    assert.deepEqual(await readCapture({ ...input, gateway }), verify(input));
+    assert.deepEqual(requests.sort(), [
+      '/v1/disputes?count=100&skip=0',
+      '/v1/orders/order_QaCapture',
+      '/v1/orders/order_QaCapture/payments',
+      '/v1/payments/pay_QaCapture',
+      '/v1/payments/pay_QaCapture/refunds?count=100&skip=0'
+    ]);
+  }
+});
+
+test('rejects a matching dispute discovered on a subsequent provider page', async () => {
+  const input = fixture();
+  const otherDisputes = Array.from({ length: 100 }, (_, index) => ({
+    entity: 'dispute', id: `disp_Other${index}`, payment_id: 'pay_Other'
+  }));
+  const { gateway } = providerFixture(input, [
+    { entity: 'collection', count: 100, has_more: true, items: otherDisputes },
+    { entity: 'collection', count: '1', has_more: false, items: [
+      { entity: 'dispute', id: 'disp_Matching', payment_id: input.payment.id }
+    ] }
+  ]);
+  await assert.rejects(readCapture({ ...input, gateway }), /regional_recharge_adjustment_review_required/);
+});
+
+test('fails closed on unavailable or incomplete dispute read-back', async () => {
+  const input = fixture();
+  for (const page of [null, { entity: 'collection', count: 0, has_more: true, items: [] },
+    { entity: 'collection', count: 0, items: [] }]) {
+    const { gateway } = providerFixture(input, [page]);
+    await assert.rejects(readCapture({ ...input, gateway }), /payment_provider_unavailable|incomplete_dispute_evidence/);
+  }
+  const { gateway, requests } = providerFixture(input);
+  await assert.rejects(readCapture({ ...input, gateway, workspaceId: 'another-workspace' }), /invalid_regional_recharge_quote/);
+  assert.deepEqual(requests, []);
+});
+
+function providerFixture(input, disputePages = [{ entity: 'collection', count: '0', has_more: false, items: [] }]) {
+  const requests = [];
+  const gateway = createBillingGateway({
+    keyId: 'rzp_test_mock', keySecret: 'mock',
+    async fetchImpl(rawUrl, options) {
+      assert.equal(options.method, 'GET');
+      const url = new URL(rawUrl);
+      requests.push(url.pathname + url.search);
+      const response = {
+        '/v1/orders/order_QaCapture': input.order,
+        '/v1/orders/order_QaCapture/payments': { count: input.orderPayments.length, items: input.orderPayments },
+        '/v1/payments/pay_QaCapture': input.payment,
+        '/v1/payments/pay_QaCapture/refunds': { entity: 'collection', count: 0, items: [] }
+      };
+      const body = url.pathname === '/v1/disputes'
+        ? disputePages[Number(url.searchParams.get('skip')) / 100]
+        : response[url.pathname];
+      return { ok: Boolean(body), json: async () => body };
+    }
+  });
+  return { gateway, requests };
+}
