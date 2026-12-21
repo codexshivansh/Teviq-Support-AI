@@ -3,6 +3,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { previewHost, stagingBackend } from './staging-team-preview.mjs';
+import { forwardMigrationsInDiff, readMigrationCheckpoint } from './staging-team-migration-checkpoint.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const projectId = 'prj_u45HMzejXq4IzIqDykaV7dLUQewm';
@@ -53,24 +54,26 @@ function revision(directory) {
   return sha;
 }
 
-function expectedBackendRevision() {
+function backendCheckpoint() {
   const current = revision(repo);
   const deployed = process.env.TEVIQ_QA_EXPECTED_RENDER_REVISION || current;
   assert.match(deployed, shaPattern);
-  if (deployed === current) return current;
+  if (deployed === current) return { deployed, migrations: [] };
 
   const options = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 };
   execFileSync('git', ['merge-base', '--is-ancestor', deployed, current], options);
-  const paths = execFileSync('git', ['diff', '--name-only', '-z', deployed, current], options).split('\0').filter(Boolean);
-  assert.ok(paths.every(path => /^docs\//.test(path) ||
-    /^scripts\/test-(?:canonical-staging-team|staging-site-billing|staging-platform-permissions|staging-customer-assistant-settings)\.mjs$/.test(path)),
-    'A pinned Render revision requires the same backend code as the current checkout.');
-  return deployed;
+  const changes = execFileSync('git', ['diff', '--name-status', '--no-renames', '-z', deployed, current], options);
+  const migrations = forwardMigrationsInDiff(changes);
+  if (migrations.length) {
+    assert.equal(execFileSync('git', ['status', '--porcelain', '--untracked-files=no', '--', 'supabase/migrations'], options),
+      '', 'Commit the migration files before verifying the isolated database checkpoint.');
+  }
+  return { deployed, migrations };
 }
 
 function readDeployment() {
   const result = execFileSync('npm', [
-    'exec', '--offline', '--', 'vercel', 'api',
+    'exec', '--offline', '--package=vercel@69.6.0', '--', 'vercel', 'api',
     '/v13/deployments/' + previewHost + '?withGitRepoInfo=true', '--scope', 'teviq-ai', '--raw'
   ], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 30000, maxBuffer: 1048576 });
   const { id, projectId: project, target, readyState, alias, url, gitSource } = JSON.parse(result);
@@ -143,9 +146,12 @@ async function main() {
   const checkOnly = args.length === 1 && args[0] === '--check-only';
   assert.ok(checkOnly || (args.every(name => scenarios.has(name)) && new Set(args).size === args.length),
     'Use --check-only, --list or one or more distinct scenario names.');
-  const expected = { dashboard: revision(dashboard), backend: expectedBackendRevision() };
+  const { deployed, migrations } = backendCheckpoint();
+  const expected = { dashboard: revision(dashboard), backend: deployed };
+  const verifyMigrations = () => readMigrationCheckpoint(migrations, process.env.TEVIQ_QA_STAGING_CA_FILE);
+  const database = verifyMigrations();
   const pinned = await verifyCheckpoint(expected);
-  console.log(JSON.stringify({ ...expected, deployment: pinned.id, asset: pinned.asset }));
+  console.log(JSON.stringify({ ...expected, deployment: pinned.id, asset: pinned.asset, database }));
   if (checkOnly) return;
   const selected = args.length ? args : [...scenarios.keys()];
   for (const name of selected) {
@@ -154,6 +160,7 @@ async function main() {
     await verifyCheckpoint(expected, pinned);
     console.log('Passed ' + name + ' on ' + pinned.id);
   }
+  assert.deepEqual(verifyMigrations(), database, 'Isolated Supabase migration history changed during acceptance.');
 }
 
 main().catch(error => {
