@@ -24,6 +24,7 @@ modes.add_argument('--reply-delivery', action='store_true', help='run the native
 modes.add_argument('--runtime-scope', action='store_true', help='run only the native regional routing fence fixture')
 modes.add_argument('--runtime-wrapper', action='store_true', help='run both runtime rails from enrollment to final send')
 modes.add_argument('--mixed-admission', action='store_true', help='run atomic mixed active paid holds in INR and USD')
+modes.add_argument('--paid-split-settlement', action='store_true', help='run native split settlement order fixtures')
 args = parser.parse_args()
 
 
@@ -228,7 +229,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
-        if args.settlement or args.paid_included_settlement or args.reply_delivery or args.runtime_wrapper:
+        if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper:
             setup.append(migration('20261221173002'))
         if args.reply_delivery or args.runtime_wrapper:
             platform = team[team.index('create table public.platform_team_members'):].split(
@@ -270,6 +271,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
             print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
+            raise SystemExit(0)
+
+        if args.paid_split_settlement:
+            for version in ('20261221172956','20261221175517','20261221175610'):
+                sql(migration(version))
+            for regression in ('test-regional-sealed-groq-settlement.sql', 'test-regional-paid-included-settlement.sql'):
+                sql('begin;\n' + (ROOT / 'scripts' / regression).read_text() + '\nrollback;')
+            sql((ROOT / 'scripts' / 'test-regional-paid-split-settlement.sql').read_text())
+            print('PASS paid split settlement orders, unknown and adjustment holds, exact caps and owner balance, replay')
             raise SystemExit(0)
 
         if args.paid_included_settlement:
