@@ -58,14 +58,17 @@ def check_mixed_admission_contention(sql, psql):
     """)
     admit = "select teviq_billing_private.admit_regional_meta_paid_included_and_prepaid"
     first = admit + """('beef0000-0000-4000-8000-000000000091','regional-admission-native','USD','whatsapp',
-      'fixture',1000,20000,1,'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');"""
+      'fixture',1000,20000,(select id from public.channel_message_inbox
+        where reply_operation_id='beef0000-0000-4000-8000-000000000021'),'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');"""
     second = admit + """('beef0000-0000-4000-8000-000000000092','regional-admission-native','USD','instagram',
-      'fixture',1000,20000,2,'beef0000-0000-4000-8000-000000000012','beef0000-0000-4000-8000-000000000022');"""
+      'fixture',1000,20000,(select id from public.channel_message_inbox
+        where reply_operation_id='beef0000-0000-4000-8000-000000000022'),'beef0000-0000-4000-8000-000000000012','beef0000-0000-4000-8000-000000000022');"""
     with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as winner:
         winner.stdin.write('begin;\n' + first + '\n')
         winner.stdin.flush()
-        assert winner.stdout.readline().strip() == 'reserved'
+        outcome = winner.stdout.readline().strip()
+        assert outcome == 'reserved', outcome
         with ThreadPoolExecutor(1) as pool:
             pending = pool.submit(sql, "set application_name='regional-mixed-admission-contender';\n" + second)
             try:
