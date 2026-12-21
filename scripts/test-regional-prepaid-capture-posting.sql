@@ -90,3 +90,47 @@ begin
   then raise exception 'Original credit or adjustment history was overwritten'; end if;
 end;
 $retained$;
+
+insert into teviq_billing_private.regional_prepaid_orders
+  (id, brand_id, provider_order_id, price_version, currency, credit_tokens, net_minor, tax_minor, total_minor, quote_evidence_reference)
+values
+  ('12425c05-6d6b-443a-ba44-4482b4c55e04','qa-regional-contract-india','order_RegionalSigned1','credit-recharge-inr-v2','INR',500000,10000,1800,11800,'qa-signed-india'),
+  ('12425c05-6d6b-443a-ba44-4482b4c55e05','qa-regional-contract-global','order_RegionalSigned2','credit-recharge-usd-v1','USD',1253133,500,0,500,'qa-signed-global');
+
+do $capture_privileges$
+begin
+  if has_function_privilege('anon','public.record_verified_regional_prepaid_capture(text,text,text,text,bigint,text,text)','execute')
+    or has_function_privilege('authenticated','public.record_verified_regional_prepaid_capture(text,text,text,text,bigint,text,text)','execute')
+  then raise exception 'Regional capture ingestion leaked to a browser role'; end if;
+end;
+$capture_privileges$;
+
+set role service_role;
+do $capture$
+declare
+  india constant text := 'qa-regional-contract-india';
+  global constant text := 'qa-regional-contract-global';
+  digest constant text := repeat('a',64);
+begin
+  if public.record_verified_regional_prepaid_capture(global,'order_RegionalSigned1','pay_SignedIndia','INR',11800,'evt_regional_capture',digest)
+    <> 'unmatched' then raise exception 'Capture crossed workspace scope'; end if;
+  if public.record_verified_regional_prepaid_capture(india,'order_RegionalSigned1','pay_SignedIndia','USD',11800,'evt_regional_capture',digest)
+    <> 'capture_mismatch' then raise exception 'Capture crossed original currency'; end if;
+  if public.record_verified_regional_prepaid_capture(india,'order_RegionalSigned1','pay_SignedIndia','INR',11801,'evt_regional_capture',digest)
+    <> 'capture_mismatch' then raise exception 'Capture accepted altered payable amount'; end if;
+  if public.record_verified_regional_prepaid_capture(india,'order_RegionalSigned1','pay_SignedIndia','INR',11800,'evt_regional_capture',digest)
+    <> 'recorded' then raise exception 'Valid capture was not recorded'; end if;
+  if public.record_verified_regional_prepaid_capture(india,'order_RegionalSigned1','pay_SignedIndia','INR',11800,'evt_different_header',digest)
+    <> 'already_recorded' then raise exception 'Unsigned event header changed receipt identity'; end if;
+  if public.record_verified_regional_prepaid_capture(india,'order_RegionalSigned1','pay_Other','INR',11800,'evt_different_header',repeat('b',64))
+    <> 'capture_conflict' then raise exception 'Stored capture was replaced'; end if;
+  if public.record_verified_regional_prepaid_capture(global,'order_RegionalSigned2','pay_SignedGlobal','USD',500,'evt_regional_capture',repeat('b',64))
+    <> 'capture_conflict' then raise exception 'Provider delivery crossed orders'; end if;
+  if public.record_verified_regional_prepaid_capture(global,'order_RegionalSigned2','pay_SignedGlobal','USD',500,'evt_regional_capture_2',repeat('b',64))
+    <> 'recorded' then raise exception 'Valid USD capture was not recorded'; end if;
+  if public.post_verified_regional_prepaid_capture('12425c05-6d6b-443a-ba44-4482b4c55e05',global,
+    'order_RegionalSigned2','pay_SignedGlobal','credit-recharge-usd-v1','USD',500)
+    <> 'posted' then raise exception 'Capture receipt was not usable by the guarded posting RPC'; end if;
+end;
+$capture$;
+reset role;
