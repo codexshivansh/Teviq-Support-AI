@@ -26,6 +26,7 @@ modes.add_argument('--runtime-wrapper', action='store_true', help='run both runt
 modes.add_argument('--mixed-admission', action='store_true', help='run atomic mixed active paid holds in INR and USD')
 modes.add_argument('--paid-split-settlement', action='store_true', help='run native split settlement order fixtures')
 modes.add_argument('--mixed-runtime', action='store_true', help='run signed three-rail settlement and Meta delivery')
+modes.add_argument('--funded-usage-review', choices=('INR','USD'), help='run private funded usage review in the exact original currency')
 args = parser.parse_args()
 
 
@@ -293,6 +294,20 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                 '0029','20261219231300','20261219232200','20261220020135','20261221174004'
             )]
         sql('\n'.join(setup))
+        if args.funded_usage_review:
+            platform = team[team.index('create table public.platform_team_members'):].split(
+                'create function public.list_platform_team_workspace_scopes', 1)[0]
+            sql(platform)
+            owner_lock = migration('20261220022302').split('create function public.record_verified_wallet_refund_as_platform_owner', 1)[0]
+            sql(owner_lock)
+            for version in ('20261221173002','20261221172956','20261221175517','20261221175610','20261221180602'):
+                sql(migration(version))
+            source = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
+            source = (ROOT / 'scripts' / 'test-regional-funded-usage-review.sql').read_text()
+            sql(f"set teviq.fixture_admission_currency='{args.funded_usage_review}'; " + source)
+            print(f'PASS regional funded review scope, exact {args.funded_usage_review} totals, cursor, redaction and read-only guarantees')
+            raise SystemExit(0)
         if args.mixed_admission:
             sql(migration('20261221173002'))
             sql(migration('20261221175517'))
