@@ -3,6 +3,7 @@
 from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import json
 import re
 import os
 import subprocess
@@ -19,7 +20,127 @@ modes.add_argument('--settlement', action='store_true', help='run only the nativ
 modes.add_argument('--paid-included', action='store_true', help='run the active paid included-only database fixtures')
 modes.add_argument('--paid-included-settlement', action='store_true', help='run the native included receipt settlement fixture')
 modes.add_argument('--reply-delivery', action='store_true', help='run the native settled regional Meta reply fixture')
+modes.add_argument('--runtime-scope', action='store_true', help='run only the native regional routing fence fixture')
 args = parser.parse_args()
+
+
+def assert_waiting(query, active, message):
+    deadline = monotonic() + 5
+    while query() != 't':
+        assert monotonic() < deadline and not active.done(), message
+        sleep(.03)
+
+
+def check_runtime_scope(sql, psql):
+    brand = 'regional-admission-native'
+    contract = 'beef0000-0000-4000-8000-000000000031'
+    other = 'legacy-admission-native'
+    legacy_id = 'beef0000-0000-4000-8000-000000000041'
+    new_id = 'beef0000-0000-4000-8000-000000000042'
+    settled_id = 'beef0000-0000-4000-8000-000000000043'
+    operation = 'beef0000-0000-4000-8000-000000000044'
+    cycle = 'beef0000-0000-4000-8000-000000000045'
+    reader = 'teviq_billing_private.read_regional_meta_runtime_scope'
+    setter = 'teviq_billing_private.set_regional_meta_runtime_scope'
+    read_scope = f"select {reader}('{brand}')"
+    assign = f"select {setter}('{brand}','{contract}','enabled','fixture-scope-review')"
+    legacy = f"select public.reserve_ai_usage('{legacy_id}','{brand}','widget','fixture',20,10000)"
+    attempt = f"select public.reserve_ai_usage('{new_id}','{brand}','widget','fixture',20,10000)"
+
+    sql(f"""
+      insert into public.brands(id,brand_name,brand_category,support_language)
+        values('{other}','Legacy routing QA','Software','English');
+      insert into public.ai_trial_limits(brand_id,enabled,starts_at,ends_at,access_mode) values
+        ('{brand}',true,now()-interval '1 day',now()+interval '1 day','paid'),
+        ('{other}',true,now()-interval '1 day',now()+interval '1 day','paid');
+    """)
+    assert sql(read_scope) == ''
+    assert sql(f"select {reader}('{other}')") == ''
+    assert sql(f"select {setter}('{brand}','{new_id}','enabled','fixture-scope-review')") == 'scope_unavailable'
+
+    def race(first, first_outcome, second, second_outcome):
+        with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as winner:
+            winner.stdin.write('begin; ' + first + ';\n')
+            winner.stdin.flush()
+            assert winner.stdout.readline().strip() == first_outcome
+            with ThreadPoolExecutor(1) as pool:
+                loser = pool.submit(sql, "set application_name='regional-scope-waiter'; " + second + ';')
+                try:
+                    assert_waiting(lambda: sql("""select exists(select from pg_stat_activity
+                      where application_name='regional-scope-waiter' and wait_event='advisory')"""), loser,
+                      'Legacy and regional rail decisions did not share the advisory lock')
+                finally:
+                    _, stderr = winner.communicate('commit;\n', timeout=5)
+                    assert winner.returncode == 0, stderr
+                assert loser.result(timeout=5) == second_outcome
+
+    race(legacy, 'allowed', assign, 'legacy_usage_unresolved')
+    assert sql(read_scope) == ''
+    sql(f"select public.finish_ai_usage('{legacy_id}',4,5,9)")
+    assert sql(f"select status, total_tokens from public.ai_usage_events where id='{legacy_id}'") == 'completed|9'
+    sql(f"""
+      insert into public.ai_usage_cycles
+        (id,brand_id,period_start,period_end,included_allowance,cycle_kind)
+      values('{cycle}','{brand}',now()-interval '60 days',now()-interval '30 days',10000,'paid');
+      insert into public.ai_wallet_reservations
+        (id,brand_id,cycle_id,channel,model,max_tokens,included_reserved,credit_reserved_subpaise,
+          rate_subpaise_per_million,status,purchased_units_reserved,chat_operation_id,chat_origin,chat_attempt)
+      values('{settled_id}','{brand}','{cycle}','widget','fixture',20,20,0,100,'settled',0,'{operation}','customer',1);
+    """)
+    with subprocess.Popen([str(BIN / 'psql'), *psql], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, text=True) as stale:
+        stale.stdin.write("begin isolation level repeatable read; select 'snapshot';\n")
+        stale.stdin.flush()
+        assert stale.stdout.readline().strip() == 'snapshot'
+        race(assign, 'assigned', attempt, 'regional_funding_required')
+        _, stderr = stale.communicate(attempt + ';\n', timeout=5)
+        assert stale.returncode and 'could not serialize access due to concurrent update' in stderr
+
+    assert json.loads(sql(read_scope)) == {
+        'brandId': brand, 'contractRequestId': contract, 'currency': 'USD', 'state': 'enabled'
+    }
+    assert sql(f"select {reader}('{other}')") == ''
+    assert sql(assign) == 'already_assigned'
+    assert sql(f"select {setter}('{other}','{contract}','enabled','fixture-scope-review')") == 'scope_conflict'
+    assert sql(f"select public.reserve_ai_usage_for_grace('{new_id}','{brand}','whatsapp','fixture',20,10000)") == 'regional_funding_required'
+    wallet = f"select public.reserve_wallet_usage('{new_id}','{brand}','widget','fixture',20,100)"
+    assert sql('set role service_role; ' + wallet) == 'regional_funding_required'
+    assert sql(wallet.replace(new_id, settled_id)) == 'duplicate'
+    assert sql(wallet.replace(new_id, settled_id).replace(',20,100)', ',21,100)')) == 'regional_funding_required'
+    chat = f"select public.reserve_funded_chat_usage('{new_id}','{brand}','widget','fixture',20,10000,100,'{operation}','customer',1)"
+    assert sql(chat) == 'duplicate'
+    assert sql(chat.replace(operation, new_id)) == 'regional_funding_required'
+    assert sql(attempt.replace(brand, other)) == 'allowed'
+    other_wallet = wallet.replace(brand, other)
+    assert sql(other_wallet) == sql(other_wallet.replace(
+        'select public.reserve_wallet_usage(', 'select outcome from public.reserve_wallet_usage_with_context('))
+    assert sql(f"select count(*) from public.ai_usage_events where id='{new_id}' and brand_id='{brand}'") == '0'
+
+    assert sql(assign.replace('enabled', 'paused')) == 'state_changed'
+    assert json.loads(sql(read_scope))['state'] == 'paused'
+    assert sql(attempt) == 'regional_funding_required'
+    assert sql(assign) == 'state_changed'
+    sql("""update teviq_billing_private.regional_credit_test_plan_attestations set withdrawn_at=clock_timestamp()
+      where provider_plan_id='plan_AdmissionNative'""")
+    assert json.loads(sql(read_scope))['state'] == 'paused'
+    assert sql(attempt) == 'regional_funding_required'
+    assert sql(assign) == 'scope_unavailable'
+    assert sql(assign.replace('enabled', 'paused')) == 'state_changed'
+    assert sql(attempt) == 'regional_funding_required'
+
+    assert sql(f"""
+      select bool_and(not has_function_privilege(role_name, function_name, 'EXECUTE')) from
+        unnest(array['anon','authenticated','service_role']) role_name cross join
+        unnest(array['{reader}(text)','{setter}(text,uuid,text,text)',
+          'teviq_billing_private.legacy_ai_new_usage_is_fenced(text)']) function_name
+    """) == 't'
+    assert sql("""select bool_and(not has_table_privilege(role_name, 'teviq_billing_private.regional_meta_runtime_scope',
+      'SELECT,INSERT,UPDATE,DELETE')) from unnest(array['anon','authenticated','service_role']) role_name""") == 't'
+    assert sql("""select has_function_privilege('service_role','public.reserve_ai_usage(uuid,text,text,text,integer,integer)','EXECUTE')
+      and not has_function_privilege('authenticated','public.reserve_ai_usage(uuid,text,text,text,integer,integer)','EXECUTE')""") == 't'
+    print('PASS regional routing scope: exact current review, both race orders, fixed snapshots, legacy replay and ACLs')
+
 
 
 def command(executable, *args, source=None, timeout=25):
@@ -66,7 +187,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261221164324','20261221165346','20261221165612'
         )]
         setup += [
-            migration('0072').split('-- Preserve the temporary daily cap', 1)[0],
+            migration('0072') if args.runtime_scope else migration('0072').split('-- Preserve the temporary daily cap', 1)[0],
             migration('20261220175000').split('alter table public.ai_usage_funding_corrections')[0],
             migration('20261220200000').split('-- Older queued messages')[0]
         ]
@@ -85,6 +206,20 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             )]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
+        if args.runtime_scope:
+            purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
+            sql('create table public.ai_purchased_credit_lots' + purchased.split('create index', 1)[0])
+            wallet = migration('20261208062751')
+            current_wallet = purchased.split('create or replace function public.reserve_wallet_usage_with_context', 1)[1]
+            sql('create or replace function public.reserve_wallet_usage_with_context' +
+                current_wallet.split('create or replace function public.settle_wallet_usage', 1)[0])
+            sql(wallet[wallet.index('revoke all on function public.reserve_wallet_usage_with_context'):
+                       wallet.index('create or replace function public.reserve_wallet_usage(')])
+            sql(wallet[wallet.index('create or replace function public.reserve_funded_ai_usage'):])
+            sql(migration('20261221030748'))
+            sql(migration('20261221174157'))
+            check_runtime_scope(sql, psql)
+            raise SystemExit(0)
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
             print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
