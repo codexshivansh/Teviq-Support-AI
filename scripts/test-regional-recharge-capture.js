@@ -2,6 +2,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { verifyRegionalPrepaidRechargeCapture: verify, readRegionalPrepaidRechargeCapture: readCapture, postRegionalPrepaidRechargeCapture: postCapture } = require('../services/regionalRechargeCapture.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
+const { rehearseRegionalRechargeCapture } = require('../services/regionalRechargeReconciliation.service');
 
 const examples = [
   { market: 'india', currency: 'INR', priceVersion: 'credit-recharge-inr-v2', totalMinor: 23_600 },
@@ -202,3 +203,72 @@ function providerFixture(input, disputePages = [{ entity: 'collection', count: '
   });
   return { gateway, requests };
 }
+
+
+test('operator rehearsal binds fresh provider reads to the saved signed payment and repeats evidence authorization', async () => {
+  const input = fixture(examples[1]);
+  const epoch = 1797879999;
+  input.orderPayments[1].created_at = epoch;
+  input.payment.created_at = epoch;
+  const { gateway, requests } = providerFixture(input);
+  const staging = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging', SUPABASE_URL: staging, ISOLATED_TEST_SUPABASE_URL: staging,
+    PRODUCTION_SUPABASE_URL: 'https://prod-fixture.supabase.co', BILLING_TEST_ENABLED: 'true',
+    CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', PLATFORM_TEAM_STAGING_ENABLED: 'true',
+    REGIONAL_PREPAID_REVIEW_TEST_ENABLED: 'true', REGIONAL_PREPAID_REVIEW_TEST_BRAND: input.workspaceId,
+    REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED: 'true', RAZORPAY_KEY_ID: gateway.keyId
+  };
+  const scope = { brandId: input.workspaceId, operatorId: 'user_RegionalOperator', quoteId: input.quote.rechargeId };
+  const evidence = { quote: input.quote, receipt: { providerPaymentId: input.payment.id, paymentCreatedEpoch: epoch } };
+  const ready = { status: 'ready', evidence };
+  const calls = [];
+  let first = ready;
+  let second = ready;
+  const db = { rpc: async (name, args) => {
+    assert.equal(name, 'read_regional_prepaid_reconciliation_evidence');
+    assert.deepEqual(args, {
+      p_brand: scope.brandId, p_operator: scope.operatorId, p_quote: scope.quoteId, p_test_key_id: gateway.keyId
+    });
+    calls.push(name);
+    return { data: calls.length === 1 ? first : second };
+  } };
+  const deps = { db, gateway, env };
+  await assert.rejects(rehearseRegionalRechargeCapture(scope, { ...deps, env: {
+    ...env, REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED: 'false'
+  } }), /regional_reconciliation_unavailable/);
+  assert.deepEqual(calls, []);
+  assert.deepEqual(requests, []);
+
+  for (const outcome of ['operator_unavailable', 'review_unavailable']) {
+    first = { status: outcome };
+    calls.length = 0;
+    assert.equal(await rehearseRegionalRechargeCapture(scope, deps), outcome);
+    assert.deepEqual(requests, []);
+  }
+
+  first = ready;
+  calls.length = 0;
+  assert.equal(await rehearseRegionalRechargeCapture(scope, deps), 'capture_verified');
+  assert.equal(calls.length, 2);
+  assert.equal(requests.length, 5);
+
+  for (const [outcome, expected] of [
+    [{ status: 'operator_unavailable' }, 'operator_unavailable'],
+    [{ status: 'review_unavailable' }, 'review_unavailable'],
+    [{ status: 'ready', evidence: { ...evidence, ownerId: 'user_NewOwner' } }, 'review_unavailable']
+  ]) {
+    second = outcome;
+    calls.length = 0;
+    assert.equal(await rehearseRegionalRechargeCapture(scope, deps), expected);
+    assert.equal(calls.length, 2);
+  }
+
+  for (const [payment, attempt] of [[epoch + 1, epoch], [epoch, epoch + 1]]) {
+    calls.length = 0;
+    input.payment.created_at = payment;
+    input.orderPayments[1].created_at = attempt;
+    await assert.rejects(rehearseRegionalRechargeCapture(scope, deps), /regional_recharge_payment_mismatch/);
+    assert.equal(calls.length, 1);
+  }
+});
