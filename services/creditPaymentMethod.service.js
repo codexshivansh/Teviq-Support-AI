@@ -93,6 +93,48 @@ async function openReplacement(db,id){
  return billing.result(db.from('billing_mandate_replacements').select('id')
   .eq('subscription_id',id).is('activated_at',null).is('closed_at',null).limit(1).maybeSingle());
 }
+function verifiedNextDebit(s,remote,payment,now=Date.now()){
+ if(remote?.entity!=='subscription'||remote.status!==s.provider_status||remote.has_scheduled_changes!==false||
+  remote.ended_at!==null||!Number.isSafeInteger(remote.remaining_count)||remote.remaining_count<1||
+  s.retry_required||s.cancel_requested_at||s.cancelled_at||subscriptionUnderReview(s)||
+  !Number.isSafeInteger(remote.charge_at))return null;
+ const chargeAt=remote.charge_at*1000;
+ if(chargeAt<=now||chargeAt>8.64e15)return null;
+
+ if(remote.status==='authenticated'){
+  const accessStartedAt=Date.parse(s.access_started_at);
+  if(s.paid_until||payment||!s.credit_trial_units||!Number.isFinite(accessStartedAt)||
+   accessStartedAt>now||accessStartedAt>chargeAt-billing.FULL_TRIAL_MS||
+   chargeAt!==Date.parse(s.trial_ends_at)||chargeAt!==remote.start_at*1000||
+   remote.paid_count!==0||remote.current_start!==null||remote.current_end!==null)return null;
+  return {kind:'first_charge',at:new Date(chargeAt).toISOString()};
+ }
+
+ const periodStart=Date.parse(payment?.period_start);
+ if(remote.status!=='active'||!Number.isSafeInteger(remote.paid_count)||remote.paid_count<1||
+  !Number.isSafeInteger(remote.current_start)||!Number.isSafeInteger(remote.current_end)||
+  !Number.isFinite(periodStart)||periodStart>now||
+  payment.amount_paise!==s.amount_paise||periodStart!==remote.current_start*1000||
+  chargeAt!==Date.parse(s.paid_until)||chargeAt!==Date.parse(payment.period_end)||
+  chargeAt!==remote.current_end*1000)return null;
+ return {kind:'renewal',at:new Date(chargeAt).toISOString()};
+}
+
+async function readCreditDebitSchedule(owner,{db,gateway}=billing.dependencies()){
+ const scope=creditScope(db,owner);
+ const s=await scope.current();
+ if(!/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||'')||!await scope.payer(s)){
+  await scope.unchanged(s);
+  return {nextDebit:null};
+ }
+ const remote=await billing.readMandate(gateway,s);
+ const [payment,replacement]=await Promise.all([latestMandatePayment(db,s),openReplacement(db,s.id)]);
+ const current=await scope.unchanged(s);
+ if(!await scope.payer(current))throw new Error('payment_method_details_changed');
+ await scope.assertOwner();
+ return {nextDebit:replacement?null:verifiedNextDebit(current,remote,payment)};
+}
+
 function canChangeCard(s,remote,status){
  if(!creditSubscriptionTargeted(s.brand_id)||safeMethod(remote?.payment_method)!=='card'||
   remote.has_scheduled_changes!==false||s.provider_status!==remote.status||s.retry_required||
@@ -127,16 +169,21 @@ async function readCreditPaymentMethod(owner,{db,gateway}=billing.dependencies()
   payment?readLastPayment(gateway,s,payment):null,
   mandateOwned&&status==='payment_due'?readRecoveryUrl(s,remote,gateway):null
  ]);
+ const possibleDebit=mandateOwned&&/^rzp_test_[A-Za-z0-9]+$/.test(gateway.keyId||'')
+  ?verifiedNextDebit(s,remote,payment):null;
  const [currentPayment,replacement]=await Promise.all([
   payment?latestMandatePayment(db,s):null,
-  recoveryUrl||(mandateOwned&&canChangeCard(s,remote,status))?openReplacement(db,s.id):null
+  recoveryUrl||possibleDebit||(mandateOwned&&canChangeCard(s,remote,status))?openReplacement(db,s.id):null
  ]);
  const current=await scope.unchanged(s);
  if(await scope.payer(current)!==mandateOwned)throw new Error('payment_method_details_changed');
  await scope.assertOwner();
+ const paymentUnchanged=payment&&currentPayment&&Object.keys(payment).every(key=>payment[key]===currentPayment[key]);
  return {status,method:mandateOwned&&['authorized','active','payment_due','paused','cancellation_pending'].includes(status)
   ? safeMethod(remote?.payment_method):null,
-  lastPayment:payment&&currentPayment&&Object.keys(payment).every(key=>payment[key]===currentPayment[key])?lastPayment:null,
+  lastPayment:paymentUnchanged?lastPayment:null,
+  nextDebit:possibleDebit&&!replacement&&(possibleDebit.kind==='first_charge'||paymentUnchanged)
+   ?verifiedNextDebit(current,remote,currentPayment):null,
   supportedMethods:availableMethods(methods),
   managedByOtherOwner:Boolean(remote&&!mandateOwned),
   recoveryUrl:replacement?null:recoveryUrl,canChangeCard:mandateOwned&&canChangeCard(current,remote,status)&&!replacement};
@@ -155,4 +202,4 @@ async function prepareCreditCardChange(owner,{db,gateway}=billing.dependencies()
  await scope.unchanged(current);
  return {keyId:gateway.keyId,subscriptionId:current.provider_subscription_id};
 }
-module.exports={readCreditPaymentMethod,prepareCreditCardChange};
+module.exports={readCreditPaymentMethod,readCreditDebitSchedule,prepareCreditCardChange};

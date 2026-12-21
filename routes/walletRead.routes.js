@@ -5,7 +5,7 @@ const requireBillingOwner=requireWorkspacePermission('billing.owner');
 const wallet=require('../services/walletRead.service');
 const analytics=require('../services/walletAnalytics.service');
 const {readCreditInvoice}=require('../services/creditInvoiceRead.service');
-const {readCreditPaymentMethod,prepareCreditCardChange}=require('../services/creditPaymentMethod.service');
+const {readCreditPaymentMethod,readCreditDebitSchedule,prepareCreditCardChange}=require('../services/creditPaymentMethod.service');
 router.use((req,res,next)=>{
  if(!wallet.enabled())return res.status(503).json({message:'Wallet summary is unavailable.'});
  if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
@@ -108,6 +108,7 @@ function creditPaymentMethodRoute(operation){
  };
 }
 router.get('/:brandId/credit-payment-method',requireCreditRead,requireBillingOwner,creditPaymentMethodRoute(readCreditPaymentMethod));
+router.get('/:brandId/credit-debit-schedule',requireCreditRead,requireBillingOwner,creditPaymentMethodRoute(readCreditDebitSchedule));
 router.post('/:brandId/credit-payment-method/card-checkout',requireCreditRead,requireBillingOwner,
  creditPaymentMethodRoute(prepareCreditCardChange));
 module.exports=router;
