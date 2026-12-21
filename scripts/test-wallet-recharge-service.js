@@ -34,6 +34,7 @@ process.env.WALLET_RECHARGE_TAX_BPS='1800';
 let recharge=null;let createCalls=0;let posted=0;let duplicateCapture=false;let grace=false;let fullyRefunded=false;
 let extraAttempt=false;let individualRefund=false;let individualStatus='captured';let individualReads=0;
 let refundList=[];let closureAttempts=0;
+let currentOwner='new-owner';let canRecharge=true;let paymentReview=false;
 const subscription={id:'sub-local',brand_id:'a',owner_user_id:'owner-a',
  paid_until:new Date(Date.now()+86400000).toISOString()};
 const db={
@@ -58,6 +59,14 @@ const db={
   };return q;
  },
  rpc:async(name,args)=>{
+  if(name==='workspace_team_role'){
+   assert.equal(args.p_brand_id,'a');
+   return {data:args.p_user_id===currentOwner?'owner':null,error:null};
+  }
+  if(name==='read_customer_credit_balance'){
+   assert.deepEqual(args,{p_brand:'a',p_actor:'new-owner'});
+   return {data:{rechargeEligible:canRecharge,paymentReview,pendingRechargeId:recharge.id},error:null};
+  }
   if(name==='reserve_workspace_owner_recharge'||name==='reserve_workspace_owner_credit_recharge'){
    if(args.p_brand!=='a'||args.p_actor!=='new-owner')return {data:null,error:null};
    if(recharge)return {data:{outcome:'existing',recharge},error:null};
@@ -229,8 +238,17 @@ const gateway={
  assert.equal(recharge.owner_user_id,'new-owner');
  assert.equal(subscription.owner_user_id,'owner-a');
  console.log('PASS recharge service: quote, owner isolation, one order, verified capture and refresh idempotency');
+ let attempts=[];let orderChanges={};let onProviderRead=()=>{};
+ const creditDeps={db,gateway:{...gateway,
+  paymentsForOrder:async id=>{assert.equal(id,'order_fixture');return attempts;},
+  order:async id=>{
+   onProviderRead();
+   return {entity:'order',id,receipt:recharge.id,amount:11741,amount_paid:0,amount_due:11741,currency:'INR',
+    status:attempts.length?'attempted':'created',attempts:attempts.length,...orderChanges};
+  }
+ }};
  const createCredits=(patch={})=>wallet.createCreditRecharge({brandId:'a',userId:'new-owner',credits:500,
-  expectedPriceVersion:'credit-recharge-inr-test-v1',expectedTotalPaise:11741,expectedTaxBps:1800,...patch},deps);
+  expectedPriceVersion:'credit-recharge-inr-test-v1',expectedTotalPaise:11741,expectedTaxBps:1800,...patch},creditDeps);
  Object.assign(process.env,env,{
   ISOLATED_TEST_SUPABASE_URL:env.SUPABASE_URL,
   PRODUCTION_SUPABASE_URL:'https://apiqffvbwumuwgiutexr.supabase.co',
@@ -251,6 +269,56 @@ const gateway={
  assert.match(creditRetry.reason.message,/recharge_creation_requires_review/);
  assert.equal((await createCredits()).id,creditOrder.value.id);
  assert.equal(createCalls,4);
+ const resume=(patch={})=>wallet.resumeCreditRecharge({brandId:'a',userId:'new-owner',rechargeId:creditOrder.value.id,...patch},creditDeps);
+ assert.equal((await resume()).provider_order_id,'order_fixture');
+ const failed={entity:'payment',id:'pay_failed',order_id:'order_fixture',amount:11741,currency:'INR',
+  status:'failed',captured:false,amount_refunded:0,refund_status:null};
+ attempts=[failed];
+ assert.equal((await resume()).id,creditOrder.value.id);
+ for(const invalid of [{status:'created'},{status:'authorized'},{status:'captured',captured:true},
+  {status:'refunded',amount_refunded:11741,refund_status:'full'},{currency:'USD'},{amount:1},
+  {order_id:'order_other'},{captured:true},{refund_status:undefined}]){
+  attempts=[{...failed,...invalid}];
+  await assert.rejects(resume(),/recharge_checkout_unavailable/);
+  await assert.rejects(createCredits(),/recharge_checkout_unavailable/,'exact quote replay must check the provider too');
+ }
+ attempts=[failed,failed];
+ await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ attempts=[];
+ for(const invalid of [{entity:undefined},{attempts:1},{receipt:'different'},{id:'order_other'},
+  {amount_paid:11741,status:'paid',amount_due:0},{status:'attempted'}]){
+  orderChanges=invalid;
+  await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ }
+ orderChanges={};
+ await assert.rejects(resume({brandId:'b'}),/wallet_recharge_unavailable/);
+ await assert.rejects(resume({userId:'owner-a'}),/workspace_access_denied/);
+ await assert.rejects(resume({rechargeId:'other'}),/recharge_not_found/);
+ const saved={...recharge};
+ for(const invalid of [{owner_user_id:'former-owner'},{status:'paid'},{review_required:true},
+  {provider_payment_id:'pay_fixture'},{credit_units:undefined}]){
+  recharge={...saved,...invalid};
+  await assert.rejects(resume(),/recharge_(not_found|checkout_unavailable)/);
+ }
+ recharge=saved;
+ canRecharge=false;
+ await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ canRecharge=true;
+ paymentReview=true;
+ await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ paymentReview=false;
+ onProviderRead=()=>{currentOwner='successor';};
+ await assert.rejects(resume(),/workspace_access_denied/);
+ currentOwner='new-owner';
+ onProviderRead=()=>{recharge={...saved,status:'paid'};};
+ await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ onProviderRead=()=>{recharge={...saved,credit_units:501000};};
+ recharge=saved;
+ await assert.rejects(resume(),/recharge_checkout_unavailable/);
+ onProviderRead=()=>{};
+ recharge=saved;
+ assert.equal(recharge.status,'order_created');
+ assert.equal(posted,3,'only the earlier capture verifications posted credits');
  recharge.credit_units=501000;
  await assert.rejects(createCredits(),/pending_recharge_exists/);
  assert.equal(createCalls,4);
