@@ -55,13 +55,18 @@ function regionalOffer(market, currency, subscriptionVersion, monthlyAmountMinor
   });
 }
 
-const regionalOffers = Object.freeze({
-  india: regionalOffer('india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000),
-  international: regionalOffer('international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399)
-});
+const indiaCreditOfferV2 = regionalOffer('india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000);
+const internationalCreditOfferV1 = regionalOffer('international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399);
+const regionalOffers = Object.freeze({ india: indiaCreditOfferV2, international: internationalCreditOfferV1 });
+// Keep issued tariffs available when the current offer changes.
+const regionalOfferHistory = Object.freeze([indiaCreditOfferV2, internationalCreditOfferV1]);
 
 function getRegionalCreditOffer(market) {
   return typeof market === 'string' && Object.hasOwn(regionalOffers, market) ? regionalOffers[market] : null;
+}
+
+function getRegionalCreditRechargeVersion(market, version) {
+  return regionalOfferHistory.find(offer => offer.market === market && offer.recharge.version === version)?.recharge ?? null;
 }
 
 function roundRatio(numerator, denominator) {
@@ -235,5 +240,5 @@ function regionalCreditOffersPreview(env) {
 
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
-  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
+  getRegionalCreditOffer, getRegionalCreditRechargeVersion, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
   regionalCreditOffersPreview };
