@@ -121,7 +121,23 @@ async function readRegionalPrepaidCheckout({ brandId, userId, requestId }, { db,
   return current;
 }
 
+function isRegionalPrepaidCheckoutWindowTarget(brandId, env = process.env) {
+  return isRegionalPrepaidCheckoutTarget(brandId, env) && env.REGIONAL_PREPAID_CHECKOUT_WINDOW_TEST_ENABLED === 'true';
+}
+
+async function authorizeRegionalPrepaidCheckout(input, { db, gateway, env = process.env }) {
+  if (!isRegionalPrepaidCheckoutWindowTarget(input.brandId, env)) return null;
+  const checkout = await readRegionalPrepaidCheckout(input, { db, gateway, env });
+  if (!checkout) return null;
+  const { data, error } = await db.rpc('authorize_regional_prepaid_checkout', {
+    p_brand: input.brandId, p_actor: input.userId, p_quote: input.requestId,
+    p_test_key_id: gateway.keyId, p_verified_order: checkout.providerOrderId
+  });
+  if (error) throw new Error('regional_prepaid_checkout_window_unavailable');
+  return data;
+}
+
 module.exports = {
   isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder, isRegionalPrepaidOrderCreationTarget, prepareRegionalPrepaidOrder,
-  isRegionalPrepaidCheckoutTarget, readRegionalPrepaidCheckout
+  isRegionalPrepaidCheckoutTarget, readRegionalPrepaidCheckout, isRegionalPrepaidCheckoutWindowTarget, authorizeRegionalPrepaidCheckout
 };

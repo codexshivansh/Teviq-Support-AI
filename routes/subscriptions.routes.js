@@ -7,7 +7,7 @@ const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
 const {creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
 const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
-const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
+const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout,isRegionalPrepaidCheckoutWindowTarget,authorizeRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
 const {createBillingGateway}=require('../services/billingGateway.service');
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
@@ -181,6 +181,24 @@ router.get('/:brandId/regional-recharge/:quoteId/checkout-eligibility',async(req
  }catch(error){
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_recharge_checkout_eligibility_unavailable'});
+ }
+});
+router.post('/:brandId/regional-recharge/:quoteId/checkout-window',async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const {brandId,quoteId}=req.params;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutWindowTarget(brandId))return res.sendStatus(404);
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=service.dependencies();
+  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const window=await authorizeRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
+  await assertCurrentBillingOwner(db,owner);
+  if(!window)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
+  return res.json({accessMode:window.accessMode,checkoutBefore:window.checkoutBefore,checkoutAvailable:false});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_recharge_checkout_window_unavailable'});
  }
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));

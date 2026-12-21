@@ -147,7 +147,7 @@ async function postRegionalPrepaidRechargeCapture({ workspaceId, quote }, { db, 
     p_price_version: capture.priceVersion, p_currency: capture.currency, p_total_minor: capture.totalMinor
   });
   if (result.error || !['posted', 'already_posted', 'capture_mismatch', 'capture_receipt_required',
-    'adjustment_review_required', 'payment_conflict'].includes(result.data)) {
+    'adjustment_review_required', 'capture_timing_review_required', 'payment_conflict'].includes(result.data)) {
     throw new Error('regional_prepaid_posting_unconfirmed');
   }
   return result.data;
