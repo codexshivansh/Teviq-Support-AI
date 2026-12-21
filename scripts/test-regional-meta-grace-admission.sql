@@ -149,7 +149,7 @@ begin
     or teviq_billing_private.finalize_regional_prepaid_tokens(brand,'USD',usage_one,lot_two,0,repeat('c',64))
       is distinct from 'released'
     or teviq_billing_private.record_regional_paid_usage_cap_policy(brand,actor,gen_random_uuid(),contract,'USD',usd_price,
-      null,51*399,'America/Sao_Paulo') is distinct from 'recorded'
+      15000::bigint*399,51*399,'America/Sao_Paulo') is distinct from 'recorded'
     or teviq_billing_private.admit_regional_meta_prepaid_grace(usage_two,brand,'USD','instagram','model-fixture',
       2,20000000,inbox_two,worker,operation_two) is distinct from 'cycle_spending_cap'
     or teviq_billing_private.admit_regional_meta_prepaid_grace(usage_two,brand,'USD','instagram','model-fixture',

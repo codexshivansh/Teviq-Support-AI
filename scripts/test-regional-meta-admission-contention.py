@@ -61,7 +61,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         )]
         if args.settlement:
             setup += [migration(version) for version in ('20261217184200', '20261221170220', '20261221170905',
-                                                        '20261221171832')]
+                                                        '20261221171832', '20261221172125')]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
         if args.settlement:

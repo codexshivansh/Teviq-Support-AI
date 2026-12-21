@@ -2193,7 +2193,8 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  for (const name of [
   '20261217184200_record_funded_groq_provider_receipts.sql',
   '20261221170220_reserve_groq_cross_rail_identities.sql',
-  '20261221170905_record_regional_sealed_groq_receipts.sql'
+  '20261221170905_record_regional_sealed_groq_receipts.sql',
+  '20261221172125_fence_regional_groq_dispatch_day_rollover.sql'
  ]) await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
  await db.exec(fs.readFileSync('scripts/test-regional-meta-grace-admission.sql','utf8'));
  console.log('PASS atomic regional Meta prepaid grace, cross-channel caps and recover-only replay');
