@@ -1,5 +1,5 @@
 const { verifyCapturedPayment } = require('./billingVerification.service');
-const { getRegionalCreditOffer } = require('./creditBillingCatalog.service');
+const { getRegionalCreditRechargeVersion } = require('./creditBillingCatalog.service');
 
 const orderId = /^order_[A-Za-z0-9]{1,80}$/;
 const paymentId = /^pay_[A-Za-z0-9]{1,80}$/;
@@ -20,8 +20,8 @@ function readQuoteTerms(workspaceId, quote) {
       !matchesId(rechargeId, quote.rechargeId) || !Number.isSafeInteger(quote.totalMinor) || quote.totalMinor <= 0) {
     throw new Error('invalid_regional_recharge_quote');
   }
-  const price = getRegionalCreditOffer(quote.market)?.recharge;
-  if (!price || quote.currency !== price.currency || quote.priceVersion !== price.version) {
+  const price = getRegionalCreditRechargeVersion(quote.market, quote.priceVersion);
+  if (!price || quote.currency !== price.currency) {
     throw new Error('invalid_regional_recharge_quote');
   }
   return {
