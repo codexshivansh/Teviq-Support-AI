@@ -36,6 +36,7 @@ const rows = {
   ai_spending_policies: { daily_cap_subpaise: null, cycle_cap_subpaise: null, business_timezone: 'Asia/Kolkata' }
 };
 let workspaceOwner = 'payer';
+let analyticsAllowed = true;
 let pendingRead;
 let roleError;
 let activeRecoveryMandate;
@@ -102,6 +103,14 @@ const db = {
     };
   },
   async rpc(name, args) {
+    if (name === 'workspace_team_read_allowed') {
+      assert.equal(args.p_permission, 'analytics.read');
+      return { data: analyticsAllowed && args.p_brand_id === 'fixture' && args.p_user_id === 'manager' };
+    }
+    if (name === 'read_shared_workspace_credit_usage') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: 'manager', p_from: '2026-12-06', p_to: '2026-12-07' });
+      return read(name, { consumedCredits: '0.159' });
+    }
     if (name === 'workspace_team_role') return Promise.resolve({
       data: args.p_brand_id === 'fixture' && args.p_user_id === workspaceOwner ? 'owner' : null,
       error: roleError
@@ -262,6 +271,7 @@ walletRecharge.dependencies = () => ({
   app.use('/subscriptions', require('../routes/subscriptions.routes'));
   app.use('/wallet', require('../routes/walletRead.routes'));
   app.use('/wallet', require('../routes/walletRecharge.routes'));
+  app.use('/analytics', require('../routes/analytics.routes'));
   const server = app.listen(0, '127.0.0.1');
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}`;
@@ -421,6 +431,11 @@ walletRecharge.dependencies = () => ({
       headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.84' }, signal: AbortSignal.timeout(5000)
     });
     for (const [path] of creditPaths) assert.equal((await creditRead(path, 'successor')).status, 503);
+    const sharedUsagePath = '/credit-usage?from=2026-12-06&to=2026-12-07';
+    const sharedUsageRead = (workspace = 'fixture') => fetch(url + '/analytics/' + workspace + sharedUsagePath, {
+      headers: { 'x-test-user': 'manager' }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal((await sharedUsageRead()).status, 404);
     const restoreDatabase = process.env.SUPABASE_URL;
     Object.assign(process.env, {
       NODE_ENV: 'staging', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
@@ -429,6 +444,26 @@ walletRecharge.dependencies = () => ({
       PRODUCTION_SUPABASE_URL: 'https://apiqffvbwumuwgiutexr.supabase.co'
     });
     try {
+      const managerUsage = await sharedUsageRead();
+      assert.equal(managerUsage.status, 200);
+      assert.equal(managerUsage.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await managerUsage.json(), { usage: { consumedCredits: '0.159' } });
+      assert.equal((await sharedUsageRead('foreign')).status, 403);
+      assert.equal((await creditRead(sharedUsagePath, 'manager')).status, 403);
+      pendingRead = { name: 'read_shared_workspace_credit_usage', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+      const duringRevocation = sharedUsageRead();
+      try {
+        await Promise.race([pendingRead.entered.promise, duringRevocation.then(response => {
+          throw new Error(`Shared usage returned HTTP ${response.status} before the controlled snapshot.`);
+        })]);
+        analyticsAllowed = false;
+      } finally {
+        pendingRead.release.resolve();
+        pendingRead = null;
+      }
+      assert.equal((await duringRevocation).status, 403);
+      assert.equal((await sharedUsageRead()).status, 403);
+      analyticsAllowed = true;
       for (const [path, name, field, amount, expected] of creditPaths) {
         workspaceOwner = 'payer';
         assert.equal((await creditRead(path, 'payer', 'foreign')).status, 403);

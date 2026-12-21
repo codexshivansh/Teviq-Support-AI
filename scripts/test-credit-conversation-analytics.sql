@@ -15,6 +15,7 @@ declare
   starts_at timestamptz := day::timestamp at time zone 'Asia/Kolkata';
   timestamp_at timestamptz;
   report jsonb;
+  shared_report jsonb;
 begin
   if has_function_privilege('anon','public.reserve_funded_chat_usage(uuid,text,text,text,integer,integer,bigint,uuid,text,integer)','execute')
     or has_function_privilege('authenticated','public.read_customer_credit_usage(text,text,date,date)','execute') then
@@ -104,13 +105,34 @@ begin
   if public.read_customer_credit_usage('credit-trial-qa','credit-other-owner',day,day) is not null then
     raise exception 'Cross-workspace credit report must stay private';
   end if;
+  insert into public.workspace_team_members (brand_id,user_id,role,status) values
+    ('credit-trial-qa','credit-manager','manager','active'),
+    ('credit-trial-qa','credit-viewer','viewer','active');
+  set local role service_role;
+  shared_report:=public.read_shared_workspace_credit_usage('credit-trial-qa','credit-manager',day,day);
+  if shared_report is distinct from (report-'includedCredits'-'purchasedCredits')
+    or public.read_customer_credit_usage('credit-trial-qa','credit-manager',day,day) is not null
+    or public.read_shared_workspace_credit_usage('credit-trial-qa','credit-viewer',day,day) is not null
+    or public.read_shared_workspace_credit_usage('credit-trial-qa','credit-other-owner',day,day) is not null
+    or has_function_privilege('authenticated','public.read_shared_workspace_credit_usage(text,text,date,date)','execute')
+    or has_function_privilege('service_role','public.build_reconciled_credit_usage(text,date,date)','execute') then
+    raise exception 'Shared credit usage must reconcile without exposing funding or bypassing Analytics permissions';
+  end if;
+  reset role;
+  update public.workspace_team_members set status='suspended'
+    where brand_id='credit-trial-qa' and user_id='credit-manager';
+  if public.read_shared_workspace_credit_usage('credit-trial-qa','credit-manager',day,day) is not null then
+    raise exception 'Suspended member retained shared credit usage';
+  end if;
 
   -- The privacy workflow removes chat logs by customer and workspace. The
   -- opaque reservation still contributes to exact credits afterward.
   perform public.erase_customer_support_records('credit-trial-qa','credit-conversation-11',true);
   report:=public.read_customer_credit_usage('credit-trial-qa','credit-owner',day,day);
   if report->>'consumedCredits'<>'11.6' or report#>>'{conversations,aiReplies}'<>'10'
-    or report#>>'{conversations,otherCredits}'<>'1.2' then
+    or report#>>'{conversations,otherCredits}'<>'1.2'
+    or public.read_shared_workspace_credit_usage('credit-trial-qa','credit-admin',day,day)
+      is distinct from (report-'includedCredits'-'purchasedCredits') then
     raise exception 'Removing chat history must preserve the financial total';
   end if;
 end;
