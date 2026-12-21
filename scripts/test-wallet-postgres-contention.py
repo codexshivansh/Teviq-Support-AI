@@ -1,6 +1,7 @@
 """Exercise funded wallet reservations on disposable, real PostgreSQL connections."""
 import concurrent.futures
 import json
+import statistics
 import subprocess
 import tempfile
 import threading
@@ -23,7 +24,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
     command(str(BIN / 'initdb'), '-D', str(data), '-A', 'trust', '--no-instructions')
     subprocess.run([str(BIN / 'pg_ctl'), '-D', str(data), '-l',
                     str(Path(directory) / 'postgres.log'), '-o',
-                    f'-k {socket} -p 55439 -F', '-w', 'start'],
+                    f"-k {socket} -p 55439 -F -c listen_addresses=''", '-w', 'start'],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
     try:
         def sql(query):
@@ -718,7 +719,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
 
         sql("create table instagram_webhook_events(message_id text primary key)")
         for name in ('0014_add_chat_logs_table.sql', '0016_add_channel_to_chat_logs.sql',
-                     '0028_add_channel_message_inbox.sql', '20261220200000_attribute_credit_usage_to_chat_operations.sql'):
+                     '0028_add_channel_message_inbox.sql', '20261220200000_attribute_credit_usage_to_chat_operations.sql',
+                     '20261221030748_resolve_funded_chat_replays_before_limits.sql'):
             migration(name)
         trial_brand = sql(f"select brand_id from billing_subscriptions where id='{winner}'")
         chat_operation = uuid.uuid4()
@@ -739,6 +741,149 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-wallet-', dir='/tmp') as dir
         assert sql(f"select settle_funded_ai_usage('{primary}',80,20,100)") == 'settled'
         assert sql(f"select included_used||':'||included_reserved from ai_usage_cycles where subscription_id='{winner}'") == '100:0'
         print('PASS 12 concurrent copies of one chat attempt consume one daily hold and one wallet reservation')
+
+        def today_usage(brand=None):
+            where = "where usage_day=(now() at time zone 'Asia/Kolkata')::date"
+            if brand:
+                where += f" and brand_id='{brand}'"
+            else:
+                where += (" and not (brand_id='teviq' and exists(select 1 from ai_trial_limits "
+                          "where brand_id='teviq' and access_mode='internal'))")
+            return int(sql(f"select coalesce(sum(coalesce(total_tokens,reserved_tokens)),0) from ai_usage_events {where}"))
+
+        def check_replays_at_limit(limit):
+            operation = uuid.uuid4()
+            first = uuid.uuid4()
+            copies = [uuid.uuid4() for _ in range(11)]
+            model_maximum = 1500
+            workspace_total = today_usage(trial_brand)
+            global_total = today_usage()
+            workspace_cap = workspace_total + model_maximum if limit == 'brand_limit' else 30000
+            global_cap = global_total + model_maximum if limit == 'global_limit' else 100000000
+            sql(f"update ai_trial_limits set max_tokens_per_day={workspace_cap} where brand_id='{trial_brand}'")
+
+            def request(identity, operation_id=operation):
+                return ("select reserve_funded_chat_usage("
+                        f"'{identity}','{trial_brand}','widget','model',{model_maximum},{global_cap},"
+                        f"199000000,'{operation_id}','customer',1);")
+
+            label = 'wallet-test-retry-' + limit
+            psql = [str(BIN / 'psql'), '-h', str(socket), '-p', '55439', '-d', 'postgres',
+                    '-XqAt', '-v', 'ON_ERROR_STOP=1']
+            with subprocess.Popen(psql, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+                holder.stdin.write("begin; do $$ begin perform pg_advisory_xact_lock(71224701); end $$;\n"
+                                   "select 'usage gate held';\n")
+                holder.stdin.flush()
+                assert holder.stdout.readline().strip() == 'usage gate held'
+                with concurrent.futures.ThreadPoolExecutor(max_workers=len(copies)) as pool:
+                    waiting = [pool.submit(sql, f"set lock_timeout='10s'; set application_name='{label}'; "
+                                                + request(identity)) for identity in copies]
+                    try:
+                        deadline = time.monotonic() + 5
+                        while time.monotonic() < deadline:
+                            count = int(sql("select count(*) from pg_stat_activity "
+                                            f"where application_name='{label}' and wait_event='advisory'"))
+                            if count == len(copies):
+                                break
+                            time.sleep(0.03)
+                        else:
+                            raise AssertionError(f'Expected every retry to wait on the admission lock: {label}')
+                        holder.stdin.write(request(first) + '\n')
+                        holder.stdin.flush()
+                        assert holder.stdout.readline().strip() == 'allowed'
+                    finally:
+                        holder.stdin.write('commit;\n')
+                        holder.stdin.flush()
+                    results = [future.result().splitlines()[-1] for future in waiting]
+                holder.stdin.close()
+                assert holder.wait(timeout=5) == 0
+            assert results == ['duplicate'] * len(copies), (limit, results)
+            assert sql(request(uuid.uuid4(), uuid.uuid4())) == limit
+            assert sql(f"select count(*) from ai_wallet_reservations where chat_operation_id='{operation}'") == '1'
+            assert sql("select count(*) from ai_usage_events where id in "
+                       f"({','.join(repr(str(identity)) for identity in copies)})") == '0'
+            assert sql(f"select settle_funded_ai_usage('{first}',95,5,100)") == 'settled'
+            assert sql(f"select settle_funded_ai_usage('{first}',95,5,100)") == 'already_settled'
+            assert sql(f"select included_reserved from ai_usage_cycles where subscription_id='{winner}'") == '0'
+
+        for limit in ('brand_limit', 'global_limit'):
+            check_replays_at_limit(limit)
+        print('PASS chat retries at both daily caps resolve as duplicate and settle once')
+
+        sql("""insert into public.brands(id)
+          select 'load-legacy-'||n from generate_series(1,300) n;
+          insert into public.ai_usage_events(id,brand_id,usage_day,channel,model,status,
+            reserved_tokens,prompt_tokens,completion_tokens,total_tokens)
+          select gen_random_uuid(),b.id,(now() at time zone 'Asia/Kolkata')::date,
+            'widget','model','completed',100,70,10,80
+          from public.brands b cross join generate_series(1,30)
+          where b.id like 'load-legacy-%';
+          do $fixture$
+          declare
+            workspace text;
+            owner_id text;
+            business uuid;
+            subscription uuid;
+            mandate text;
+          begin
+            for n in 1..12 loop
+              workspace := 'load-credit-'||n;
+              owner_id := 'load-owner-'||n;
+              business := gen_random_uuid();
+              subscription := gen_random_uuid();
+              mandate := 'sub_LoadTrial'||n;
+              insert into public.brands(id) values(workspace);
+              insert into public.client_workspace_owners values(workspace,owner_id);
+              insert into public.billing_verified_businesses(id) values(business);
+              insert into public.billing_verified_business_workspaces(brand_id,business_id) values(workspace,business);
+              perform public.reserve_customer_credit_subscription(workspace,owner_id,subscription,'plan_CreditRace',27000);
+              update public.billing_subscriptions set provider_subscription_id=mandate,provider_status='authenticated'
+                where id=subscription;
+              perform public.start_subscription_trial_for_mandate(subscription,mandate);
+            end loop;
+          end $fixture$;""")
+        before_load = today_usage()
+        shared_limit = before_load + 18000
+
+        def reserve_load_request(index):
+            identity, operation = uuid.uuid4(), uuid.uuid4()
+            workspace = f"load-credit-{index % 12 + 1}"
+            channel = ('widget', 'whatsapp', 'instagram')[index // 12]
+            started = time.perf_counter()
+            result = sql("select reserve_funded_chat_usage("
+                         f"'{identity}','{workspace}','{channel}','model',1500,{shared_limit},"
+                         f"199000000,'{operation}','customer',1);")
+            return identity, result, (time.perf_counter() - started) * 1000
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=36) as pool:
+            load_results = list(pool.map(reserve_load_request, range(36)))
+        funded = [identity for identity, outcome, _ in load_results if outcome == 'allowed']
+        assert len(funded) == 12
+        assert sum(outcome == 'global_limit' for _, outcome, _ in load_results) == 24, load_results
+        assert today_usage() == shared_limit
+        assert sql("select count(*) from ai_usage_events where brand_id like 'load-credit-%'") == '12'
+        assert sql("select count(*)||':'||sum(included_reserved) from ai_wallet_reservations "
+                   "where brand_id like 'load-credit-%'") == '12:18000'
+
+        def settle_load_request(item):
+            index, identity = item
+            if index < 6:
+                return sql(f"select settle_funded_ai_usage('{identity}',500,125,625);")
+            return sql(f"select settle_funded_ai_usage('{identity}',null,null,null);")
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+            settled = list(pool.map(settle_load_request, enumerate(funded)))
+        assert settled == ['settled'] * 6 + ['unknown'] * 6
+        assert today_usage() == before_load + 12750
+        assert sql("select sum(included_used)||':'||sum(included_reserved) from ai_usage_cycles "
+                   "where brand_id like 'load-credit-%'") == '3750:9000'
+        assert sql("select count(*) from ai_purchased_credit_usage_movements m "
+                   "join ai_wallet_reservations r on r.id=m.reservation_id "
+                   "where r.brand_id like 'load-credit-%'") == '0'
+        assert sql("select count(*) from ai_credit_ledger where brand_id like 'load-credit-%'") == '0'
+        elapsed = round(statistics.median(elapsed for _, _, elapsed in load_results), 2)
+        print('PASS 36 concurrent credit requests across 12 workspaces and three channels over 9,000 prior events: '
+              f'12 funded, 24 globally capped, 6 settled, 6 held; local median admission call {elapsed} ms')
 
         sql("""create function public.erase_customer_support_records(text,text,boolean)
           returns jsonb language sql as $$select '{}'::jsonb$$;""")
