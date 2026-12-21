@@ -2011,6 +2011,7 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261219012000_platform_workspace_read_restrictions.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261219201207_scoped_platform_wallet_ledger.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221013949_report_scoped_purchased_credit_reconciliation.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221020217_show_workspace_purchased_credit_review_hold.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-platform-purchased-credit-ledger.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220020821_bind_workspace_member_email_callbacks.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221015459_hold_conflicting_email_delivery_receipts.sql','utf8'));

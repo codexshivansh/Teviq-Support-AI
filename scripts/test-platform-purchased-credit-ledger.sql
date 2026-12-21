@@ -12,9 +12,10 @@ declare
   order_ids uuid[] := array[gen_random_uuid(),gen_random_uuid(),gen_random_uuid()];
   used_request uuid := gen_random_uuid();
   held_request uuid := gen_random_uuid();
+  blocked_request uuid := gen_random_uuid();
   snapshot jsonb;
   expected jsonb := '{"purchasedUnits":"1500000","refundedUnits":"500000","usedUnits":"1251",
-    "availableUnits":"496349","reviewUnits":"500000","heldUnits":"2400"}';
+    "availableUnits":"496349","reviewUnits":"500000","heldUnits":"2400","purchaseFundingUnderReview":true}';
 begin
   insert into public.brands(id,brand_name,brand_category,support_language,is_active) values
     (workspace,'Credit ledger QA','fashion','en',true),
@@ -41,7 +42,7 @@ begin
 
   snapshot := public.read_platform_wallet_ledger(actor,workspace);
   if snapshot->'purchasedCredit' is distinct from '{"purchasedUnits":"0","refundedUnits":"0","usedUnits":"0",
-    "availableUnits":"0","reviewUnits":"0","heldUnits":"0"}'::jsonb then
+    "availableUnits":"0","reviewUnits":"0","heldUnits":"0","purchaseFundingUnderReview":false}'::jsonb then
     raise exception 'A newly active credit plan did not show verified zero purchase activity';
   end if;
 
@@ -65,6 +66,10 @@ begin
       is distinct from 'allowed' then
     raise exception 'Isolated purchased credit usage fixtures did not fund and settle';
   end if;
+  snapshot := public.read_platform_wallet_ledger(actor,workspace);
+  if snapshot#>'{purchasedCredit,purchaseFundingUnderReview}' is distinct from 'false'::jsonb then
+    raise exception 'Purchases without a review should show no payment review block';
+  end if;
   perform public.record_verified_wallet_refund(order_ids[2],'order_Ledger2'||tag,'pay_Ledger2'||tag,
     'rfnd_LedgerPartial'||tag,11741,1000,'INR',1000);
   perform public.record_verified_wallet_refund(order_ids[3],'order_Ledger3'||tag,'pay_Ledger3'||tag,
@@ -72,6 +77,11 @@ begin
   if public.reverse_verified_full_wallet_recharge_refund(order_ids[3],workspace,
     'order_Ledger3'||tag,'pay_Ledger3'||tag,'INR',11741,actor) is distinct from 'reversed' then
     raise exception 'Isolated credit refund was not reversed';
+  end if;
+  if public.reserve_funded_ai_usage(blocked_request,workspace,'instagram','openai/gpt-oss-20b',1000,1000000,199000000)
+      is distinct from 'insufficient_credit'
+    or exists (select from public.ai_wallet_reservations where id=blocked_request) then
+    raise exception 'Workspace purchase review must block new prepaid usage despite unreserved credits on other lots';
   end if;
 
   set local role service_role;
@@ -97,7 +107,7 @@ begin
   update public.platform_team_workspace_scopes set revoked_at=now() where id=scope;
   if public.read_platform_wallet_ledger(actor,workspace) is not null
     or (select count(*) from public.platform_team_workspace_access_audit
-      where scope_id=scope and action='workspace.wallet_ledger.read')<>2 then
+      where scope_id=scope and action='workspace.wallet_ledger.read')<>3 then
     raise exception 'Denied or inconsistent reads changed the scope audit';
   end if;
 end

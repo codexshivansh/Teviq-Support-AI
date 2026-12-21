@@ -255,14 +255,15 @@ async function main() {
         } : null };
       }
       if (name === "read_platform_wallet_ledger") {
-        if (!["assigned", "inconsistent", "credit-ledger", "credit-ledger-invalid", "credit-ledger-expired"]
+        if (!["assigned", "inconsistent", "credit-ledger", "credit-ledger-invalid", "credit-ledger-expired", "credit-ledger-wrong-review"]
           .includes(args.p_brand_id)) return { data: null };
         const credit = args.p_brand_id.startsWith("credit-ledger") ? {
           scopeExpiresAt: args.p_brand_id === "credit-ledger-expired" ? "2000-01-01T00:00:00Z" : futureScopeExpiry,
           purchasedCredit: {
             purchasedUnits: "9007199254740999", refundedUnits: "1",
             usedUnits: args.p_brand_id === "credit-ledger-invalid" ? "1" : "2",
-            availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1", rawReceipt: "fixture-secret"
+            availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1",
+            purchaseFundingUnderReview: args.p_brand_id !== "credit-ledger-wrong-review", rawReceipt: "fixture-secret"
           }
         } : {};
         return { data: { brandId: args.p_brand_id, currency: "INR", availableSubpaise: "9007199254740993",
@@ -638,10 +639,11 @@ async function main() {
     assert.equal(creditLedgerBody.scopeExpiresAt, futureScopeExpiry);
     assert.deepEqual(creditLedgerBody.purchasedCredit, {
       purchasedUnits: "9007199254740999", refundedUnits: "1", usedUnits: "2",
-      availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1"
+      availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1", purchaseFundingUnderReview: true
     });
     assert.equal((await fetch(`${base}/workspaces/credit-ledger-invalid/wallet-ledger`)).status, 503);
     assert.equal((await fetch(`${base}/workspaces/credit-ledger-expired/wallet-ledger`)).status, 403);
+    assert.equal((await fetch(`${base}/workspaces/credit-ledger-wrong-review/wallet-ledger`)).status, 503);
     const fundedReviewUrl = `${base}/workspaces/assigned/funded-usage-review`;
     for (const role of ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]) {
       httpRole = role;
