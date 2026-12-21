@@ -1,5 +1,7 @@
 const assert = require("assert");
 const { spawn } = require("child_process");
+const { EventEmitter } = require("node:events");
+const { mock } = require("node:test");
 const path = require("path");
 
 const backendDir = path.join(__dirname, "..");
@@ -157,6 +159,54 @@ async function testCorsModes() {
   }
 }
 
+function testBackgroundWorkerShutdown() {
+  const workerModules = [
+    ["../services/channelMessageWorker.service", "startChannelMessageWorker"],
+    ["../services/aiUsageReconciliation.service", "startAiUsageReconciliationMonitor"],
+    ["../services/walletAlertEmail.service", "startWalletAlertEmailWorker"],
+    ["../services/workspaceInvitationEmail.service", "startWorkspaceInvitationEmailWorker"],
+    ["../services/workspaceInvitationEmail.service", "startPlatformInvitationEmailWorker"],
+    ["../services/workspaceMemberEmail.service", "startWorkspaceMemberEmailWorker"],
+    ["../knowledge/workspaceKnowledgeFileCleanup.service", "startWorkspaceKnowledgeFileCleanup"],
+    ["../services/paidUpgradeRecoveryWorker.service", "startPaidUpgradeRecoveryWorker"],
+    ["../services/walletAutoTopupRecovery.service", "startWalletAutoTopupRecoveryWorker"],
+    ["../services/walletAutoTopupDispatch.service", "startWalletAutoTopupDispatchWorker"],
+    ["../services/billingTestScheduler.service", "startBillingTestScheduler"]
+  ];
+  const server = new EventEmitter();
+  server.ref = () => {};
+  server.address = () => ({ port });
+  const stopped = [];
+  try {
+    mock.method(require("express").application, "listen", () => server);
+    mock.method(require("dotenv"), "config", () => ({ parsed: {} }));
+    mock.method(require("../config/env"), "validateEnv", () => {});
+    const errors = mock.method(console, "error", () => {});
+    for (const [moduleName, method] of workerModules) {
+      mock.method(require(moduleName), method, (...args) => {
+        if (method === "startBillingTestScheduler") assert.deepEqual(args, [port]);
+        const stop = () => {
+          stopped.push(method);
+          if (method === "startChannelMessageWorker") throw new Error("Fixture cleanup error");
+        };
+        return method === "startWalletAutoTopupRecoveryWorker" ? { stop } : stop;
+      });
+    }
+    const boot = require("../server");
+    assert.equal(boot.server, server);
+    assert.equal(typeof boot.app.locals.walletAutoTopupRecovery.stop, "function");
+    server.emit("listening");
+    assert.equal(server.listenerCount("close"), 1);
+    assert.equal(server.getMaxListeners(), EventEmitter.defaultMaxListeners);
+    server.emit("close");
+    server.emit("close");
+    assert.deepEqual(stopped, workerModules.map(([, method]) => method));
+    assert.equal(errors.mock.callCount(), 1);
+  } finally {
+    mock.restoreAll();
+  }
+}
+
 async function run() {
   await testSanitizedProductionErrors();
   console.log("PASS production errors are sanitized");
@@ -166,6 +216,9 @@ async function run() {
 
   await testCorsModes();
   console.log("PASS development and production CORS modes");
+
+  testBackgroundWorkerShutdown();
+  console.log("PASS all 11 workers use one shutdown listener and stop even after one cleanup fails");
 }
 
 run().catch((error) => {
