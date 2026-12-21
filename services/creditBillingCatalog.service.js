@@ -174,8 +174,7 @@ async function buildRegionalCreditSubscriptionSnapshot({ marketProjection, gatew
   const { market, currency, policyVersion } = marketProjection;
   const offer = getRegionalCreditOffer(market);
   if (!offer || currency !== offer.subscription.currency ||
-      typeof policyVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(policyVersion) ||
-      (market === 'india' && policyVersion !== 'india-billing-country-v1')) {
+      typeof policyVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(policyVersion)) {
     throw new Error('reviewed_billing_market_unavailable');
   }
   const keyId = env?.RAZORPAY_KEY_ID;

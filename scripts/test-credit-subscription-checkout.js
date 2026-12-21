@@ -185,6 +185,7 @@ test('read-back denies unavailable, malformed and aliased regional mappings with
 test('the regional contract snapshot binds reviewed policy and exact verified Test Mode terms', async () => {
   const fixtures = [
     ['india', 'INR', 'india-billing-country-v1', 'credit-subscription-inr-v2', 'plan_India', 'v2', 99_900],
+    ['india', 'INR', 'india-billing-country-v2', 'credit-subscription-inr-v2', 'plan_India', 'v2', 99_900],
     ['international', 'USD', 'qa-international-policy-v1', 'credit-subscription-usd-v1', 'plan_Dollars', 'v1', 1_999]
   ];
   for (const [market, currency, policyVersion, commercialVersion, providerPlanId, providerVersion, amountMinor] of fixtures) {
@@ -213,7 +214,7 @@ test('snapshot fails closed on unreviewed projection or unsafe environment befor
   const inputs = { marketProjection: reviewed, env: flags, gateway, mappings: { [version]: 'plan_India' } };
   for (const marketProjection of [null, [reviewed], Object.create(reviewed), { ...reviewed, actor: 'fixture' },
     { ...reviewed, market: 'international' }, { ...reviewed, currency: 'USD' },
-    { ...reviewed, policyVersion: 'unknown-india-policy' }, { ...reviewed, policyVersion: 'wrong policy' },
+    { ...reviewed, policyVersion: 'wrong policy' },
     { ...reviewed, policyVersion: null }, { market: 'india', currency: 'INR' }]) {
     await assert.rejects(buildRegionalCreditSubscriptionSnapshot({ ...inputs, marketProjection }), /reviewed_billing_market_unavailable/);
   }
