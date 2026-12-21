@@ -1,6 +1,7 @@
 """Compare credit analytics on a disposable native PostgreSQL instance."""
 import getpass
 import json
+from decimal import Decimal
 from pathlib import Path
 import statistics
 import subprocess
@@ -10,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / "supabase" / "migrations"
 BASELINE = MIGRATIONS / "20261221021542_share_reconciled_credit_usage_in_analytics.sql"
 CANDIDATE = MIGRATIONS / "20261221025913_optimize_credit_conversation_report.sql"
+HISTORY = MIGRATIONS / "20261221033000_add_daily_channel_credit_history.sql"
 FIXTURE = ROOT / "scripts" / "fixtures" / "credit-conversation-volume.sql"
 DATE_RANGE = "date '2026-09-01',date '2026-12-02'"
 OWNER_READ = f"select public.read_customer_credit_usage('target','benchmark-owner',{DATE_RANGE})"
@@ -27,6 +29,7 @@ def compare(sql):
     baseline_sql = BASELINE.read_text()
     reset_body = baseline_sql.split("revoke all on function public.build_reconciled_credit_usage", 1)[0]
     reset_body = reset_body.replace("create function public.build_", "create or replace function public.build_", 1)
+    reset_shared = baseline_sql.replace("create function public.", "create or replace function public.")
     sql(FIXTURE.read_text())
     sql(baseline_sql)
     inventory = json.loads(sql("""
@@ -42,17 +45,27 @@ def compare(sql):
         if density.startswith("all"):
             sql("""update chat_logs set source='human_agent',reply='Fixture reply'
                    where brand_id='target' and source is null; analyze chat_logs;""")
-        sql(reset_body)
+        sql(reset_shared)
         expected = json.loads(sql("set role service_role;" + OWNER_READ))
         projected = {k: v for k, v in expected.items() if k not in ("includedCredits", "purchasedCredits")}
         assert expected["consumedCredits"] == "1875"
         assert expected["completedRequests"] == 7500
         assert len(expected["daily"]) == 93
         assert expected["channels"] == {"website": "625", "whatsapp": "625", "instagram": "625"}
-        for name, migration in (("baseline", reset_body), ("optimized", CANDIDATE.read_text())):
+        for name, migration in (("baseline", reset_body), ("optimized", CANDIDATE.read_text()),
+                                ("daily history", HISTORY.read_text())):
             sql(migration)
-            assert json.loads(sql("set role service_role;" + OWNER_READ)) == expected
-            assert json.loads(sql("set role service_role;" + SHARED_READ)) == projected
+            actual = json.loads(sql("set role service_role;" + OWNER_READ))
+            shared = json.loads(sql("set role service_role;" + SHARED_READ))
+            if name == "daily history":
+                history = actual.pop("dailyChannels")
+                assert shared.pop("dailyChannels") == history
+                assert 0 < len(history) <= 93 * 3
+                assert sum(Decimal(row["credits"]) for row in history) == Decimal(expected["consumedCredits"])
+                for count in ("aiReplies", "humanReplies"):
+                    assert sum(row[count] for row in history) == expected["conversations"][count]
+            assert actual == expected
+            assert shared == projected
             assert sql("set role service_role;" + SHARED_READ.replace("benchmark-manager", "ungranted")) == ""
             runs = []
             for _ in range(5):

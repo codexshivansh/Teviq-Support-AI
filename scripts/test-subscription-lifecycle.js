@@ -1997,7 +1997,9 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec(fs.readFileSync('supabase/migrations/20261221021542_share_reconciled_credit_usage_in_analytics.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221025913_optimize_credit_conversation_report.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221030748_resolve_funded_chat_replays_before_limits.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221033000_add_daily_channel_credit_history.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-conversation-analytics.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-daily-channel-credit-history.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220210000_read_credit_cycle_spending.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261220220000_read_credit_billing_history.sql','utf8'));
  await db.exec(fs.readFileSync('scripts/test-credit-cycle-spending.sql','utf8'));
