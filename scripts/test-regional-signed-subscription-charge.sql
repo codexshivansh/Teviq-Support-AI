@@ -1,5 +1,5 @@
--- The prior rollback fixture proved USD original-currency storage. A new
--- synthetic mandate here proves charge ingress and its signed-receipt fence.
+-- Run after the regional contract fixture in the same rollback transaction.
+-- A synthetic USD mandate proves charge ingress and its signed-receipt fence.
 do $signed_charge$
 declare
   brand constant text := 'qa-regional-contract-global';
@@ -15,6 +15,8 @@ begin
     'public.record_regional_subscription_charge_receipt(text,text,text,text,text,text,integer,text,text)','execute')
     or has_table_privilege('service_role','teviq_billing_private.regional_subscription_charge_receipts','select,insert,update,delete')
   then raise exception 'Signed receipt evidence is available outside the trusted ingress'; end if;
+  update teviq_billing_private.regional_credit_test_plan_attestations
+    set withdrawn_at=null,expires_at=clock_timestamp()+interval '1 hour' where provider_plan_id=plan_id;
   update teviq_billing_private.regional_paid_mandates set revoked_at=clock_timestamp() where brand_id=brand;
   insert into teviq_billing_private.regional_paid_mandates
     (provider_subscription_id,brand_id,owner_id,provider_plan_id,commercial_version,currency,net_minor,tax_minor,
