@@ -30,6 +30,7 @@ modes.add_argument('--funded-usage-review', choices=('INR','USD'), help='run pri
 modes.add_argument('--postpaid-consent', action='store_true', help='run reviewed regional consent for INR and USD')
 modes.add_argument('--subscription-settlement-advisory', choices=('INR','USD'),
                    help='run the scoped recurring charge settlement advisory in the exact currency')
+modes.add_argument('--website-reply', action='store_true', help='run native receipt, delivery and cache checks for Website')
 args = parser.parse_args()
 
 
@@ -287,9 +288,9 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
-        if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper or args.mixed_runtime:
+        if args.settlement or args.paid_included_settlement or args.paid_split_settlement or args.reply_delivery or args.runtime_wrapper or args.mixed_runtime or args.website_reply:
             setup.append(migration('20261221173002'))
-        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime or args.postpaid_consent:
+        if args.reply_delivery or args.runtime_wrapper or args.mixed_runtime or args.postpaid_consent or args.website_reply:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
@@ -368,6 +369,18 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
         if not args.mixed_runtime:
             sql(native)
+        if args.website_reply:
+            purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
+            sql('create table public.ai_purchased_credit_lots' + purchased.split('create index', 1)[0])
+            for version in (
+                '20261221174157','20261221174526','20261221175407','20261221172956','20261221175517',
+                '20261221175610','20261221180022','20261221175333','20261221180641','20261221182017',
+                '20261221182318','20261221182418'
+            ):
+                sql(migration(version))
+            sql((ROOT / 'scripts' / 'test-regional-website-verified-reply.sql').read_text())
+            print('PASS exact Website receipt, grace and active paid split settlement, cached replay, revocation and late erasure')
+            raise SystemExit(0)
         if args.runtime_scope or args.runtime_wrapper or args.mixed_runtime:
             purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
             sql('create table public.ai_purchased_credit_lots' + purchased.split('create index', 1)[0])
