@@ -34,6 +34,69 @@ with legacy_contracts as (
     coalesce(sum(reserved_subpaise),0)::text as reserved_subpaise,
     coalesce(sum(posted_subpaise),0)::text as posted_subpaise
   from wallet_exposure
+), credit_payments as (
+  select recharge_id, coalesce(sum(units) filter (where kind='manual_purchase'),0) as purchased,
+    coalesce(-sum(units) filter (where kind='manual_purchase_refund'),0) as refunded
+  from public.ai_credit_unit_ledger group by recharge_id
+), credit_movements as (
+  select recharge_id,reservation_id,-sum(units) as used
+  from public.ai_purchased_credit_usage_movements group by recharge_id,reservation_id
+), credit_allocations as (
+  select a.recharge_id,a.reservation_id,a.held_units,a.used_units,
+    coalesce(m.used,0) as net_used,
+    r.brand_id<>o.brand_id or r.purchased_units_reserved is null or o.credit_units is null
+      or (a.used_units is null) is distinct from (r.status in ('reserved','unknown'))
+      or coalesce(m.used,0)<0 or coalesce(m.used,0)>coalesce(a.used_units,0) as mismatch
+  from public.ai_purchased_credit_allocations a
+  join public.ai_wallet_reservations r on r.id=a.reservation_id
+  join public.ai_wallet_recharges o on o.id=a.recharge_id
+  left join credit_movements m on m.recharge_id=a.recharge_id and m.reservation_id=a.reservation_id
+), credit_by_order as (
+  select recharge_id,coalesce(sum(held_units) filter (where used_units is null),0) as open_units,
+    sum(net_used) as used,bool_or(mismatch) as mismatch
+  from credit_allocations group by recharge_id
+), credit_by_reservation as (
+  select reservation_id,sum(held_units) as allocated,sum(net_used) as used,bool_or(mismatch) as mismatch
+  from credit_allocations group by reservation_id
+), credit_orders as (
+  select o.brand_id,o.review_required,l.recharge_id is not null as has_lot,
+    coalesce(p.purchased,0) as purchased,coalesce(p.refunded,0) as refunded,
+    coalesce(a.used,0) as used,coalesce(l.available_units,0) as available,coalesce(l.held_units,0) as held,
+    case when o.status='paid' and o.credit_units is not null then
+      l.recharge_id is null
+      or p.purchased is distinct from o.credit_units::numeric
+      or coalesce(p.refunded,0)<>(case when o.refund_reversed_at is null then 0 else o.credit_units end)
+      or coalesce(p.purchased,0)-coalesce(p.refunded,0)-coalesce(a.used,0) is distinct from
+        l.available_units::numeric+l.held_units
+      or l.held_units is distinct from coalesce(a.open_units,0)
+      or coalesce(a.mismatch,false)
+    else l.recharge_id is not null or p.recharge_id is not null or a.recharge_id is not null end as mismatch
+  from public.ai_wallet_recharges o
+  left join public.ai_purchased_credit_lots l on l.recharge_id=o.id
+  left join credit_payments p on p.recharge_id=o.id
+  left join credit_by_order a on a.recharge_id=o.id
+  where o.credit_units is not null or l.recharge_id is not null or p.recharge_id is not null
+), credit_reservations as (
+  select r.brand_id,r.status,
+    coalesce(a.allocated,0) is distinct from r.purchased_units_reserved::numeric
+      or coalesce(a.mismatch,false)
+      or (r.status='settled' and coalesce(a.used,0) is distinct from r.prepaid_tokens_used::numeric)
+      as mismatch
+  from public.ai_wallet_reservations r
+  left join credit_by_reservation a on a.reservation_id=r.id
+  where r.purchased_units_reserved is not null or a.reservation_id is not null
+), credit_order_totals as (
+  select count(*) as orders,count(*) filter(where has_lot) as lots,
+    count(*) filter(where mismatch) as order_mismatches,
+    coalesce(sum(purchased),0)::text as purchased_units,coalesce(sum(refunded),0)::text as refunded_units,
+    coalesce(sum(used),0)::text as used_units,coalesce(sum(held),0)::text as held_units,
+    coalesce(sum(available) filter(where not review_required),0)::text as available_units,
+    coalesce(sum(available) filter(where review_required),0)::text as review_units
+  from credit_orders
+), credit_reservation_totals as (
+  select count(*) filter(where mismatch) as reservation_mismatches,
+    count(*) filter(where status in ('reserved','unknown')) as unsettled_reservations
+  from credit_reservations
 ), verified_paid_cycles as (
   select c.brand_id, c.subscription_id, c.period_end
   from public.ai_usage_cycles c
@@ -83,6 +146,10 @@ with legacy_contracts as (
       case when w.available_subpaise>0 then 'legacy_prepaid_value' end,
       case when w.reserved_subpaise>0 then 'legacy_prepaid_hold' end,
       case when w.ledger_mismatch then 'legacy_ledger_mismatch' end,
+      case when exists(select from credit_orders c where c.brand_id=b.id and c.mismatch)
+        then 'purchased_credit_order_mismatch' end,
+      case when exists(select from credit_reservations r where r.brand_id=b.id and r.mismatch)
+        then 'purchased_credit_reservation_mismatch' end,
       case when exists (select from public.ai_wallet_reservations r where r.brand_id=b.id and r.status='reserved')
         then 'usage_in_flight' end,
       case when exists (select from public.ai_wallet_reservations r where r.brand_id=b.id and r.status='unknown')
@@ -139,6 +206,7 @@ select jsonb_build_object(
   'legacyOrders', coalesce((select jsonb_agg(to_jsonb(o) order by o.plan_version,o.currency,o.amount_paise)
     from legacy_orders o),'[]'::jsonb),
   'legacyWallet',(select to_jsonb(b) from balances b),
+  'purchasedCredit',(select to_jsonb(o)||to_jsonb(r) from credit_order_totals o cross join credit_reservation_totals r),
   'unsettledUsageReservations',(select count(*) from public.ai_wallet_reservations where status in ('reserved','unknown')),
   'openRechargeIntents',(select count(*) from public.ai_wallet_recharges where status in ('intent','order_created')),
   'currentlyFundedPaidCycles',(select count(*) from verified_paid_cycles),
