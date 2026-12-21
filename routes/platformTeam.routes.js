@@ -576,13 +576,18 @@ function createPlatformTeamRouter({
       if (Date.parse(scopeExpiresAt) <= Date.now()) {
         return res.status(403).json({ error: "platform_access_denied" });
       }
-      const { purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits } = purchasedCredit;
+      const { purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits, purchaseFundingUnderReview } = purchasedCredit;
+      if (purchaseFundingUnderReview !== undefined &&
+          (typeof purchaseFundingUnderReview !== "boolean" || (!purchaseFundingUnderReview && reviewUnits !== "0"))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
       if (BigInt(purchasedUnits) - BigInt(refundedUnits) - BigInt(usedUnits) !==
           BigInt(availableUnits) + BigInt(reviewUnits) + BigInt(heldUnits)) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
       return res.json({ ...summary, scopeExpiresAt, purchasedCredit: {
-        purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits
+        purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits,
+        purchaseFundingUnderReview
       } });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
