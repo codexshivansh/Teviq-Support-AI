@@ -1,0 +1,98 @@
+const assert = require('node:assert/strict');
+const { createHash, createHmac } = require('node:crypto');
+const { test } = require('node:test');
+const express = require('express');
+const { createRegionalSubscriptionWebhook } = require('../routes/regionalSubscriptionWebhook.routes');
+
+test('regional signed subscription ingress durably records evidence before provider read-back', async t => {
+  const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    BILLING_TEST_ENABLED: 'true', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', RAZORPAY_KEY_ID: 'rzp_test_Fixture', RAZORPAY_KEY_SECRET: 'fixture',
+    REGIONAL_PAID_CYCLE_TEST_ENABLED: 'true', REGIONAL_PAID_CYCLE_TEST_BRAND: 'regional-qa',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ENABLED: 'true', REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT: 'acc_Fixture',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: 'subscription-webhook-fixture', RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture'
+  };
+  const start = 1800000000;
+  const subscription = { id: 'sub_RegionalUSD', entity: 'subscription', plan_id: 'plan_RegionalUSD', quantity: 1 };
+  const payment = {
+    id: 'pay_RegionalUSD', entity: 'payment', invoice_id: 'inv_RegionalUSD', order_id: 'order_RegionalUSD',
+    status: 'captured', currency: 'USD', amount: 2099, captured: true, refund_status: null, amount_refunded: 0
+  };
+  const invoice = {
+    id: payment.invoice_id, entity: 'invoice', subscription_id: subscription.id, payment_id: payment.id, order_id: payment.order_id,
+    status: 'paid', currency: 'USD', amount: 2099, amount_paid: 2099, amount_due: 0, billing_start: start,
+    billing_end: start + 30 * 86400, paid_at: start + 60
+  };
+  const event = { entity: 'event', account_id: 'acc_Fixture', event: 'subscription.charged',
+    payload: { subscription: { entity: subscription }, payment: { entity: payment } } };
+  const originalBody = JSON.stringify(event, null, 2);
+  const digest = createHash('sha256').update(originalBody).digest('hex');
+  const calls = [];
+  let receiptStatus = 'ready';
+  let readUnavailable = true;
+  let providerReads = 0;
+  const app = express();
+  app.use(express.json({ verify: (req, res, bytes) => { req.rawBody = Buffer.from(bytes); } }));
+  app.use('/regional-subscription', createRegionalSubscriptionWebhook({ env,
+    connect() {
+      return { async rpc(name, args) {
+        calls.push([name, args]);
+        if (name === 'record_regional_subscription_charge_receipt') return { data: { status: receiptStatus, mandate: {
+          providerSubscriptionId: subscription.id, providerPlanId: subscription.plan_id, currency: 'USD',
+          totalMinor: 2099, firstDebitAt: new Date(start * 1000).toISOString()
+        } } };
+        assert.equal(name, 'record_verified_regional_paid_cycle');
+        assert.equal(args.p_receipt, 'sha256:' + digest);
+        assert.equal(args.p_currency, 'USD');
+        receiptStatus = 'complete';
+        return { data: 'recorded' };
+      } };
+    },
+    createGateway({ keyId }) {
+      providerReads++;
+      assert.equal(calls.at(-1)[0], 'record_regional_subscription_charge_receipt');
+      return { keyId, async get() {
+        if (readUnavailable) throw new Error('fixture read failure');
+        return { ...subscription, start_at: start, notes: { teviq_workspace_id: 'regional-qa' } };
+      }, async invoice() { return invoice; }, async payment() { return payment; } };
+    },
+    createAdjustments({ keyId }) {
+      return { keyId, async refundsForPayment() { return []; }, async disputesForPayment() { return []; } };
+    }
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const sign = body => createHmac('sha256', env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET).update(body).digest('hex');
+  const deliver = (body = originalBody, signature = sign(body), eventId = 'evt_signed_sub') =>
+    fetch(`http://127.0.0.1:${server.address().port}/regional-subscription`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-razorpay-signature': signature, 'x-razorpay-event-id': eventId },
+      body, signal: AbortSignal.timeout(5000)
+    });
+
+  env.NODE_ENV = 'production';
+  assert.equal((await deliver()).status, 404);
+  env.NODE_ENV = 'staging';
+  assert.equal((await deliver(originalBody, sign(JSON.stringify(event)))).status, 401);
+  assert.equal((await deliver(JSON.stringify({ ...event, account_id: 'acc_Other' }))).status, 403);
+  assert.equal((await deliver(JSON.stringify({ ...event, event: 'subscription.authenticated' }))).status, 200);
+  assert.equal((await deliver(originalBody, sign(originalBody), '')).status, 400);
+  assert.deepEqual(calls, []);
+
+  assert.equal((await deliver()).status, 503);
+  assert.deepEqual(calls, [['record_regional_subscription_charge_receipt', {
+    p_brand: 'regional-qa', p_subscription: subscription.id, p_plan: subscription.plan_id,
+    p_payment: payment.id, p_invoice: invoice.id, p_currency: 'USD', p_total_minor: 2099,
+    p_event: 'evt_signed_sub', p_digest: digest
+  }]]);
+  readUnavailable = false;
+  assert.equal((await deliver(originalBody, sign(originalBody), 'evt_retry')).status, 200);
+  assert.equal(calls[1][1].p_digest, digest);
+  assert.equal((await deliver()).status, 200);
+  assert.equal(providerReads, 2);
+  receiptStatus = 'receipt_conflict';
+  assert.equal((await deliver()).status, 409);
+  assert.equal(providerReads, 2);
+});

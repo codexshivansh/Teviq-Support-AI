@@ -202,6 +202,7 @@ app.get("/health/knowledge/:brandId", async (req, res) => {
 });
 
 app.use("/api/billing-webhook/regional-capture", require("./routes/regionalCaptureWebhook.routes").createRegionalCaptureWebhook());
+app.use("/api/billing-webhook/regional-subscription", require("./routes/regionalSubscriptionWebhook.routes").createRegionalSubscriptionWebhook());
 app.use("/api/billing-webhook", require("./routes/billingWebhook.routes"));
 app.use("/api", require("./routes/checkout.routes"));
 app.use("/api/subscriptions", requireClerkAuth, require("./routes/subscriptions.routes"));
