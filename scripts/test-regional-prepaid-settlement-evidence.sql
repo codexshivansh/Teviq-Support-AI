@@ -69,3 +69,37 @@ begin
     is distinct from 'review' then raise exception 'Duplicate payment across report days matched'; end if;
 end;
 $settlement$;
+
+-- Use the bound USD order from the one-shot dispatch fixture.
+do $usd_settlement$
+declare
+  brand constant text := 'qa-regional-contract-global';
+  quote constant uuid := '12425c05-6d6b-443a-ba44-4482b4c55e31';
+  report_day constant date := '2026-01-12';
+  source_key constant text := encode(sha256(convert_to('rzp_test_Fixture','UTF8')),'hex');
+  at_epoch constant bigint := floor(extract(epoch from clock_timestamp()));
+  result jsonb;
+begin
+  insert into teviq_billing_private.regional_prepaid_checkout_windows values
+    (quote,'user_RegionalContractglobal','paid',to_timestamp(at_epoch-60),to_timestamp(at_epoch-10));
+  if public.record_verified_regional_prepaid_capture(brand,'order_ClaimRecovered','pay_RegionalUSDSettlement',
+    'USD',500,'evt_regional_usd_settlement',repeat('b',64),at_epoch-50,at_epoch-20) is distinct from 'recorded'
+    or public.post_verified_regional_prepaid_capture(quote,brand,'order_ClaimRecovered','pay_RegionalUSDSettlement',
+      'credit-recharge-usd-v1','USD',500) is distinct from 'posted'
+  then raise exception 'USD settlement fixture could not post the signed capture'; end if;
+
+  insert into public.razorpay_test_settlement_reports
+    (source_key_fingerprint,report_day,revision,observed_at,needs_review,entries)
+  values (source_key,report_day,1,clock_timestamp(),false,jsonb_build_array(jsonb_build_object(
+    'entryType','payment','entityId','pay_RegionalUSDSettlement','currency','USD','amountMinor','500',
+    'creditMinor','480','debitMinor','0','feeMinor','20','taxMinor','2','onHold',false,'settled',true,
+    'createdAt',at_epoch-50,'settledAt',at_epoch-15,'settlementId','setl_RegionalUSD',
+    'paymentId',null,'orderId','order_ClaimRecovered'
+  )));
+  result := public.read_regional_prepaid_settlement_evidence(brand,quote,report_day,source_key);
+  if result is distinct from '{
+    "state":"matched","currency":"USD","reportRevision":1,"netMinor":"500","taxMinor":"0",
+    "grossMinor":"500","providerCreditMinor":"480","providerFeeMinor":"20","providerFeeTaxMinor":"2"
+  }'::jsonb then raise exception 'USD settlement amounts were changed or rejected: %',result; end if;
+end;
+$usd_settlement$;
