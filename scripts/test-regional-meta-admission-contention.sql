@@ -14,8 +14,10 @@ declare
   mandate constant text := 'sub_AdmissionNative';
   evidence_status text;
 begin
-  insert into public.brands(id) values(brand);
-  insert into public.client_workspace_owners (owner_user_id,brand_id) values(actor,brand);
+  insert into public.brands(id,brand_name,brand_category,support_language)
+  values(brand,'Regional admission QA','Software','English');
+  insert into public.client_workspace_owners (owner_user_id,brand_id,provisioned_by_user_id)
+  values(actor,brand,actor);
   insert into public.billing_verified_businesses(id) values(business);
   insert into public.billing_verified_business_workspaces(brand_id,business_id) values(brand,business);
   insert into teviq_billing_private.billing_country_policies(country_code,policy_version,currency,approval_reference,effective_at)

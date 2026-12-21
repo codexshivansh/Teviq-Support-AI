@@ -1,5 +1,6 @@
 """Run two real regional admissions against one shared original-currency cap."""
 
+from argparse import ArgumentParser
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import re
@@ -12,6 +13,9 @@ from time import monotonic, sleep
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / 'supabase' / 'migrations'
 BIN = Path(os.environ.get('TEVIQ_PG_BIN', '/opt/homebrew/opt/postgresql@17/bin'))
+parser = ArgumentParser()
+parser.add_argument('--settlement', action='store_true', help='run only the native regional receipt settlement fixture')
+args = parser.parse_args()
 
 
 def command(executable, *args, source=None, timeout=25):
@@ -36,7 +40,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             return next(MIGRATIONS.glob(version + '_*.sql')).read_text()
 
         sql("""create role anon; create role authenticated; create role service_role;
-          create table public.brands(id text primary key, is_active boolean not null default true);""")
+          create table public.brands(id text primary key, is_active boolean not null default true,
+            brand_name text not null, brand_category text not null, support_language text not null);""")
         # Reuse the real legacy subscription and evidence schema loaded by the
         # lifecycle test. Optional platform/team tables beyond role resolution
         # are unrelated to this native fixture.
@@ -44,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         beginning = baseline.split('for(const name of [')[1].split('20261207193544_verified_business_trial_lifetime_guard.sql')[0]
         setup = [(MIGRATIONS / name).read_text() for name in re.findall(r"'([0-9][^']+\.sql)'", beginning)]
         setup += [migration(version) for version in ('20261207193544', '0076', '0024', '0026', '0028', '0030')]
+        setup.append('alter table public.client_workspace_owners add column provisioned_by_user_id text;')
         team = migration('20261218162622')
         setup.append(team.split('create function public.list_workspace_team_access')[0])
         setup.append("alter table public.channel_message_inbox add column reply_operation_id uuid default gen_random_uuid();")
@@ -55,8 +61,16 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261221155629','20261221160224','20261221163345','20261221164318',
             '20261221164324','20261221165346','20261221165612'
         )]
+        if args.settlement:
+            setup += [migration(version) for version in ('20261217184200', '20261221170220', '20261221170905',
+                                                        '20261221171832', '20261221172125')]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
+        if args.settlement:
+            sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())
+            print('PASS regional Groq receipt settlement: exact split, verified zero, unknown and adjustment holds, replay')
+            raise SystemExit(0)
+
         attempt = "select teviq_billing_private.admit_regional_meta_prepaid_grace"
         first = (attempt + "('beef0000-0000-4000-8000-000000000001','regional-admission-native','USD','whatsapp',"
                  "'fixture',7000,20000,1,'beef0000-0000-4000-8000-000000000011','beef0000-0000-4000-8000-000000000021');")

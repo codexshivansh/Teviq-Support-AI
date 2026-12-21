@@ -8,6 +8,8 @@ declare
   inbox bigint;
   lease timestamptz;
   claimed jsonb;
+  safety_before timestamptz;
+  paid_cap_before timestamptz;
   attempt uuid;
   paid_cycle teviq_billing_private.regional_paid_cycles%rowtype;
   admitted_day date;
@@ -58,9 +60,16 @@ begin
   then raise exception 'A newly tightened daily token limit allowed dispatch or persisted a claim'; end if;
   update public.ai_trial_limits set max_tokens_per_day=daily_tokens where brand_id=brand;
   -- Both limits are exactly consumed, including the existing reservation.
+  select (usage.usage_day+1)::timestamp at time zone 'Asia/Kolkata',
+    (((admission.admitted_at at time zone policy.business_timezone)::date+1)::timestamp at time zone policy.business_timezone)
+    into strict safety_before,paid_cap_before
+    from teviq_billing_private.regional_funded_admissions admission
+    join public.ai_usage_events usage on usage.id=admission.reservation_id
+    join teviq_billing_private.regional_paid_usage_cap_policies policy on policy.request_id=admission.cap_policy_request_id
+    where admission.reservation_id=reservation and policy.daily_cap_subminor is not null;
   claimed := teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,worker);
   if claimed->>'status' is distinct from 'claimed' or claimed->>'dispatchId' is null
-    or claimed->>'dispatchBefore' is null or (claimed->>'dispatchBefore')::timestamptz>lease
+    or claimed->>'dispatchBefore' is null or (claimed->>'dispatchBefore')::timestamptz>least(lease,safety_before,paid_cap_before)
     or teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,worker)
       is distinct from '{"status":"recover_only"}'::jsonb
     or teviq_billing_private.claim_regional_groq_dispatch(brand,reservation,gen_random_uuid())
