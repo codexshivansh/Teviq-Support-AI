@@ -103,6 +103,7 @@ async function main() {
   const refundId = "19dfe492-4554-465f-85fb-e2c5c711b8ce";
   const refundGrantId = "20dfe492-4554-465f-85fb-e2c5c711b8ce";
   const refundExpiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+  const futureScopeExpiry = new Date(Date.now() + 60 * 60_000).toISOString();
   let refundAllowed = false;
   let refundTargetMissing = false;
   let addressStatus = "verified";
@@ -254,11 +255,20 @@ async function main() {
         } : null };
       }
       if (name === "read_platform_wallet_ledger") {
-        if (!["assigned", "inconsistent"].includes(args.p_brand_id)) return { data: null };
+        if (!["assigned", "inconsistent", "credit-ledger", "credit-ledger-invalid", "credit-ledger-expired"]
+          .includes(args.p_brand_id)) return { data: null };
+        const credit = args.p_brand_id.startsWith("credit-ledger") ? {
+          scopeExpiresAt: args.p_brand_id === "credit-ledger-expired" ? "2000-01-01T00:00:00Z" : futureScopeExpiry,
+          purchasedCredit: {
+            purchasedUnits: "9007199254740999", refundedUnits: "1",
+            usedUnits: args.p_brand_id === "credit-ledger-invalid" ? "1" : "2",
+            availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1", rawReceipt: "fixture-secret"
+          }
+        } : {};
         return { data: { brandId: args.p_brand_id, currency: "INR", availableSubpaise: "9007199254740993",
           reservedSubpaise: args.p_brand_id === "inconsistent" ? "-1" : "233001",
           depositsSubpaise: "10009007199254740995", usageSubpaise: "-260009", refundsSubpaise: "-81001",
-          correctionsSubpaise: "55006", reference: "fixture-secret" } };
+          correctionsSubpaise: "55006", reference: "fixture-secret", ...credit } };
       }
       if (name === "read_platform_funded_usage_review") {
         if (args.p_brand_id === "inconsistent") return { data: [{ id: "bad" }] };
@@ -621,6 +631,17 @@ async function main() {
     });
     assert.equal((await fetch(`${base}/workspaces/unassigned/wallet-ledger`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/inconsistent/wallet-ledger`)).status, 503);
+    const creditLedger = await fetch(`${base}/workspaces/credit-ledger/wallet-ledger`);
+    assert.equal(creditLedger.status, 200);
+    assert.equal(creditLedger.headers.get("cache-control"), "private, no-store");
+    const creditLedgerBody = await creditLedger.json();
+    assert.equal(creditLedgerBody.scopeExpiresAt, futureScopeExpiry);
+    assert.deepEqual(creditLedgerBody.purchasedCredit, {
+      purchasedUnits: "9007199254740999", refundedUnits: "1", usedUnits: "2",
+      availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1"
+    });
+    assert.equal((await fetch(`${base}/workspaces/credit-ledger-invalid/wallet-ledger`)).status, 503);
+    assert.equal((await fetch(`${base}/workspaces/credit-ledger-expired/wallet-ledger`)).status, 403);
     const fundedReviewUrl = `${base}/workspaces/assigned/funded-usage-review`;
     for (const role of ["cofounder_admin", "technical_admin", "operations_manager", "support_staff"]) {
       httpRole = role;

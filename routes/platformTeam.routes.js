@@ -18,6 +18,8 @@ const subscriptionSupportStates = new Set([
 const shopifyConnectionStates = new Set(["active", "disconnected", "error"]);
 const workspaceReadPermissions = new Set(["inbox_review", "onboarding", "subscription_support", "support_activity", "subscription_finance", "assistant_settings"]);
 const unsignedAmountPattern = /^(0|[1-9][0-9]{0,18})$/;
+const purchasedCreditFields = ["purchasedUnits", "refundedUnits", "usedUnits", "availableUnits", "reviewUnits", "heldUnits"];
+const unsignedCreditUnitsPattern = /^(0|[1-9][0-9]{0,37})$/;
 const signedAmountPattern = /^(0|-?[1-9][0-9]{0,18})$/;
 
 const settlementFields = ["creditMinor", "debitMinor", "feeMinor", "taxMinor"];
@@ -562,8 +564,26 @@ function createPlatformTeamRouter({
             typeof value === "string" && /^(0|-?[1-9][0-9]{0,37})$/.test(value))) {
         return res.status(503).json({ error: "platform_access_unavailable" });
       }
-      return res.json({ brandId, currency, availableSubpaise, reservedSubpaise, depositsSubpaise,
-        usageSubpaise, refundsSubpaise, correctionsSubpaise });
+      const summary = { brandId, currency, availableSubpaise, reservedSubpaise, depositsSubpaise,
+        usageSubpaise, refundsSubpaise, correctionsSubpaise };
+      if (data.purchasedCredit === undefined) return res.json(summary);
+      const { purchasedCredit, scopeExpiresAt } = data;
+      if (typeof scopeExpiresAt !== "string" || !Number.isFinite(Date.parse(scopeExpiresAt)) ||
+          !purchasedCreditFields.every(field => typeof purchasedCredit?.[field] === "string" &&
+            unsignedCreditUnitsPattern.test(purchasedCredit[field]))) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      if (Date.parse(scopeExpiresAt) <= Date.now()) {
+        return res.status(403).json({ error: "platform_access_denied" });
+      }
+      const { purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits } = purchasedCredit;
+      if (BigInt(purchasedUnits) - BigInt(refundedUnits) - BigInt(usedUnits) !==
+          BigInt(availableUnits) + BigInt(reviewUnits) + BigInt(heldUnits)) {
+        return res.status(503).json({ error: "platform_access_unavailable" });
+      }
+      return res.json({ ...summary, scopeExpiresAt, purchasedCredit: {
+        purchasedUnits, refundedUnits, usedUnits, availableUnits, reviewUnits, heldUnits
+      } });
     } catch {
       return res.status(503).json({ error: "platform_access_unavailable" });
     }
