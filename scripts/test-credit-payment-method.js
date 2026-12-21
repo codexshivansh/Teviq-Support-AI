@@ -41,8 +41,9 @@ const merchant={entity:'methods',upi:true,recurring:{
  card:{credit:['Visa']},emandate:{HDFC:{auth_types:['netbanking'],name:'private-issuer-name'}}
 }};
 const initialRemote={
- id:initial.provider_subscription_id,plan_id:initial.provider_plan_id,quantity:1,start_at:due/1000,
+ id:initial.provider_subscription_id,entity:'subscription',plan_id:initial.provider_plan_id,quantity:1,start_at:due/1000,
  status:'active',payment_method:'card',has_scheduled_changes:false,customer_id:'private-customer',
+ current_start:due/1000,current_end:later/1000,charge_at:later/1000,ended_at:null,paid_count:1,remaining_count:11,
  short_url:'https://rzp.io/rzp/CreditRecovery'
 };
 let subscription,ledger,activatedReplacement,openReplacement,currentOwner,remote,invoice,payment,methods,providerGate,history,providerReads;
@@ -108,6 +109,7 @@ const gateway={
  async invoices(id){providerReads.push(['invoice_history',id]);return {complete:true,items:history};}
 };
 billing.dependencies=()=>({db,gateway});
+const {readCreditDebitSchedule}=require('../services/creditPaymentMethod.service');
 Object.assign(process.env,{
  NODE_ENV:'staging',BILLING_TEST_ENABLED:'true',CREDIT_BILLING_OFFER_TEST_ENABLED:'true',
  WORKSPACE_TEAM_STAGING_ENABLED:'true',CREDIT_SUBSCRIPTION_TEST_ENABLED:'true',CREDIT_SUBSCRIPTION_TEST_BRAND:brand,
@@ -128,23 +130,81 @@ async function main(){
  const read=(actor=owner,workspace=brand,checkout=false,demo=false)=>fetch(base+workspace+'/credit-payment-method'+(checkout?'/card-checkout':''),{
   method:checkout?'POST':'GET',headers:{'x-test-user':actor,...(demo?{'x-test-demo':'true'}:{})},signal:AbortSignal.timeout(5000)
  });
+ const loadSchedule=(actor=owner,workspace=brand)=>fetch(base+workspace+'/credit-debit-schedule',{
+  headers:{'x-test-user':actor},signal:AbortSignal.timeout(5000)
+ });
+ const target={brandId:brand,userId:owner};
+ const renewal={nextDebit:{kind:'renewal',at:iso(later)}};
  try{
   process.env.CREDIT_BILLING_OFFER_TEST_ENABLED='false';
   assert.equal((await read()).status,503);
+  assert.equal((await loadSchedule()).status,503);
   process.env.CREDIT_BILLING_OFFER_TEST_ENABLED='true';
   assert.equal((await read(member)).status,403);
   assert.equal((await read(owner,'different-workspace')).status,403);
   assert.equal((await read(owner,brand,false,true)).status,403);
+  assert.equal((await loadSchedule(member)).status,403);
+  assert.equal((await loadSchedule(owner,'different-workspace')).status,403);
   assert.equal(providerReads.length,0);
 
+  const schedule=await loadSchedule();
+  assert.equal(schedule.status,200);
+  assert.equal(schedule.headers.get('cache-control'),'private, no-store');
+  assert.deepEqual(await schedule.json(),renewal);
+  assert.deepEqual(providerReads,[['subscription',initial.provider_subscription_id]]);
   const summary=await read();
   assert.equal(summary.status,200);
   assert.equal(summary.headers.get('cache-control'),'private, no-store');
   assert.deepEqual(await summary.json(),{status:'active',method:'card',lastPayment:{method:'card',paidAt:iso(due),
-   last4:'0291',network:'Visa'},supportedMethods:['card','emandate'],managedByOtherOwner:false,recoveryUrl:null,canChangeCard:true});
+   last4:'0291',network:'Visa'},...renewal,supportedMethods:['card','emandate'],managedByOtherOwner:false,recoveryUrl:null,canChangeCard:true});
   const checkout=await read(owner,brand,true);
   assert.equal(checkout.headers.get('cache-control'),'private, no-store');
   assert.deepEqual(await checkout.json(),{keyId:'rzp_test_Fixture',subscriptionId:initial.provider_subscription_id});
+
+  for(const changed of [
+   {charge_at:due/1000}, {charge_at:(later+1000)/1000}, {charge_at:String(later/1000)},
+   {current_end:(later-1000)/1000}, {current_start:later/1000}, {current_end:String(later/1000)}, {has_scheduled_changes:true},
+   {ended_at:now/1000}, {remaining_count:0}, {paid_count:0}, {status:'paused'}
+  ]){
+   reset();
+   Object.assign(remote,changed);
+   assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  }
+  for(const changed of [
+   {cancel_requested_at:iso(now)}, {cancelled_at:iso(now)}, {retry_required:true},
+   {review_required:true}, {renewal_charge_review_required:true}, {subscription_refund_review_required:true},
+   {paid_until:iso(later+1000)}
+  ]){
+   reset();
+   Object.assign(subscription,changed);
+   assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  }
+  reset();
+  ledger=[];
+  assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  ledger=[{...row,period_end:iso(later+1000)}];
+  assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  reset();
+  openReplacement={id:'replacement',subscription_id:subscription.id,activated_at:null,closed_at:null};
+  assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  assert.equal((await (await read()).json()).nextDebit,null);
+  reset();
+  assert.deepEqual(await readCreditDebitSchedule(target,{db,gateway:{...gateway,keyId:'rzp_live_Fixture'}}),{nextDebit:null});
+  assert.equal(providerReads.length,0);
+
+  reset();
+  const first=now+72*3600000;
+  subscription={...subscription,provider_status:'authenticated',provider_start_at:iso(first),trial_ends_at:iso(first),
+   paid_until:null,access_started_at:iso(now)};
+  remote={...remote,status:'authenticated',start_at:first/1000,charge_at:first/1000,
+   current_start:null,current_end:null,paid_count:0};
+  ledger=[];
+  const firstDebit={kind:'first_charge',at:iso(first)};
+  assert.deepEqual(await (await loadSchedule()).json(),{nextDebit:firstDebit});
+  assert.deepEqual((await (await read()).json()).nextDebit,firstDebit);
+  subscription.access_started_at=iso(now+1000);
+  assert.deepEqual(await readCreditDebitSchedule(target),{nextDebit:null});
+  reset();
 
   for(const mismatch of [
    {...paid,invoice_id:'inv_Other'}, {...paid,order_id:'order_Other'}, {...paid,amount:99901},
@@ -179,6 +239,10 @@ async function main(){
   assert.equal(previousPayer.managedByOtherOwner,true);
   assert.equal(previousPayer.method,null);
   assert.equal(previousPayer.lastPayment,null);
+  assert.equal(previousPayer.nextDebit,null);
+  providerReads=[];
+  assert.deepEqual(await (await loadSchedule('successor')).json(),{nextDebit:null});
+  assert.equal(providerReads.length,0);
   assert.equal((await read('successor',brand,true)).status,409);
   activatedReplacement={id:'activated',subscription_id:subscription.id,provider_subscription_id:subscription.provider_subscription_id,
    activated_at:iso(due),closed_at:null,consenting_user_id:'successor'};
@@ -230,6 +294,23 @@ async function main(){
    assert.equal(rejected.status,change==='owner'?403:409);
    assert.doesNotMatch(await rejected.text(),/rzp_test|0291|sub_CreditFixture/);
   }
+  for(const change of ['owner','replacement','cancellation']){
+   reset();
+   providerGate={entered:Promise.withResolvers(),release:Promise.withResolvers()};
+   const request=loadSchedule();
+   try{
+    await Promise.race([providerGate.entered.promise,request.then(result=>{
+     throw new Error('Schedule request ended before the provider lookup: '+result.status);
+    })]);
+    if(change==='owner')currentOwner='successor';
+    if(change==='replacement')openReplacement={id:'replacement',subscription_id:subscription.id,activated_at:null,closed_at:null};
+    if(change==='cancellation')subscription.cancel_requested_at=iso(now);
+   }finally{providerGate.release.resolve();}
+   const response=await request;
+   assert.equal(response.status,{owner:403,replacement:200,cancellation:409}[change]);
+   if(change==='replacement')assert.deepEqual(await response.json(),{nextDebit:null});
+   else assert.doesNotMatch(await response.text(),/sub_CreditFixture|nextDebit/);
+  }
  }finally{
   server.closeAllConnections();
   await new Promise(resolve=>server.close(resolve));
@@ -247,7 +328,7 @@ async function main(){
  assert.equal(calls[1].method,'GET');
  assert.equal(new URL(calls[1].url).searchParams.get('expand[]'),'card');
  assert.throws(()=>stub.paymentWithCard('pay_Fixture?secret=wrong'),/invalid_payment/);
- console.log('PASS owner- and payer-scoped payment details, masking, Razorpay recovery, exact staged card checkout and stale state denial');
+ console.log('PASS owner- and payer-scoped payment details, verified debit schedule, Razorpay recovery, staged card checkout and stale state denial');
 }
 
 main().catch(error=>{console.error(error);process.exitCode=1;});
