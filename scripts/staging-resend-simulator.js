@@ -14,14 +14,18 @@ const subjectId = /^user_[A-Za-z0-9]+$/;
 async function main() {
   const { values } = parseArgs({ options: {
     action: { type: 'string', default: 'inspect' },
+    kind: { type: 'string' },
     outcome: { type: 'string' },
     run: { type: 'string' },
     'ca-file': { type: 'string' }
   } });
-  const { action, outcome, run } = values;
+  const { action, kind, outcome, run } = values;
   if (!['inspect', 'prepare', 'verify', 'cleanup'].includes(action) ||
       !['delivered', 'bounced'].includes(outcome) || !/^[a-f0-9]{12}$/.test(run || '') || !values['ca-file']) {
     throw new Error('Supply --action, --outcome delivered or bounced, --run with 12 hex characters, and --ca-file.');
+  }
+  if (kind !== undefined && (action !== 'verify' || !['wallet', 'member'].includes(kind))) {
+    throw new Error('--kind wallet or member is available only with --action verify.');
   }
   const env = parse(readFileSync(join(__dirname, '../.env.staging')));
   const connection = stagingConnection(env);
@@ -65,12 +69,18 @@ async function main() {
           and s.provider_subscription_id is null and s.paid_until is null,
         'user',c.owner_user_id,
         'wallet',(select jsonb_agg(jsonb_build_object('id',a.id,'status',j.status,
-          'attempts',j.attempt_count,'reason',j.last_error,'lease',j.lease_until))
+          'attempts',j.attempt_count,'reason',j.last_error,'lease',j.lease_until,
+          'matchingReceipts',(select count(*) from public.ai_wallet_alert_delivery_events e
+            where e.alert_id=j.alert_id and e.provider_email_id=j.provider_email_id
+              and e.event_type='${outcome}' and j.delivery_recipient='${recipient}')))
           from public.ai_wallet_usage_alerts a join public.ai_wallet_alert_emails j on j.alert_id=a.id
           where a.brand_id=b.id and j.brand_id=b.id),
         'member',(select jsonb_agg(jsonb_build_object('id',event_id,'status',state,'attempts',attempts,
-          'expectedRecipient',recipient_user_id=c.owner_user_id,'lease',lease_until))
-          from public.workspace_member_email_outbox where brand_id=b.id)
+          'expectedRecipient',recipient_user_id=c.owner_user_id,'lease',lease_until,
+          'matchingReceipts',(select count(*) from public.workspace_member_email_delivery_events e
+            where e.outbox_event_id=j.event_id and e.provider_email_id=j.provider_id
+              and e.event_type='${outcome}' and j.delivery_recipient='${recipient}')))
+          from public.workspace_member_email_outbox j where j.brand_id=b.id)
       )
       from public.brands b left join public.client_workspace_owners c on c.brand_id=b.id
       left join public.billing_subscriptions s on s.brand_id=b.id where b.id='${brand}';
@@ -125,8 +135,16 @@ async function main() {
 
   if (action === 'verify') {
     if (!fixture) throw new Error('Prepare the exact staging email fixture first.');
-    const results = await Promise.all([['wallet', fixture.wallet[0]], ['member', fixture.member[0]]]
-      .map(([kind, row]) => checkStagingEmailDelivery({ env, kind, brandId: brand, eventId: row.id, expected: outcome })));
+    const kinds = kind ? [kind] : ['wallet', 'member'];
+    const results = await Promise.all(kinds.map(async emailKind => {
+      const row = fixture[emailKind][0];
+      const result = await checkStagingEmailDelivery({
+        env, kind: emailKind, brandId: brand, eventId: row.id, expected: outcome
+      });
+      assert.equal(row.matchingReceipts, 1, `Expected exactly one bound ${emailKind} ${outcome} receipt.`);
+      assert.equal(result.attempts, 1, `Expected exactly one ${emailKind} send attempt.`);
+      return { ...result, matchingReceipts: row.matchingReceipts };
+    }));
     console.log(JSON.stringify({ brand, recipient, results }, null, 2));
     return;
   }
