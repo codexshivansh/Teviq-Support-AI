@@ -3,7 +3,7 @@ const { test } = require('node:test');
 const billing = require('../services/subscriptionBilling.service');
 const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer,
   quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit,
-  verifyRegionalCreditProviderPlan } = require('../services/creditBillingCatalog.service');
+  verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot } = require('../services/creditBillingCatalog.service');
 
 const brandId = 'credit-qa';
 const userId = 'credit-owner';
@@ -180,6 +180,69 @@ test('read-back denies unavailable, malformed and aliased regional mappings with
   for (const mapping of [{}, null, { [version]: ['plan_A'] }, { [version]: 'plan_A', [creditSubscriptionPlan.id]: 'plan_A' }]) {
     await assert.rejects(verifyRegionalCreditProviderPlan(shouldNotRead, mapping, 'international'), /credit_plan_not_configured/);
   }
+});
+
+test('the regional contract snapshot binds reviewed policy and exact verified Test Mode terms', async () => {
+  const fixtures = [
+    ['india', 'INR', 'india-billing-country-v1', 'credit-subscription-inr-v2', 'plan_India', 'v2', 99_900],
+    ['international', 'USD', 'qa-international-policy-v1', 'credit-subscription-usd-v1', 'plan_Dollars', 'v1', 1_999]
+  ];
+  for (const [market, currency, policyVersion, commercialVersion, providerPlanId, providerVersion, amountMinor] of fixtures) {
+    const reads = [];
+    const item = { name: `Teviq AI Credits ${currency} ${providerVersion} (Test)`, amount: amountMinor, currency };
+    const gateway = { keyId: flags.RAZORPAY_KEY_ID, async plan(id) {
+      reads.push(id);
+      return { id, entity: 'plan', period: 'monthly', interval: 1, privateProviderField: 'fixture', item };
+    } };
+    const snapshot = await buildRegionalCreditSubscriptionSnapshot({
+      marketProjection: { market, currency, policyVersion }, env: flags, gateway, mappings: { [commercialVersion]: providerPlanId }
+    });
+    assert.deepEqual(snapshot, {
+      market, policyVersion, commercialVersion, amountMinor, currency, monthlyCredits: 1_000,
+      channels: ['widget', 'whatsapp', 'instagram'], interval: 'month', intervalCount: 1, providerPlanId
+    });
+    assert.ok(Object.isFrozen(snapshot) && Object.isFrozen(snapshot.channels));
+    assert.deepEqual(reads, [providerPlanId]);
+  }
+});
+
+test('snapshot fails closed on unreviewed projection or unsafe environment before provider work', async () => {
+  const version = 'credit-subscription-inr-v2';
+  const reviewed = { market: 'india', currency: 'INR', policyVersion: 'india-billing-country-v1' };
+  const gateway = { keyId: flags.RAZORPAY_KEY_ID, plan: async () => assert.fail('The provider was contacted for an invalid snapshot') };
+  const inputs = { marketProjection: reviewed, env: flags, gateway, mappings: { [version]: 'plan_India' } };
+  for (const marketProjection of [null, [reviewed], Object.create(reviewed), { ...reviewed, actor: 'fixture' },
+    { ...reviewed, market: 'international' }, { ...reviewed, currency: 'USD' },
+    { ...reviewed, policyVersion: 'unknown-india-policy' }, { ...reviewed, policyVersion: 'wrong policy' },
+    { ...reviewed, policyVersion: null }, { market: 'india', currency: 'INR' }]) {
+    await assert.rejects(buildRegionalCreditSubscriptionSnapshot({ ...inputs, marketProjection }), /reviewed_billing_market_unavailable/);
+  }
+  for (const env of [{ ...flags, NODE_ENV: 'production' }, { ...flags, BILLING_TEST_ENABLED: 'false' },
+    { ...flags, NODE_ENV: 'test' }, { ...flags, SUPABASE_URL: flags.PRODUCTION_SUPABASE_URL },
+    { ...flags, SUPABASE_URL: 'https://other.supabase.co', ISOLATED_TEST_SUPABASE_URL: 'https://other.supabase.co' },
+    { ...flags, RAZORPAY_KEY_ID: 'rzp_live_Fixture' }, { ...flags, RAZORPAY_KEY_ID: 'rzp_test_Different' }]) {
+    await assert.rejects(buildRegionalCreditSubscriptionSnapshot({ ...inputs, env }), /isolated_staging_test_mode_required/);
+  }
+  const aliases = { [version]: 'plan_India', [creditSubscriptionPlan.id]: 'plan_India' };
+  for (const mappings of [{}, Object.create(inputs.mappings), aliases]) {
+    await assert.rejects(buildRegionalCreditSubscriptionSnapshot({ ...inputs, mappings }), /credit_plan_not_configured/);
+  }
+});
+
+test('an incorrectly priced Test Mode plan cannot produce a contract snapshot', async () => {
+  let reads = 0;
+  await assert.rejects(buildRegionalCreditSubscriptionSnapshot({
+    marketProjection: { market: 'international', currency: 'USD', policyVersion: 'qa-policy-v1' },
+    env: flags, mappings: { 'credit-subscription-usd-v1': 'plan_Dollars' }, gateway: {
+      keyId: flags.RAZORPAY_KEY_ID,
+      async plan(id) {
+        reads++;
+        return { id, entity: 'plan', period: 'monthly', interval: 1,
+          item: { name: 'Teviq AI Credits USD v1 (Test)', amount: 999, currency: 'USD' } };
+      }
+    }
+  }), /credit_plan_terms_mismatch/);
+  assert.equal(reads, 1);
 });
 
 test('eligibility and explicit credit consent precede provider work', async t => {

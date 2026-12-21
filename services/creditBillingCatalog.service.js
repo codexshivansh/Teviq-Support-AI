@@ -163,6 +163,46 @@ async function verifyRegionalCreditProviderPlan(gateway, mappings, market) {
   return { version, providerPlanId, amountMinor, currency, period: plan.period, interval: plan.interval };
 }
 
+// marketProjection comes from the service-only reviewed workspace market RPC.
+// Checkout must recheck the exact binding in its transaction before using these terms.
+async function buildRegionalCreditSubscriptionSnapshot({ marketProjection, gateway, mappings, env = process.env } = {}) {
+  if (!marketProjection || Object.getPrototypeOf(marketProjection) !== Object.prototype ||
+      Object.keys(marketProjection).length !== 3 ||
+      !['market', 'currency', 'policyVersion'].every(key => Object.hasOwn(marketProjection, key))) {
+    throw new Error('reviewed_billing_market_unavailable');
+  }
+  const { market, currency, policyVersion } = marketProjection;
+  const offer = getRegionalCreditOffer(market);
+  if (!offer || currency !== offer.subscription.currency ||
+      typeof policyVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(policyVersion) ||
+      (market === 'india' && policyVersion !== 'india-billing-country-v1')) {
+    throw new Error('reviewed_billing_market_unavailable');
+  }
+  const keyId = env?.RAZORPAY_KEY_ID;
+  if (env?.NODE_ENV !== 'staging' || env.BILLING_TEST_ENABLED !== 'true' ||
+      !isBillingTestDatabaseConfigured(env) || new URL(env.SUPABASE_URL).origin !== stagingDatabase ||
+      typeof keyId !== 'string' || !/^rzp_test_[A-Za-z0-9]+$/.test(keyId) ||
+      gateway?.keyId !== keyId || typeof gateway.plan !== 'function') {
+    throw new Error('isolated_staging_test_mode_required');
+  }
+  if (!mappings || Object.getPrototypeOf(mappings) !== Object.prototype ||
+      !Object.hasOwn(mappings, offer.subscription.version)) throw new Error('credit_plan_not_configured');
+
+  const plan = await verifyRegionalCreditProviderPlan(gateway, mappings, market);
+  return Object.freeze({
+    market,
+    policyVersion,
+    commercialVersion: plan.version,
+    amountMinor: plan.amountMinor,
+    currency: plan.currency,
+    monthlyCredits: offer.subscription.monthlyCredits,
+    channels: offer.subscription.channels,
+    interval: offer.subscription.interval,
+    intervalCount: plan.interval,
+    providerPlanId: plan.providerPlanId
+  });
+}
+
 function creditOfferPreview(env) {
   if (!creditOfferEnabled(env)) {
     return null;
@@ -184,4 +224,4 @@ function creditOfferPreview(env) {
 
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
-  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan };
+  getRegionalCreditOffer, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot };
