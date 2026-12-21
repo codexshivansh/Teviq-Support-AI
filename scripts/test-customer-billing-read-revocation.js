@@ -25,6 +25,10 @@ const renewal = {
   id: 'replacement', provider_status: 'created', provider_subscription_id: 'sub_replacement',
   scheduled_start_at: period.period_end, plan_version: 'starter-test-v1', provider_plan_id: 'plan_fixture'
 };
+const regionalPayment = {
+  currency: 'USD', netMinor: 1999, taxMinor: 100, totalMinor: 2099,
+  periodStart: '2026-11-21T12:00:00.000Z', periodEnd: '2026-12-21T12:00:00.000Z', paidAt: '2026-11-21T12:00:00.000Z'
+};
 const recharge = {
   id: '22c5d9b1-8ebb-4a60-b839-27d8d2caeedf', brand_id: 'fixture', owner_user_id: 'payer',
   provider_order_id: 'order_fixture', status: 'order_created', currency: 'INR',
@@ -115,6 +119,13 @@ const db = {
       data: args.p_brand_id === 'fixture' && args.p_user_id === workspaceOwner ? 'owner' : null,
       error: roleError
     });
+    if (name === 'read_owner_regional_payment_evidence') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
+      return read(name, {
+        payments: [{ ...regionalPayment, providerInvoiceId: 'private', receiptDigest: 'private' }],
+        hasOlderPayments: false, providerAccount: 'private'
+      });
+    }
     if (name === 'read_wallet_summary_snapshot') {
       assert.deepEqual(args,{p_brand:'fixture',p_actor:workspaceOwner,p_team_scope:true});
       return read(name,{balance:{availableSubpaise:'125000000',reservedSubpaise:'0'}});
@@ -733,6 +744,41 @@ walletRecharge.dependencies = () => ({
     assert.deepEqual(renewalClaims, ['successor']);
     assert.deepEqual(renewalCreates, ['successor']);
     console.log('PASS successor renewal start, atomic authority, private denial after in-flight revocation and one provider create.');
+
+    Object.assign(process.env, {
+      NODE_ENV: 'staging', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+      SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      ISOLATED_TEST_SUPABASE_URL: 'https://eqhuiejxacgjmgrbubgw.supabase.co',
+      PRODUCTION_SUPABASE_URL: 'https://apiqffvbwumuwgiutexr.supabase.co',
+      REGIONAL_PAID_HISTORY_TEST_BRAND: 'fixture', REGIONAL_PAID_HISTORY_TEST_ENABLED: 'false'
+    });
+    const regionalHistory = (actor, query = '') => fetch(url + '/subscriptions/fixture/regional-payment-evidence' + query, {
+      headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.118' }, signal: AbortSignal.timeout(5000)
+    });
+    assert.equal((await regionalHistory('successor')).status, 404);
+    process.env.REGIONAL_PAID_HISTORY_TEST_ENABLED = 'true';
+    assert.equal((await regionalHistory('payer')).status, 403);
+    assert.equal((await regionalHistory('successor', '?currency=INR')).status, 400);
+    const evidence = await regionalHistory('successor');
+    assert.equal(evidence.status, 200);
+    assert.equal(evidence.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await evidence.json(), { payments: [regionalPayment], hasOlderPayments: false });
+    pendingRead = { name: 'read_owner_regional_payment_evidence', entered: Promise.withResolvers(), release: Promise.withResolvers() };
+    const regionalInFlight = regionalHistory('successor');
+    try {
+      await Promise.race([pendingRead.entered.promise, regionalInFlight.then(response => {
+        throw new Error(`Regional history returned HTTP ${response.status} before the controlled snapshot.`);
+      })]);
+      workspaceOwner = 'payer';
+      pendingRead.release.resolve();
+      const revoked = await regionalInFlight;
+      assert.equal(revoked.status, 403);
+      assert.deepEqual(await revoked.json(), { error: 'workspace_access_denied' });
+    } finally {
+      pendingRead.release.resolve();
+      pendingRead = null;
+    }
+    console.log('PASS regional payment evidence is owner-scoped, original-currency, private and redacted on in-flight revocation.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));

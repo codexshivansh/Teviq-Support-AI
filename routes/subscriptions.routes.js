@@ -1,4 +1,5 @@
 const router=require('express').Router();
+const {createClient}=require('@supabase/supabase-js');
 const rateLimit=require('express-rate-limit');
 const {isWorkspaceTeamMode,requireWorkspacePermission}=require('../middleware/workspacePermission.middleware');
 const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/subscriptionOwnerRead.service');
@@ -64,6 +65,37 @@ router.get('/:brandId/plans',ownerBillingRead(async({db},owner)=>{
 router.get('/:brandId/owner-access',(_req,res)=>{
  if(!isWorkspaceTeamMode())return res.sendStatus(404);
  return res.status(204).end();
+});
+router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const {brandId}=req.params;
+ const env=process.env;
+ if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||env.REGIONAL_PAID_HISTORY_TEST_ENABLED!=='true'||
+   brandId==='teviq'||env.REGIONAL_PAID_HISTORY_TEST_BRAND!==brandId)return res.sendStatus(404);
+ if(Object.keys(req.query).length)return res.sendStatus(400);
+ try{
+  const db=createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY);
+  const owner={brandId,userId:req.auth.userId};
+  const history=await service.result(db.rpc('read_owner_regional_payment_evidence',{p_brand:brandId,p_actor:owner.userId}));
+  await assertCurrentBillingOwner(db,owner);
+  if(history===null)return res.status(403).json({error:'workspace_access_denied'});
+  if(!Array.isArray(history?.payments)||history.payments.length>25||typeof history.hasOlderPayments!=='boolean'||
+    (history.hasOlderPayments&&history.payments.length!==25))throw new Error('invalid_regional_payment_evidence');
+
+  const payments=history.payments.map(row=>{
+   const {currency,netMinor,taxMinor,totalMinor,periodStart,periodEnd,paidAt}=row;
+   const [start,end,paid]=[periodStart,periodEnd,paidAt].map(Date.parse);
+   if(!['INR','USD'].includes(currency)||![netMinor,taxMinor,totalMinor].every(Number.isSafeInteger)||
+     netMinor<=0||taxMinor<0||totalMinor!==netMinor+taxMinor||
+     ![periodStart,periodEnd,paidAt].every(value=>typeof value==='string')||
+     !(start<=paid&&paid<end))throw new Error('invalid_regional_payment_evidence');
+   return {currency,netMinor,taxMinor,totalMinor,periodStart,periodEnd,paidAt};
+  });
+  return res.json({payments,hasOlderPayments:history.hasOlderPayments});
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_payment_evidence_unavailable'});
+ }
 });
 router.post('/:brandId/regional-checkout/reservation',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
