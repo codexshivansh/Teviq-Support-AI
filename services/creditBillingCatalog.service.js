@@ -35,28 +35,74 @@ const rechargePrice = Object.freeze({
   recommendedQuantity: 1_000
 });
 
+function regionalOffer(market, currency, subscriptionVersion, monthlyAmountMinor, rechargeVersion, rechargeAmountMinor) {
+  return Object.freeze({
+    market,
+    includedConversationEstimate: 150,
+    subscription: Object.freeze({
+      ...subscription,
+      productId: 'teviq',
+      version: subscriptionVersion,
+      currency,
+      amountMinor: monthlyAmountMinor
+    }),
+    recharge: Object.freeze({
+      version: rechargeVersion,
+      currency,
+      priceQuantity: 1_000,
+      amountMinor: rechargeAmountMinor
+    })
+  });
+}
+
+const regionalOffers = Object.freeze({
+  india: regionalOffer('india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000),
+  international: regionalOffer('international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399)
+});
+
+function getRegionalCreditOffer(market) {
+  return typeof market === 'string' && Object.hasOwn(regionalOffers, market) ? regionalOffers[market] : null;
+}
+
 function roundRatio(numerator, denominator) {
   return (numerator + denominator / 2n) / denominator;
+}
+
+function creditRechargeQuote(price, credits, taxBps) {
+  if (!Number.isSafeInteger(taxBps) || taxBps < 0 || taxBps > 10_000) {
+    throw new RangeError('recharge_tax_unavailable');
+  }
+  const net = roundRatio(BigInt(credits) * BigInt(price.amountMinor), BigInt(price.priceQuantity));
+  const tax = roundRatio(net * BigInt(taxBps), 10_000n);
+  const total = net + tax;
+  if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('invalid_credit_quantity');
+  return {
+    priceVersion: price.version,
+    currency: price.currency,
+    credits,
+    netMinor: Number(net),
+    taxMinor: Number(tax),
+    totalMinor: Number(total),
+    taxBps
+  };
 }
 
 function quoteCreditRecharge(credits, taxBps) {
   if (!Number.isSafeInteger(credits) || credits < rechargePrice.minimumCredits || credits > rechargePrice.maximumCredits) {
     throw new RangeError('invalid_credit_quantity');
   }
-  if (!Number.isSafeInteger(taxBps) || taxBps < 0 || taxBps > 10_000) {
-    throw new RangeError('recharge_tax_unavailable');
-  }
-  const net = roundRatio(BigInt(credits) * BigInt(rechargePrice.amountMinor), BigInt(rechargePrice.priceQuantity));
-  const tax = roundRatio(net * BigInt(taxBps), 10_000n);
-  return {
-    priceVersion: rechargePrice.version,
-    currency: rechargePrice.currency,
-    credits,
-    netMinor: Number(net),
-    taxMinor: Number(tax),
-    totalMinor: Number(net + tax),
-    taxBps
-  };
+  return creditRechargeQuote(rechargePrice, credits, taxBps);
+}
+
+// This quote prices units only. Purchase eligibility, minimum charge and the
+// verified billing market must be enforced before creating a provider order.
+function quoteRegionalCreditRecharge(market, credits, taxBps) {
+  const offer = getRegionalCreditOffer(market);
+  if (!offer) throw new RangeError('credit_market_unavailable');
+  if (!Number.isSafeInteger(credits) || credits < 1) throw new RangeError('invalid_credit_quantity');
+  const quote = creditRechargeQuote(offer.recharge, credits, taxBps);
+  if (quote.netMinor === 0) throw new RangeError('invalid_credit_quantity');
+  return quote;
 }
 
 function creditOfferEnabled(env) {
@@ -123,4 +169,5 @@ function creditOfferPreview(env) {
 }
 
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
-  creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName };
+  creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
+  getRegionalCreditOffer, quoteRegionalCreditRecharge };
