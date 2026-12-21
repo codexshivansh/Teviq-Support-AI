@@ -21,6 +21,7 @@ modes.add_argument('--paid-included', action='store_true', help='run the active 
 modes.add_argument('--paid-included-settlement', action='store_true', help='run the native included receipt settlement fixture')
 modes.add_argument('--reply-delivery', action='store_true', help='run the native settled regional Meta reply fixture')
 modes.add_argument('--runtime-scope', action='store_true', help='run only the native regional routing fence fixture')
+modes.add_argument('--runtime-wrapper', action='store_true', help='run both runtime rails from enrollment to final send')
 args = parser.parse_args()
 
 
@@ -195,9 +196,9 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             '20261217184200','20261221170220','20261221170905','20261221171832',
             '20261221172125','20261221172356','20261221172914'
         )]
-        if args.settlement or args.paid_included_settlement or args.reply_delivery:
+        if args.settlement or args.paid_included_settlement or args.reply_delivery or args.runtime_wrapper:
             setup.append(migration('20261221173002'))
-        if args.reply_delivery:
+        if args.reply_delivery or args.runtime_wrapper:
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             setup.append(platform)
@@ -206,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             )]
         sql('\n'.join(setup))
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
-        if args.runtime_scope:
+        if args.runtime_scope or args.runtime_wrapper:
             purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
             sql('create table public.ai_purchased_credit_lots' + purchased.split('create index', 1)[0])
             wallet = migration('20261208062751')
@@ -218,7 +219,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             sql(wallet[wallet.index('create or replace function public.reserve_funded_ai_usage'):])
             sql(migration('20261221030748'))
             sql(migration('20261221174157'))
-            check_runtime_scope(sql, psql)
+            if args.runtime_scope:
+                check_runtime_scope(sql, psql)
+            else:
+                sql(migration('20261221174526'))
+                sql((ROOT / 'scripts' / 'test-regional-meta-runtime-wrapper.sql').read_text())
+                print('PASS enrolled regional runtime: both rails, exact reply, pause/recovery, and one-shot send')
             raise SystemExit(0)
         if args.settlement:
             sql((ROOT / 'scripts' / 'test-regional-sealed-groq-settlement.sql').read_text())

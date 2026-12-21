@@ -22,7 +22,8 @@ begin
   then return jsonb_build_object('status','routing_unavailable'); end if;
   perform pg_advisory_xact_lock(71224701);
   scope := teviq_billing_private.read_regional_meta_runtime_scope(p_brand);
-  if scope->>'state' is distinct from 'enabled'
+  if scope->>'state' is distinct from 'enabled' or scope->>'brandId' is distinct from p_brand
+    or scope->>'currency' is null or scope->>'currency' not in ('INR','USD') or scope->>'contractRequestId' is null
   then return jsonb_build_object('status','routing_unavailable'); end if;
   currency := scope->>'currency';
 

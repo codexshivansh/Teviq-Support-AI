@@ -40,6 +40,9 @@ async function postJson(url, payload, options = {}) {
   const timeout = setTimeout(() => controller.abort(), options.timeout || 15000);
 
   try {
+    if (Number.isFinite(options.dispatchBefore) && Date.now() >= options.dispatchBefore) {
+      throw new Error("Regional Groq dispatch deadline expired.");
+    }
     const response = await fetch(url, {
       method: "POST",
       headers: {
@@ -48,7 +51,7 @@ async function postJson(url, payload, options = {}) {
       },
       body: JSON.stringify(payload),
       signal: controller.signal,
-      ...(options.strictRedirect ? { redirect: "error" } : {})
+      ...(Number.isFinite(options.dispatchBefore) ? { redirect: "error" } : {})
     });
 
     const data = await response.json().catch(() => null);
@@ -190,7 +193,7 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
 
   const supportsReasoningControls = /^openai\/gpt-oss-(?:20b|120b)$/i.test(GROQ_MODEL);
 
-  function sendCompletion(maxCompletionTokens, strictRedirect = false) {
+  function sendCompletion(maxCompletionTokens, dispatchBefore) {
     return postJson(
       "https://api.groq.com/openai/v1/chat/completions",
       {
@@ -216,7 +219,7 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
       },
       {
         timeout: 15000,
-        strictRedirect,
+        dispatchBefore,
         headers: {
           Authorization: `Bearer ${process.env.GROQ_API_KEY}`
         }
@@ -232,7 +235,7 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
       scope: { ...route, channel }, operation, model: GROQ_MODEL, reservedTokens,
       globalDailyMax: globalMaxTokens, completionLimit, isIncompleteReply
     }, {
-      begin: beginRegionalMetaCall, request: limit => sendCompletion(limit, true), finalize: finalizeRegionalMetaCall
+      begin: beginRegionalMetaCall, request: sendCompletion, finalize: finalizeRegionalMetaCall
     });
     operation.regionalMetaClaim.proof = proof;
     return proof.reply;
