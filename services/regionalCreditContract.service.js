@@ -15,12 +15,16 @@ const reservationResults = new Set([
   'request_conflict'
 ]);
 
+function isRegionalCreditContractTestTarget(brandId, env = process.env) {
+  return env.NODE_ENV === 'staging' && env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED === 'true' &&
+    typeof brandId === 'string' && brandId.length > 0 && brandId !== 'teviq' &&
+    env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND === brandId;
+}
+
 // The caller must supply the authenticated actor and the authorized workspace.
 // The reservation RPC repeats ownership, history and evidence checks under lock.
 async function reserveOwnerRegionalCreditContract({ brandId, userId, requestId }, { db, gateway, env = process.env }) {
-  if (!isRegionalCreditTestEnvironment(env, gateway) ||
-      env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED !== 'true' ||
-      env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND !== brandId) {
+  if (!isRegionalCreditContractTestTarget(brandId, env) || !isRegionalCreditTestEnvironment(env, gateway)) {
     throw new Error('regional_credit_contract_unavailable');
   }
   if (typeof brandId !== 'string' || !/^[a-z0-9-]{1,200}$/.test(brandId) || brandId === 'teviq' ||
@@ -53,4 +57,4 @@ async function reserveOwnerRegionalCreditContract({ brandId, userId, requestId }
   return reservation.data;
 }
 
-module.exports = { reserveOwnerRegionalCreditContract };
+module.exports = { isRegionalCreditContractTestTarget, reserveOwnerRegionalCreditContract };

@@ -316,6 +316,92 @@ test('owner regional reservation submits only server-reviewed terms in both curr
   }
 });
 
+test('the staged owner checkout retries an ambiguous reservation with the same request ID', async t => {
+  const owner = 'user_RegionalOwner';
+  const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+  const version = 'credit-subscription-inr-v2';
+  const env = {
+    REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
+    REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
+    SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [version]: 'plan_RegionalIndia' })
+  };
+  fixture(t, env);
+  const reservationAttempts = [];
+  let currentOwner = owner;
+  const db = {
+    async rpc(name, args) {
+      if (name === 'workspace_team_role') {
+        return { data: args.p_user_id === currentOwner ? 'owner' : 'admin' };
+      }
+      if (name === 'resolve_reviewed_workspace_billing_market') {
+        assert.deepEqual(args, { p_brand: brandId, p_actor: owner });
+        return { data: { market: 'india', currency: 'INR', policyVersion: 'fixture-v1' } };
+      }
+      assert.equal(name, 'reserve_reviewed_regional_credit_contract');
+      assert.equal(args.p_actor, owner);
+      assert.equal(args.p_snapshot.providerPlanId, 'plan_RegionalIndia');
+      reservationAttempts.push(args.p_request_id);
+      if (reservationAttempts.length === 3) currentOwner = 'user_NewOwner';
+      return reservationAttempts.length === 1 ? { error: new Error('lost response') } : { data: 'already_reserved' };
+    }
+  };
+  t.mock.method(require('@supabase/supabase-js'), 'createClient', () => db);
+  t.mock.method(billing, 'dependencies', () => ({
+    db,
+    gateway: {
+      keyId: flags.RAZORPAY_KEY_ID,
+      async plan(id) {
+        return { id, entity: 'plan', period: 'monthly', interval: 1,
+          item: { name: 'Teviq AI Credits INR v2 (Test)', currency: 'INR', amount: 99_900 } };
+      }
+    }
+  }));
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.auth = { sessionType: 'clerk', userId: req.get('x-test-user') };
+    next();
+  });
+  app.use(require('../routes/subscriptions.routes'));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const reserve = (actor = owner, body = { requestId }, workspace = brandId) =>
+    fetch(`${base}/${workspace}/regional-checkout/reservation`, {
+      method: 'POST',
+      headers: { 'x-test-user': actor, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(5000)
+    });
+
+  process.env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED = 'false';
+  assert.equal((await reserve()).status, 404);
+  process.env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED = 'true';
+  assert.equal((await reserve(owner, { requestId }, 'other-workspace')).status, 404);
+  assert.equal((await reserve('user_FormerOwner')).status, 403);
+  assert.equal((await reserve(owner, { requestId, amountMinor: 1 })).status, 400);
+  assert.equal((await reserve(owner, { requestId: 'bad' })).status, 400);
+  assert.deepEqual(reservationAttempts, []);
+
+  const ambiguous = await reserve();
+  assert.equal(ambiguous.status, 503);
+  assert.equal(ambiguous.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await ambiguous.json(), {
+    error: 'regional_contract_reservation_unconfirmed', retryWithSameRequestId: true
+  });
+  const replay = await reserve();
+  assert.equal(replay.status, 200);
+  assert.deepEqual(await replay.json(), { status: 'already_reserved', checkoutAvailable: false });
+  const revoked = await reserve();
+  assert.equal(revoked.status, 403);
+  assert.deepEqual(await revoked.json(), { error: 'workspace_access_denied' });
+  assert.equal((await reserve()).status, 403);
+  assert.deepEqual(reservationAttempts, [requestId, requestId, requestId]);
+});
+
 test('eligibility and explicit credit consent precede provider work', async t => {
   const f = fixture(t);
   await assert.rejects(billing.start({ ...request, brandId: 'other-qa' }, f), /credit_subscription_unavailable/);
