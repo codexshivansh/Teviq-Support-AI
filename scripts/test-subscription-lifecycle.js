@@ -2094,6 +2094,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('savepoint regional_grace_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-verified-grace.sql','utf8'));
  await db.exec('rollback to savepoint regional_grace_fixture');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221154815_list_regional_prepaid_reviews.sql','utf8'));
+ await db.exec('savepoint regional_prepaid_review_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-prepaid-reviews.sql','utf8'));
+ await db.exec('rollback to savepoint regional_prepaid_review_fixture');
+ console.log('PASS bounded regional recharge review, local evidence classification and scoped platform authority');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');

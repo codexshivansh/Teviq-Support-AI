@@ -1,11 +1,13 @@
 const express = require('express');
 const { asyncHandler } = require('../middleware/asyncHandler');
-const { requirePlatformBillingAuthority } = require('../middleware/platformTeam.middleware');
+const { requirePlatformBillingAuthority, requireRecentPlatformOwner } = require('../middleware/platformTeam.middleware');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const service = require('../services/subscriptionBilling.service');
 const { listBillingIssues, recordBillingIssueAction, listBillingIssueHistory } = require('../services/billingOperations.service');
 const { listRecoveryReviews, readRecoveryReviewEvidence } = require('../services/paidUpgradeRecoveryWorker.service');
 
+const { createClient } = require('@supabase/supabase-js');
+const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
 
 const router = express.Router();
@@ -29,12 +31,12 @@ router.use((_req, res, next) => {
   next();
 });
 
-async function sendBillingRead(req, res, payload, missing = false) {
+async function sendBillingRead(req, res, payload, missing = false, readDb) {
   if (req.platformTeamRole === 'platform_owner') {
     res.set('Cache-Control', 'private, no-store');
     let role;
     try {
-      const { db } = service.dependencies();
+      const db = readDb || service.dependencies().db;
       role = await service.result(db.rpc('platform_team_role', { p_user_id: req.auth.userId }));
     } catch {
       return res.status(503).json({ error: 'platform_access_unavailable' });
@@ -59,6 +61,53 @@ router.post('/regional-mandates/:reviewId/provision', asyncHandler(async (req, r
     return res.status(409).json({ error: status });
   } catch {
     return res.status(503).json({ error: 'regional_mandate_provisioning_unconfirmed' });
+  }
+}));
+const regionalReviewReasons = new Set([
+  'provider_create_unconfirmed', 'adjustment_review_required', 'payment_conflict',
+  'signed_capture_evidence_incomplete', 'capture_timing_review_required', 'provider_capture_verification_required'
+]);
+const quoteIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const isQuoteId = value => typeof value === 'string' && quoteIdPattern.test(value);
+
+router.get('/regional-recharge-reviews', (req, res, next) => {
+  res.set('Cache-Control', 'private, no-store');
+  const env = process.env;
+  const brandId = env.REGIONAL_PREPAID_REVIEW_TEST_BRAND;
+  if (env.NODE_ENV !== 'staging' || !isBillingTestDatabaseConfigured(env) ||
+      new URL(env.SUPABASE_URL).origin !== 'https://eqhuiejxacgjmgrbubgw.supabase.co' ||
+      env.PLATFORM_TEAM_STAGING_ENABLED !== 'true' || env.REGIONAL_PREPAID_REVIEW_TEST_ENABLED !== 'true' ||
+      !brandId || brandId === 'teviq') {
+    return res.sendStatus(404);
+  }
+  next();
+}, requireRecentPlatformOwner, asyncHandler(async (req, res) => {
+  const { afterQuoteId, ...unknown } = req.query;
+  if (Object.keys(unknown).length || (afterQuoteId !== undefined && !isQuoteId(afterQuoteId))) return res.sendStatus(400);
+  try {
+    const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
+    const data = await service.result(db.rpc('list_regional_prepaid_reviews', {
+      p_brand: process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND,
+      p_operator: req.auth.userId,
+      p_after: afterQuoteId ?? null
+    }));
+    if (data?.status === 'operator_unavailable') return res.status(403).json({ error: 'platform_owner_required' });
+    if (data?.status === 'workspace_unavailable') return res.sendStatus(404);
+    const { entries, nextAfterQuoteId } = data || {};
+    if (data?.status !== 'ok' || !Array.isArray(entries) || entries.length > 25 ||
+        (nextAfterQuoteId !== null && (entries.length !== 25 || nextAfterQuoteId !== entries.at(-1)?.quoteId)) ||
+        entries.some(entry => !isQuoteId(entry?.quoteId) || !['INR', 'USD'].includes(entry.currency) ||
+          !Number.isSafeInteger(entry.totalMinor) || entry.totalMinor <= 0 || !regionalReviewReasons.has(entry.reason) ||
+          typeof entry.creditPosted !== 'boolean')) {
+      return res.status(503).json({ error: 'regional_recharge_reviews_unavailable' });
+    }
+    return sendBillingRead(req, res, {
+      entries: entries.map(({ quoteId, currency, totalMinor, reason, creditPosted }) =>
+        ({ quoteId, currency, totalMinor, reason, creditPosted })),
+      nextAfterQuoteId
+    }, false, db);
+  } catch {
+    return res.status(503).json({ error: 'regional_recharge_reviews_unavailable' });
   }
 }));
 router.get('/issues', asyncHandler(async (req, res) => {
