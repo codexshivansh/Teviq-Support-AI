@@ -15,10 +15,15 @@ test('regional capture ingress authenticates exact raw bytes and accepts scoped 
     RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture'
   };
   const calls = [];
+  const reads = [];
+  let paymentRead;
   let result = { data: 'recorded' };
   const app = express();
   app.use(express.json({ verify: (req, res, bytes) => { req.rawBody = Buffer.from(bytes); } }));
-  app.use('/regional', createRegionalCaptureWebhook({ env, connect(url, key) {
+  app.use('/regional', createRegionalCaptureWebhook({ env, createGateway({ keyId }) {
+    assert.equal(keyId, env.RAZORPAY_KEY_ID);
+    return { async payment(id) { reads.push(id); return paymentRead; } };
+  }, connect(url, key) {
     assert.equal(url, supabase);
     assert.equal(key, 'fixture');
     return { async rpc(name, args) { calls.push([name, args]); return result; } };
@@ -67,4 +72,28 @@ test('regional capture ingress authenticates exact raw bytes and accepts scoped 
   assert.equal((await deliver()).status, 409);
   result = { error: new Error('isolated fixture failure') };
   assert.equal((await deliver()).status, 503);
+
+  const refund = { entity: 'refund', id: 'rfnd_Fixture', payment_id: payment.id, amount: 200 };
+  const refundBody = JSON.stringify({ ...event, event: 'refund.created', payload: { refund: { entity: refund } } });
+  const dispute = { entity: 'dispute', id: 'disp_Fixture', payment_id: payment.id, amount: 500, currency: 'USD' };
+  const disputeBody = JSON.stringify({ ...event, event: 'payment.dispute.lost', payload: { dispute: { entity: dispute } } });
+  assert.equal((await deliver(refundBody, '')).status, 401);
+  assert.deepEqual(reads, []);
+  paymentRead = { ...payment, id: 'pay_Wrong' };
+  assert.equal((await deliver(refundBody)).status, 503);
+
+  paymentRead = payment;
+  result = { data: 'recorded' };
+  assert.equal((await deliver(refundBody, sign(refundBody), 'evt_refund')).status, 200);
+  assert.deepEqual(calls.at(-1), ['record_signed_regional_prepaid_adjustment', {
+    p_brand: 'regional-qa', p_event: 'evt_refund', p_body_digest: createHash('sha256').update(refundBody).digest('hex'),
+    p_order: payment.order_id, p_payment: payment.id, p_currency: 'USD', p_total_minor: 500,
+    p_event_type: 'refund.created', p_adjustment: refund.id, p_adjustment_minor: 200
+  }]);
+  assert.equal((await deliver(disputeBody, sign(disputeBody), 'evt_dispute')).status, 200);
+  assert.equal(calls.at(-1)[1].p_adjustment, 'disp_Fixture');
+  result = { data: 'already_recorded' };
+  assert.equal((await deliver(disputeBody, sign(disputeBody), 'evt_dispute_replay')).status, 200);
+  assert.equal(calls.at(-1)[1].p_body_digest, calls.at(-2)[1].p_body_digest);
+  assert.deepEqual(reads, [payment.id, payment.id, payment.id, payment.id]);
 });

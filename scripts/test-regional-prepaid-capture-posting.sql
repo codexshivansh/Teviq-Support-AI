@@ -134,3 +134,47 @@ begin
 end;
 $capture$;
 reset role;
+
+do $adjustment_privileges$
+begin
+  if has_function_privilege('anon','public.record_signed_regional_prepaid_adjustment(text,text,text,text,bigint,text,text,text,bigint,text)','execute')
+    or has_function_privilege('authenticated','public.record_signed_regional_prepaid_adjustment(text,text,text,text,bigint,text,text,text,bigint,text)','execute')
+  then raise exception 'Regional signed adjustment ingestion leaked to a browser role'; end if;
+end;
+$adjustment_privileges$;
+
+set role service_role;
+do $signed_adjustments$
+declare
+  india constant text := 'qa-regional-contract-india';
+  global constant text := 'qa-regional-contract-global';
+  digest constant text := repeat('c',64);
+begin
+  if public.record_signed_regional_prepaid_adjustment(global,'order_RegionalSigned1','pay_SignedIndia','INR',11800,
+      'evt_signed_adjustment','refund.created','rfnd_Signed',100,digest) <> 'unmatched'
+  then raise exception 'A signed refund crossed workspaces'; end if;
+  if public.record_signed_regional_prepaid_adjustment(india,'order_RegionalSigned1','pay_SignedIndia','USD',11800,
+      'evt_signed_adjustment','refund.created','rfnd_Signed',100,digest) <> 'adjustment_mismatch'
+    or public.record_signed_regional_prepaid_adjustment(india,'order_RegionalSigned1','pay_SignedIndia','INR',11800,
+      'evt_signed_adjustment','refund.created','rfnd_Signed',11801,digest) <> 'adjustment_mismatch'
+  then raise exception 'A signed refund accepted mismatched financial evidence'; end if;
+  if public.record_signed_regional_prepaid_adjustment(india,'order_RegionalSigned1','pay_SignedIndia','INR',11800,
+      'evt_signed_adjustment','refund.created','rfnd_Signed',100,digest) <> 'recorded'
+  then raise exception 'Signed refund was not recorded'; end if;
+  if public.record_signed_regional_prepaid_adjustment(india,'order_RegionalSigned1','pay_SignedIndia','INR',11800,
+      'evt_adjustment_other_header','refund.created','rfnd_Signed',100,digest) <> 'already_recorded'
+  then raise exception 'Signed refund was duplicated by a different transport ID'; end if;
+  if public.record_signed_regional_prepaid_adjustment(global,'order_RegionalSigned2','pay_SignedGlobal','USD',500,
+      'evt_signed_adjustment','payment.dispute.lost','disp_Signed',500,repeat('d',64)) <> 'adjustment_conflict'
+  then raise exception 'An event ID was reused across orders'; end if;
+  if public.record_signed_regional_prepaid_adjustment(global,'order_RegionalSigned2','pay_SignedGlobal','USD',500,
+      'evt_signed_dispute','payment.dispute.lost','disp_Signed',500,repeat('d',64)) <> 'recorded'
+  then raise exception 'Signed dispute after posting was not recorded'; end if;
+  if public.post_verified_regional_prepaid_capture('12425c05-6d6b-443a-ba44-4482b4c55e04',india,
+      'order_RegionalSigned1','pay_SignedIndia','credit-recharge-inr-v2','INR',11800) <> 'adjustment_review_required'
+    or public.post_verified_regional_prepaid_capture('12425c05-6d6b-443a-ba44-4482b4c55e05',global,
+      'order_RegionalSigned2','pay_SignedGlobal','credit-recharge-usd-v1','USD',500) <> 'adjustment_review_required'
+  then raise exception 'Signed adjustments did not fence posting or replay'; end if;
+end;
+$signed_adjustments$;
+reset role;
