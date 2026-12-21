@@ -1,6 +1,7 @@
 const assert = require("node:assert/strict");
 const { mock } = require("node:test");
 const { checkStagingEmailDelivery } = require("./check-staging-email-delivery");
+const { parseOptions, readEvidence, reportEvidence } = require("./test-staging-platform-invitation-email");
 const { workspaceInvitationEmailConfig, platformInvitationEmailConfig, startWorkspaceInvitationEmailWorker,
   startPlatformInvitationEmailWorker } = require("../services/workspaceInvitationEmail.service");
 
@@ -77,8 +78,73 @@ function verifySenderConfiguration() {
   }
 }
 
+function verifyPlatformInvitationEvidence() {
+  const run = "5a21de01fa01";
+  const actor = "user_ApprovedOwner";
+  const provider = "fb5ef091-ac3a-4ce5-b005-babbc0000034";
+  const receipt = "msg_platform_approved_qa";
+  const recipient = `delivered+teviq-platform-invite-${run}@resend.dev`;
+  const scope = ["--run", run, "--outcome", "delivered", "--owner-id", actor, "--ca-file", "/test/qa.crt"];
+  assert.deepEqual(parseOptions(["--action", "plan", "--run", run]).recipients, {
+    delivered: recipient, bounced: `bounced+teviq-platform-invite-${run}@resend.dev`
+  });
+  const inspect = parseOptions(scope);
+  const verify = parseOptions([...scope, "--action", "verify", "--invite-id", id, "--provider-id", provider,
+    "--receipt-id", receipt]);
+  assert.throws(() => parseOptions([...scope, "--recipient", "contact@example.invalid"]));
+  assert.throws(() => parseOptions([...scope, "--action", "verify", "--invite-id", id]), /exact invite and provider/);
+  assert.throws(() => parseOptions([...scope, "--provider-id", provider]), /exact invite and provider/);
+  assert.deepEqual(reportEvidence(inspect, { ownerActive: true, invitations: [] }), { run, recipient, invitation: null });
+  const row = { inviteId: id, approvedActor: true, syntheticRole: true, state: "accepted", attempts: 1, receiptCount: 1,
+    accepted: false, revoked: false, leased: false, ciphertextPresent: false, providerId: provider, receiptId: receipt,
+    receiptOutcome: "delivered", receiptAt: time, review: membership,
+    rawPrivateData: "fixture credential should not enter QA output" };
+  const exact = { ownerActive: true, invitations: [row] };
+  assert.deepEqual(reportEvidence(verify, exact), {
+    run, recipient, invitationId: id, state: "accepted", attempts: 1, providerId: provider, receiptCount: 1,
+    receiptId: receipt, outcome: "delivered", deliveryAt: time, revoked: false, ciphertextPresent: false, leased: false
+  });
+  const queued = { ...row, state: "queued", attempts: 0, receiptCount: 0, ciphertextPresent: true, providerId: null,
+    receiptId: null, receiptOutcome: null, receiptAt: null, review: null };
+  assert.equal(reportEvidence(inspect, { ownerActive: true, invitations: [queued] }).state, "queued");
+  assert.throws(() => reportEvidence(inspect, { ...exact, ownerActive: false }), /active staging Platform Owner/);
+  assert.throws(() => reportEvidence(inspect, { ...exact, invitations: [row, row] }), /ambiguous/);
+  for (const stale of [{ approvedActor: false }, { syntheticRole: false }, { accepted: true }]) {
+    assert.throws(() => reportEvidence(verify, { ...exact, invitations: [{ ...row, ...stale }] }), /No matching direct/);
+  }
+  for (const mismatch of [{ inviteId: provider }, { providerId: id }, { receiptId: "msg_wrong" }]) {
+    assert.throws(() => reportEvidence(verify, { ...exact, invitations: [{ ...row, ...mismatch }] }), /verification scope/);
+  }
+  for (const unsafe of [{ attempts: 2 }, { receiptCount: 2 }, { leased: true }, { ciphertextPresent: true },
+    { receiptOutcome: "bounced" }, { review: { ...membership, deliveryStatus: null } }]) {
+    assert.throws(() => reportEvidence(verify, { ...exact, invitations: [{ ...row, ...unsafe }] }), /one accepted send/);
+  }
+  assert.throws(() => reportEvidence({ ...verify, revoked: true }, exact), /verification scope/);
+  const revoked = { ...exact, invitations: [{ ...row, revoked: true }] };
+  assert.equal(reportEvidence({ ...verify, revoked: true }, revoked).revoked, true);
+
+  const connection = { ...env, DATABASE_URL: "postgresql://postgres:fixture@db.eqhuiejxacgjmgrbubgw.supabase.co/postgres" };
+  const read = readEvidence(verify, connection, (command, args, options) => {
+    assert.equal(command, "psql");
+    assert.deepEqual(args, ["-XqwAt", "-v", "ON_ERROR_STOP=1", "-v", "approved_owner=" + actor, "-v", "recipient=" + recipient]);
+    assert.equal(options.env.PGSSLMODE, "verify-full");
+    assert.equal(options.env.PGSSLROOTCERT, "/test/qa.crt");
+    assert.match(options.env.PGOPTIONS, /read_only=on/);
+    assert.match(options.input, /^begin read only;/);
+    assert.match(options.input, /invitation_email_delivery_review\('platform', null, i.id\)/);
+    assert.match(options.input, /rollback;\n$/);
+    return { status: 0, stdout: JSON.stringify(exact) };
+  });
+  assert.deepEqual(read, exact);
+  assert.throws(() => readEvidence(verify, { ...connection, SUPABASE_URL: connection.PRODUCTION_SUPABASE_URL },
+    () => assert.fail("A production connection must abort before opening psql")), /isolated Teviq staging/);
+  assert.throws(() => readEvidence(verify, connection, () => ({ status: 1, stderr: "fixture secret" })),
+    { message: "The isolated Platform invitation evidence read did not complete." });
+}
+
 async function main() {
   verifySenderConfiguration();
+  verifyPlatformInvitationEvidence();
   const valid = fixture({ ...membership, recipient: "private", provider_id: "private" }, "member");
   assert.deepEqual(await run(valid), { kind: "member", ...membership });
   const bounded = fixture({ alerts: [{ id: "unrelated", status: "accepted" }, wallet], truncated: true }, "wallet");
