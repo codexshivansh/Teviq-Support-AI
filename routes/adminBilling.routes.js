@@ -1,6 +1,6 @@
 const express = require('express');
 const { asyncHandler } = require('../middleware/asyncHandler');
-const { requirePlatformBillingAuthority, requireRecentPlatformOwner } = require('../middleware/platformTeam.middleware');
+const { requirePlatformBillingAuthority, requirePlatformTeam, requireRecentPlatformOwner } = require('../middleware/platformTeam.middleware');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const service = require('../services/subscriptionBilling.service');
 const { listBillingIssues, recordBillingIssueAction, listBillingIssueHistory } = require('../services/billingOperations.service');
@@ -10,7 +10,9 @@ const { createClient } = require('@supabase/supabase-js');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
-const { isRegionalReconciliationTarget, rehearseRegionalRechargeCapture } = require('../services/regionalRechargeReconciliation.service');
+const {
+  isRegionalReconciliationTarget, isRegionalOperatorPostingTarget, rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture
+} = require('../services/regionalRechargeReconciliation.service');
 
 const router = express.Router();
 
@@ -71,6 +73,15 @@ const regionalReviewReasons = new Set([
 ]);
 const quoteIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 const isQuoteId = value => typeof value === 'string' && quoteIdPattern.test(value);
+const isQuoteOnlyRequest = req => isQuoteId(req.params.quoteId) && !Object.keys(req.query).length &&
+  !req.headers['transfer-encoding'] && (!req.headers['content-length'] || req.headers['content-length'] === '0');
+const recheckPlatformTeam = requirePlatformTeam();
+
+async function recheckRecentPostingOwner(req, res) {
+  let allowed = false;
+  await recheckPlatformTeam(req, res, () => requireRecentPlatformOwner(req, res, () => { allowed = true; }));
+  return allowed;
+}
 
 router.get('/regional-recharge-reviews', (req, res, next) => {
   res.set('Cache-Control', 'private, no-store');
@@ -118,8 +129,7 @@ router.post('/regional-recharge-reviews/:quoteId/rehearse', (req, res, next) => 
   next();
 }, requireRecentPlatformOwner, asyncHandler(async (req, res) => {
   const { quoteId } = req.params;
-  if (!isQuoteId(quoteId) || Object.keys(req.query).length || req.headers['transfer-encoding'] ||
-      (req.headers['content-length'] && req.headers['content-length'] !== '0')) return res.sendStatus(400);
+  if (!isQuoteOnlyRequest(req)) return res.sendStatus(400);
   try {
     const { db } = service.dependencies();
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
@@ -130,6 +140,31 @@ router.post('/regional-recharge-reviews/:quoteId/rehearse', (req, res, next) => 
     if (status === 'review_unavailable') return res.status(409).json({ error: 'regional_reconciliation_review_required' });
     return requireRecentPlatformOwner(req, res, () => sendBillingRead(req, res, { quoteId, status, postingAttempted: false }, false, db));
   } catch {
+    return res.status(503).json({ error: 'regional_reconciliation_unavailable' });
+  }
+}));
+router.post('/regional-recharge-reviews/:quoteId/post', asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
+  const brandId = process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND;
+  if (!isRegionalOperatorPostingTarget(brandId)) return res.sendStatus(404);
+  if (!isQuoteOnlyRequest(req)) return res.sendStatus(400);
+  const { quoteId } = req.params;
+
+  try {
+    const { db } = service.dependencies();
+    const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
+    const status = await postReviewedRegionalRechargeCapture({ brandId, operatorId: req.auth.userId, quoteId }, {
+      db, gateway, authorizePosting: () => recheckRecentPostingOwner(req, res)
+    });
+    if (res.headersSent) return;
+    if (status === 'operator_unavailable') return res.status(403).json({ error: 'platform_owner_required' });
+    if (status === 'posted' || status === 'already_posted') return sendBillingRead(req, res, { quoteId, status }, false, db);
+    return res.status(409).json({ quoteId, error: 'regional_reconciliation_review_required' });
+  } catch (error) {
+    if (res.headersSent) return;
+    if (error?.message === 'regional_reconciliation_posting_unconfirmed') {
+      return res.status(503).json({ quoteId, error: 'regional_reconciliation_posting_unconfirmed', retryWithSameQuoteId: true });
+    }
     return res.status(503).json({ error: 'regional_reconciliation_unavailable' });
   }
 }));

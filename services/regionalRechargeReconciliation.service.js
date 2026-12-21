@@ -12,6 +12,11 @@ function isRegionalReconciliationTarget(brandId, env = process.env) {
     env.REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED === 'true' && testKeyPattern.test(env.RAZORPAY_KEY_ID || '');
 }
 
+function isRegionalOperatorPostingTarget(brandId, env = process.env) {
+  return isRegionalReconciliationTarget(brandId, env) && env.REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED === 'true' &&
+    env.REGIONAL_PREPAID_POSTING_TEST_ENABLED === 'true' && env.REGIONAL_PREPAID_POSTING_TEST_BRAND === brandId;
+}
+
 function reconciliationScope({ brandId, operatorId, quoteId }, { gateway, env }) {
   if (!isRegionalReconciliationTarget(brandId, env) || gateway?.keyId !== env.RAZORPAY_KEY_ID ||
       typeof operatorId !== 'string' || !/^user_[A-Za-z0-9]{1,195}$/.test(operatorId) ||
@@ -50,24 +55,31 @@ async function rehearseRegionalRechargeCapture(input, { db, gateway, env = proce
   return isDeepStrictEqual(confirmed.evidence, initial.evidence) ? 'capture_verified' : 'review_unavailable';
 }
 
-// Server-only. Any future HTTP caller must establish a recently verified
-// Platform Owner session before invoking this function.
-async function postReviewedRegionalRechargeCapture(input, { db, gateway, env = process.env }) {
+// The caller revalidates the Clerk session after the provider reads. The
+// atomic RPC independently checks the current database authority and evidence.
+async function postReviewedRegionalRechargeCapture(input, { db, gateway, authorizePosting, env = process.env }) {
   const scope = reconciliationScope(input, { gateway, env });
-  if (env.REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED !== 'true' ||
-      env.REGIONAL_PREPAID_POSTING_TEST_ENABLED !== 'true' || env.REGIONAL_PREPAID_POSTING_TEST_BRAND !== scope.p_brand) {
+  if (!isRegionalOperatorPostingTarget(scope.p_brand, env) || typeof authorizePosting !== 'function') {
     throw new Error('regional_reconciliation_unavailable');
   }
   const initial = await readEvidence(db, 'read_regional_prepaid_operator_posting_evidence', scope);
   if (initial.status !== 'ready') return initial.status;
   await verifyEvidence(initial.evidence, scope, gateway);
-  const { data, error } = await db.rpc('post_reviewed_regional_prepaid_capture', {
-    ...scope, p_evidence: initial.evidence
-  });
+  if (await authorizePosting() !== true) return 'operator_unavailable';
+  if (!isRegionalOperatorPostingTarget(scope.p_brand, env)) throw new Error('regional_reconciliation_unavailable');
+  let result;
+  try {
+    result = await db.rpc('post_reviewed_regional_prepaid_capture', { ...scope, p_evidence: initial.evidence });
+  } catch {
+    throw new Error('regional_reconciliation_posting_unconfirmed');
+  }
+  const { data, error } = result;
   if (error || !['posted', 'already_posted', 'operator_unavailable', 'review_unavailable', 'review_mismatch',
     'capture_mismatch', 'capture_receipt_required', 'adjustment_review_required', 'capture_timing_review_required',
     'payment_conflict'].includes(data)) throw new Error('regional_reconciliation_posting_unconfirmed');
   return data;
 }
 
-module.exports = { isRegionalReconciliationTarget, rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture };
+module.exports = {
+  isRegionalReconciliationTarget, isRegionalOperatorPostingTarget, rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture
+};

@@ -309,7 +309,12 @@ test('operator posting passes only the fresh server evidence tuple to the fenced
     assert.ok(requests.length > 0);
     return { data: outcome };
   } };
-  const deps = { db, gateway, env };
+  let authorized = true;
+  const deps = { db, gateway, env, authorizePosting: async () => {
+    assert.ok(requests.length > 0);
+    assert.equal(requests.length % 5, 0);
+    return authorized;
+  } };
   await assert.rejects(postReviewedRegionalRechargeCapture(target, deps), /regional_reconciliation_unavailable/);
   assert.deepEqual(calls, []);
   assert.deepEqual(requests, []);
@@ -326,6 +331,12 @@ test('operator posting passes only the fresh server evidence tuple to the fenced
   assert.deepEqual(calls, ['read_regional_prepaid_operator_posting_evidence']);
   assert.equal(requests.length, 20);
   initial = { status: 'ready', evidence };
+  calls.length = 0;
+  authorized = false;
+  assert.equal(await postReviewedRegionalRechargeCapture(target, deps), 'operator_unavailable');
+  assert.deepEqual(calls, ['read_regional_prepaid_operator_posting_evidence']);
+  assert.equal(requests.length, 25);
+  authorized = true;
   calls.length = 0;
   input.payment.created_at++;
   await assert.rejects(postReviewedRegionalRechargeCapture(target, deps), /regional_recharge_payment_mismatch/);

@@ -3,6 +3,8 @@ const express = require('express');
 const supabase = require('@supabase/supabase-js');
 const metadata = require('../services/clerkMetadata.service');
 const rehearsal = require('../services/regionalRechargeReconciliation.service');
+const billingGateway = require('../services/billingGateway.service');
+const { createBillingGateway } = billingGateway;
 
 const stagingUrl = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const dashboard = 'https://fixture-dashboard.example';
@@ -12,6 +14,50 @@ const calls = [];
 let currentRole = 'platform_owner';
 let staleAfterRead = false;
 let refusal;
+let currentRequest;
+let sessionStatus = 'active';
+let afterProviderRead;
+let losePostingResponse = false;
+let postingRefusal;
+let alreadyPosted = false;
+const postingEvents = [];
+const payment = {
+  entity: 'payment', id: 'pay_PrivateFixture', order_id: 'order_PrivateFixture',
+  status: 'captured', captured: true, currency: 'USD', amount: 500,
+  amount_refunded: 0, refund_status: null, created_at: 1797879999
+};
+const evidence = {
+  quote: {
+    workspaceId: 'regional-qa', rechargeId: quoteId, providerOrderId: payment.order_id, market: 'international',
+    priceVersion: 'credit-recharge-usd-v1', currency: 'USD', totalMinor: 500
+  },
+  receipt: { providerPaymentId: payment.id, paymentCreatedEpoch: payment.created_at, bodyDigest: 'private-digest' }
+};
+billingGateway.createBillingGateway = options => createBillingGateway({
+  ...options,
+  async fetchImpl(url, { method }) {
+    assert.equal(method, 'GET');
+    const path = new URL(url).pathname;
+    const replies = {
+      '/v1/orders/order_PrivateFixture': {
+        entity: 'order', id: payment.order_id, receipt: quoteId, amount: 500, currency: 'USD', amount_paid: 500,
+        amount_due: 0, attempts: 1, status: 'paid', notes: {
+          teviq_workspace_id: 'regional-qa', teviq_credit_price_version: 'credit-recharge-usd-v1'
+        }
+      },
+      '/v1/orders/order_PrivateFixture/payments': { count: 1, items: [payment] },
+      '/v1/payments/pay_PrivateFixture/refunds': { entity: 'collection', count: 0, items: [] },
+      '/v1/disputes': { entity: 'collection', count: 0, items: [], has_more: false },
+      '/v1/payments/pay_PrivateFixture': payment
+    };
+    assert.ok(replies[path]);
+    if (path === '/v1/payments/pay_PrivateFixture') {
+      postingEvents.push('provider_payment');
+      afterProviderRead?.();
+    }
+    return { ok: true, json: async () => replies[path] };
+  }
+});
 const entry = {
   quoteId, currency: 'USD', totalMinor: 500, reason: 'provider_create_unconfirmed', creditPosted: false
 };
@@ -21,6 +67,20 @@ const db = {
     if (name === 'platform_team_role') {
       assert.deepEqual(params, { p_user_id: actor });
       return { data: currentRole };
+    }
+    if (name === 'read_regional_prepaid_operator_posting_evidence' || name === 'post_reviewed_regional_prepaid_capture') {
+      const expected = { p_brand: 'regional-qa', p_operator: actor, p_quote: quoteId, p_test_key_id: 'rzp_test_ReviewFixture' };
+      if (name === 'read_regional_prepaid_operator_posting_evidence') {
+        assert.deepEqual(params, expected);
+        postingEvents.push('read_server_evidence');
+        return { data: { status: 'ready', evidence } };
+      }
+      assert.deepEqual(params, { ...expected, p_evidence: evidence });
+      postingEvents.push('atomic_post');
+      if (postingRefusal) return { data: postingRefusal };
+      const status = alreadyPosted ? 'already_posted' : 'posted';
+      alreadyPosted = true;
+      return losePostingResponse ? { error: new Error('private provider material') } : { data: status };
     }
     assert.equal(name, 'list_regional_prepaid_reviews');
     assert.deepEqual(params, { p_brand: 'regional-qa', p_operator: actor, p_after: quoteId });
@@ -36,7 +96,10 @@ const db = {
 };
 supabase.createClient = () => db;
 metadata.getClerkClient = () => ({
-  sessions: { getSession: async sessionId => ({ status: 'active', id: sessionId, userId: actor }) }
+  sessions: { getSession: async sessionId => {
+    postingEvents.push('clerk_session');
+    return { status: sessionStatus, id: sessionId, userId: actor };
+  } }
 });
 metadata.getUserPublicMetadata = async () => ({ role: 'teviq_admin' });
 let rehearsalStatus = 'capture_verified';
@@ -59,10 +122,13 @@ rehearsal.rehearseRegionalRechargeCapture = async (input, dependencies) => {
     SUPABASE_SERVICE_ROLE_KEY: 'fixture', PRODUCTION_SUPABASE_URL: 'https://production.example',
     REGIONAL_PREPAID_REVIEW_TEST_BRAND: 'regional-qa', REGIONAL_PREPAID_REVIEW_TEST_ENABLED: 'true',
     REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED: 'false', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
-    RAZORPAY_KEY_ID: 'rzp_test_ReviewFixture', RAZORPAY_KEY_SECRET: 'fixture'
+    RAZORPAY_KEY_ID: 'rzp_test_ReviewFixture', RAZORPAY_KEY_SECRET: 'fixture',
+    REGIONAL_PREPAID_POSTING_TEST_ENABLED: 'true', REGIONAL_PREPAID_POSTING_TEST_BRAND: 'regional-qa',
+    REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED: 'false'
   });
   const app = express();
   app.use((req, _res, next) => {
+    currentRequest = req;
     req.auth = {
       sessionType: 'clerk', userId: actor, sessionId: 'sess_fixture',
       claims: { sub: actor, sid: 'sess_fixture', azp: dashboard,
@@ -126,6 +192,57 @@ rehearsal.rehearseRegionalRechargeCapture = async (input, dependencies) => {
     assert.equal((await rehearse()).status, 403);
     assert.equal(rehearsalCalls, 3);
     console.log('PASS capture rehearsal accepts only the quote ID with recent MFA and rechecks authority before returning');
+
+    currentRole = 'platform_owner';
+    const post = (options = {}, id = quoteId, query = '') =>
+      fetch(`${path}/${id}/post${query}`, { method: 'POST', ...options, signal: AbortSignal.timeout(3000) });
+    postingEvents.length = 0;
+    assert.equal((await post()).status, 404);
+    process.env.REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED = 'true';
+    assert.equal((await post({ method: 'GET' })).status, 404);
+    assert.equal((await post({ headers: { 'x-stale-mfa': 'true' } })).status, 403);
+    assert.equal((await post({}, 'not-a-uuid')).status, 400);
+    assert.equal((await post({}, quoteId, '?brandId=other')).status, 400);
+    assert.equal((await post({ body: '{}' })).status, 400);
+    assert.ok(postingEvents.every(event => event === 'clerk_session'));
+
+    for (const [change, expected] of [
+      [() => { sessionStatus = 'revoked'; }, 'platform_access_denied'],
+      [() => { currentRequest.auth.claims.iat -= 600; }, 'platform_reverification_required'],
+      [() => { currentRole = 'support_staff'; }, 'platform_owner_required']
+    ]) {
+      postingEvents.length = 0;
+      afterProviderRead = change;
+      const denied = await post();
+      assert.equal(denied.status, 403);
+      assert.equal(denied.headers.get('cache-control'), 'private, no-store');
+      assert.deepEqual(await denied.json(), { error: expected });
+      assert.deepEqual(postingEvents, ['clerk_session', 'read_server_evidence', 'provider_payment', 'clerk_session']);
+      sessionStatus = 'active';
+      currentRole = 'platform_owner';
+    }
+
+    afterProviderRead = undefined;
+    postingRefusal = 'review_mismatch';
+    const reviewRequired = await post();
+    assert.equal(reviewRequired.status, 409);
+    assert.deepEqual(await reviewRequired.json(), { quoteId, error: 'regional_reconciliation_review_required' });
+    assert.equal(alreadyPosted, false);
+    postingRefusal = undefined;
+
+    postingEvents.length = 0;
+    losePostingResponse = true;
+    const unknown = await post();
+    assert.equal(unknown.status, 503);
+    assert.equal(unknown.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await unknown.json(), { quoteId, error: 'regional_reconciliation_posting_unconfirmed', retryWithSameQuoteId: true });
+    assert.deepEqual(postingEvents, ['clerk_session', 'read_server_evidence', 'provider_payment', 'clerk_session', 'atomic_post']);
+    losePostingResponse = false;
+    const replay = await post();
+    assert.equal(replay.status, 200);
+    assert.deepEqual(await replay.json(), { quoteId, status: 'already_posted' });
+    console.log('PASS operator post refreshes Clerk, role and MFA after provider reads, with safe quote-only replay');
+
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
