@@ -66,6 +66,49 @@ router.get('/:brandId/owner-access',(_req,res)=>{
  if(!isWorkspaceTeamMode())return res.sendStatus(404);
  return res.status(204).end();
 });
+const regionalCapFields = ['requestId', 'contractRequestId', 'expectedPolicyRequestId',
+ 'dailyCapSubminor', 'cycleCapSubminor', 'businessTimezone'];
+const regionalCapId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+const exactRegionalCap = value => value === null || (typeof value === 'string' &&
+ /^(0|[1-9][0-9]{0,18})$/.test(value) && BigInt(value) <= 9223372036854775807n);
+
+async function ownerRegionalSpendingCaps(req,res){
+ res.set('Cache-Control','private, no-store');
+ const owner={brandId:req.params.brandId,userId:req.auth.userId};
+ const env=process.env;
+ if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||!isRegionalCreditContractTestTarget(owner.brandId,env)||
+   env.REGIONAL_PAID_CAP_SETTINGS_TEST_ENABLED!=='true')return res.sendStatus(404);
+ if(Object.keys(req.query).length)return res.sendStatus(400);
+ const saving=req.method==='PUT';
+ const terms=req.body;
+ if(saving&&(!terms||Object.keys(terms).length!==regionalCapFields.length||!regionalCapFields.every(field=>Object.hasOwn(terms,field))||
+   !regionalCapId(terms.requestId)||!regionalCapId(terms.contractRequestId)||
+   !(terms.expectedPolicyRequestId===null||regionalCapId(terms.expectedPolicyRequestId))||
+   !exactRegionalCap(terms.dailyCapSubminor)||!exactRegionalCap(terms.cycleCapSubminor)||
+   typeof terms.businessTimezone!=='string'||!terms.businessTimezone||terms.businessTimezone.length>64)){
+  return res.status(400).json({error:'invalid_regional_cap_settings'});
+ }
+ try{
+  const db=createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY);
+  const identity={p_brand:owner.brandId,p_actor:owner.userId};
+  const data=await service.result(saving
+   ? db.rpc('save_owner_regional_spending_caps',{...identity,p_request:terms.requestId,p_contract:terms.contractRequestId,
+     p_expected_policy:terms.expectedPolicyRequestId,p_daily:terms.dailyCapSubminor,p_cycle:terms.cycleCapSubminor,
+     p_timezone:terms.businessTimezone})
+   : db.rpc('read_owner_regional_spending_caps',identity));
+  await assertCurrentBillingOwner(db,owner);
+  if(!saving)return data===null?res.sendStatus(404):res.json({policy:data});
+  if(data==='invalid_policy')return res.status(400).json({error:data});
+  if(['policy_changed','policy_conflict','policy_unavailable'].includes(data))return res.status(409).json({error:data});
+  if(data==='recorded'||data==='already_recorded')return res.json({status:data});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return saving?res.status(503).json({error:'regional_cap_save_unconfirmed',retryWithSameRequestId:true})
+  :res.status(503).json({error:'regional_cap_settings_unavailable'});
+}
+router.get('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
+router.put('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
 router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const {brandId}=req.params;
