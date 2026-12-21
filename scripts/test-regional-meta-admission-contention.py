@@ -49,6 +49,7 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
         beginning = baseline.split('for(const name of [')[1].split('20261207193544_verified_business_trial_lifetime_guard.sql')[0]
         setup = [(MIGRATIONS / name).read_text() for name in re.findall(r"'([0-9][^']+\.sql)'", beginning)]
         setup += [migration(version) for version in ('20261207193544', '0076', '0024', '0026', '0028', '0030')]
+        setup.append('alter table public.client_workspace_owners add column provisioned_by_user_id text;')
         team = migration('20261218162622')
         setup.append(team.split('create function public.list_workspace_team_access')[0])
         setup.append("alter table public.channel_message_inbox add column reply_operation_id uuid default gen_random_uuid();")

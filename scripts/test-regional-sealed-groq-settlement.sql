@@ -10,6 +10,7 @@ declare
   first_lot constant uuid := 'aaaa0000-0000-4000-8000-000000000041';
   second_lot constant uuid := 'beef0000-0000-4000-8000-000000000033';
   capture_epoch constant bigint := floor(extract(epoch from clock_timestamp()))-30;
+  inbox_id bigint;
   attempt uuid;
   outcome text;
 begin
@@ -31,8 +32,10 @@ begin
       'credit-recharge-usd-v1','USD',2) is distinct from 'posted'
   then raise exception 'The first settlement lot could not post'; end if;
 
+  select id into strict inbox_id from public.channel_message_inbox
+    where brand_id=brand and worker_id=worker and reply_operation_id=operation;
   outcome := teviq_billing_private.admit_regional_meta_prepaid_grace(reservation,brand,'USD','whatsapp','fixture',
-    7000,20000,1,worker,operation);
+    7000,20000,inbox_id,worker,operation);
   if outcome is distinct from 'reserved'
     or (select count(*) from teviq_billing_private.regional_prepaid_allocations where reservation_id=reservation)<>2
   then raise exception 'The fixture did not create a complete two-lot admission: %',outcome; end if;
@@ -104,7 +107,7 @@ begin
   end;
 
   -- Loss of present-day execution authority must not lose a known outcome.
-  delete from public.channel_message_inbox where id=1;
+  delete from public.channel_message_inbox where id=inbox_id;
   update public.brands set is_active=false where id=brand;
   update public.ai_usage_events set status='unknown',total_tokens=reserved_tokens where id=reservation;
   outcome := teviq_billing_private.settle_regional_groq_usage(brand,reservation,attempt);
