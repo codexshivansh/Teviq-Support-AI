@@ -663,3 +663,58 @@ test('a regional checkout order is inspected only for current eligibility and re
   observed = order;
   assert.equal(await readRegionalPrepaidCheckout(request, deps), null);
 });
+
+test('regional paid-cycle reconciliation requires exact signed invoice, mandate and original currency', async () => {
+  const { recordRegionalPaidCycle } = require('../services/regionalPaidCycle.service');
+  const env = { ...flags, REGIONAL_PAID_CYCLE_TEST_ENABLED: 'true', REGIONAL_PAID_CYCLE_TEST_BRAND: brandId };
+  const start = 1800000000;
+  const mandate = { providerSubscriptionId: 'sub_RegionalUSD', providerPlanId: 'plan_RegionalUSD', currency: 'USD',
+    totalMinor: 2099, firstDebitAt: new Date(start * 1000).toISOString() };
+  const signedReceipt = { providerSubscriptionId: mandate.providerSubscriptionId, paymentId: 'pay_RegionalUSD',
+    invoiceId: 'inv_RegionalUSD', reference: 'signed-regional-fixture' };
+  const invoice = {
+    id: signedReceipt.invoiceId, entity: 'invoice', subscription_id: mandate.providerSubscriptionId,
+    payment_id: signedReceipt.paymentId, order_id: 'order_RegionalUSD', status: 'paid', currency: 'USD',
+    amount: 2099, amount_paid: 2099, amount_due: 0, billing_start: start, billing_end: start + 30 * 86400, paid_at: start + 60
+  };
+  const payment = { id: signedReceipt.paymentId, entity: 'payment', invoice_id: invoice.id, order_id: invoice.order_id,
+    status: 'captured', currency: 'USD', amount: 2099, captured: true, amount_refunded: 0, refund_status: null };
+  const calls = [];
+  let checkedInvoice = invoice;
+  let disputes = [];
+  const deps = {
+    env,
+    gateway: {
+      keyId: env.RAZORPAY_KEY_ID,
+      async get(id) {
+        return { id, entity: 'subscription', plan_id: mandate.providerPlanId, quantity: 1, start_at: start,
+          notes: { teviq_workspace_id: brandId } };
+      },
+      async invoice(id) { assert.equal(id, signedReceipt.invoiceId); return checkedInvoice; },
+      async payment(id) { assert.equal(id, signedReceipt.paymentId); return payment; }
+    },
+    adjustments: {
+      keyId: env.RAZORPAY_KEY_ID,
+      async refundsForPayment() { return []; },
+      async disputesForPayment() { return disputes; }
+    },
+    db: { async rpc(name, args) { calls.push([name, args]); return { data: 'recorded' }; } }
+  };
+  const input = { brandId, mandate, signedReceipt };
+  await assert.rejects(recordRegionalPaidCycle(input, { ...deps, env: { ...env, NODE_ENV: 'production' } }),
+    /regional_paid_cycle_unavailable/);
+  checkedInvoice = { ...invoice, currency: 'INR' };
+  await assert.rejects(recordRegionalPaidCycle(input, deps), /invoice_requires_review/);
+  checkedInvoice = invoice;
+  disputes = [{ id: 'disp_RegionalUSD' }];
+  await assert.rejects(recordRegionalPaidCycle(input, deps), /regional_paid_cycle_evidence_invalid/);
+  assert.deepEqual(calls, []);
+  disputes = [];
+  assert.equal(await recordRegionalPaidCycle(input, deps), 'recorded');
+  assert.deepEqual(calls, [['record_verified_regional_paid_cycle', {
+    p_brand: brandId, p_subscription: mandate.providerSubscriptionId, p_payment: payment.id, p_invoice: invoice.id,
+    p_currency: 'USD', p_total_minor: 2099, p_start: new Date(start * 1000).toISOString(),
+    p_end: new Date(invoice.billing_end * 1000).toISOString(), p_paid_at: new Date(invoice.paid_at * 1000).toISOString(),
+    p_receipt: signedReceipt.reference
+  }]]);
+});
