@@ -303,6 +303,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             platform = team[team.index('create table public.platform_team_members'):].split(
                 'create function public.list_platform_team_workspace_scopes', 1)[0]
             sql(platform)
+            sql('alter table public.platform_team_workspace_access_audit add column permission text;')
+            sql(migration('20261219214309').split('create function public.read_platform_funded_usage_review', 1)[0])
             owner_lock = migration('20261220022302').split('create function public.record_verified_wallet_refund_as_platform_owner', 1)[0]
             sql(owner_lock)
             for version in ('20261221173002','20261221172956','20261221175517','20261221175610','20261221180602','20261221181134'):

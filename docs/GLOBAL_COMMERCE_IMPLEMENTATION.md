@@ -127,7 +127,7 @@ Paid-only and prepaid grace delivery keep their existing authority. The mixed mo
 
 ### Regional funded usage review
 
-The private regional funded usage review verifies the current Platform Owner and exact unexpired workspace grant. It shows unresolved holds with an unknown provider outcome, an over-ceiling receipt or a signed adjustment blocking the original lot or a required prepaid return. It exposes internal reservation cursors and exact original-currency hold totals. A prior settled charge awaiting a return stays outside the held balance. The projection reads no customer reply content and returns no provider or inbox identifiers. It does not change financial evidence or schedule reconciliation. Any future operator route must retain the platform MFA and scoped read-audit requirements.
+The private regional funded usage review verifies the current Platform Owner and exact unexpired workspace grant. It shows unresolved holds with an unknown provider outcome, an over-ceiling receipt or a signed adjustment blocking the original lot or a required prepaid return. It exposes internal reservation cursors and exact original-currency hold totals. A prior settled charge awaiting a return stays outside the held balance. The projection reads no customer reply content and returns no provider or inbox identifiers. It does not change financial evidence or schedule reconciliation. The disabled staging operator route rechecks Clerk, recent MFA and the exact workspace grant before responding. Its final authority check writes the scoped actor audit without storing review contents.
 
 ### Reviewed regional postpaid consent
 
