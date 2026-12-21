@@ -56,11 +56,14 @@ Each row stays open until its remaining evidence is recorded. Hosted checks perf
 Run the [canonical Preview suite](../scripts/test-canonical-staging-team.mjs) from the backend checkout after the dashboard and backend staging revisions have deployed. Use the linked dashboard Preview environment with the existing Vercel CLI login and the intended dashboard checkout. The runner matches the ready Preview project's staging Git commit to the dashboard checkout and the healthy Render staging revision to the backend checkout. The canonical alias and exact deployment hostname must serve the same entry module. The checks use Vercel's authenticated deployment API and branch Preview environment. [Vercel CLI deployment inspection](https://vercel.com/docs/cli/inspect)
 
 ```sh
-npx vercel --cwd "$TEVIQ_QA_DASHBOARD_CHECKOUT" env run -e preview --git-branch staging -- \
+npm exec --offline --package=vercel@69.6.0 -- vercel env run -e preview --git-branch staging \
+  --project teviq-support-ai-dashboard --scope teviq-ai -- \
   node "$PWD/scripts/test-canonical-staging-team.mjs" --check-only
 ```
 
 Use `--list` to show scenario names. Pass selected names such as `platform:scope-expiry customer:invitation-permissions`, or omit arguments to run the full browser suite. Runs are sequential because they share isolated Clerk Development QA accounts. The browser verifies the pinned entry module before sign-in, and the runner rechecks both deployments after each scenario before recording a pass. The existing harnesses retain their isolated database checks and fixture cleanup. The report includes the two Git revisions, Vercel deployment ID and dashboard entry module. Provider delivery, verified owner provenance and provider-effective billing transitions remain separately tracked in the acceptance matrix.
+
+Set `TEVIQ_QA_EXPECTED_RENDER_REVISION` to the full hosted revision when the checkout has newer test files, documentation or independently applied forward migrations. Set `TEVIQ_QA_STAGING_CA_FILE` to the isolated database’s trusted root certificate to include database verification. The certificate is required when migrations are newer than Render. The runner rejects changes to runtime files or existing migrations. It verifies the staging migration statements over TLS and requires zero pending migrations before starting. The run records the verified database version and rechecks it after the final scenario.
 
 On Render `a39f238` and canonical Preview `dpl_GwzDAEVBNzZdaB2jLBTmMXRDmrtt` at dashboard `d2bcc47`, the signed-in restrictions, support activity and subscription ledger scenarios passed. That run stopped at an unlabeled wallet-ledger assertion. A focused Brave rerun on the same revisions passed exact subpaise credit totals at 320 px, denied out-of-scope reads, attributed the audit to the granted owner, and verified immediate grant revocation in the same Clerk MFA session. Fixture and authenticator cleanup passed. The initial failure did not reproduce and its cause remains unconfirmed. The remaining revision-pinned cases have a separate serial continuation.
 
