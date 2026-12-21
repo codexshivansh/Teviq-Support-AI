@@ -12,7 +12,7 @@ const paidUpgradeMandate = require('../services/paidUpgradeMandate.service');
 const walletAutoTopup = require('../services/walletAutoTopupCapture.service');
 const walletAutoTopupFinancialReview = require('../services/walletAutoTopupFinancialReview.service');
 const walletMandate = require('../services/walletAutoTopupRegistration.service');
-const { regionalSubscriptionChargeLegacyResponse } = require('../services/regionalSubscriptionWebhookEvidence.service');
+const { regionalSubscriptionLegacyResponse } = require('../services/regionalSubscriptionWebhookEvidence.service');
 
 async function reconcileUpgradeMandateHistory(id, eventType, { db, gateway }, result) {
   const mandates = await upgradeMandateHistory.listMandates({ db, result, providerId: id });
@@ -81,7 +81,7 @@ router.post('/', async (req, res) => {
       const id = req.body.payload?.subscription?.entity?.id;
       if (typeof id !== 'string' || !/^sub_[A-Za-z0-9_]{1,124}$/.test(id) ||
           !/^subscription\.[a-z_]{1,48}$/.test(req.body.event)) return res.sendStatus(400);
-      const regionalResponse = await regionalSubscriptionChargeLegacyResponse(req.body, deps.db);
+      const regionalResponse = await regionalSubscriptionLegacyResponse(req.body, req.rawBody, deps.db);
       if (regionalResponse !== null) return res.sendStatus(regionalResponse);
       async function acknowledge() {
         await recordSubscriptionWebhookReceipt(deps.db, {

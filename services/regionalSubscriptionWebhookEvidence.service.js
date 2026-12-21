@@ -1,3 +1,5 @@
+const { createHash } = require('node:crypto');
+const { isRegionalRenewalLifecycleEvent, readRegionalRenewalLifecycleEvent } = require('./regionalRenewalEvidence.service');
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
 
 function regionalSubscriptionWebhookConfig(env = process.env) {
@@ -11,6 +13,11 @@ function regionalSubscriptionWebhookConfig(env = process.env) {
       !secret || secret === env.RAZORPAY_WEBHOOK_SECRET || secret === env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET ||
       !env.SUPABASE_SERVICE_ROLE_KEY || !env.RAZORPAY_KEY_SECRET) return null;
   return { brand, account, secret };
+}
+
+function regionalRenewalIngressEnabled(brand, env = process.env) {
+  return env.REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED === 'true' &&
+    env.REGIONAL_RENEWAL_EVIDENCE_TEST_ENABLED === 'true' && env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND === brand;
 }
 
 function readRegionalSubscriptionCharge(event) {
@@ -42,4 +49,25 @@ async function regionalSubscriptionChargeLegacyResponse(event, db, env = process
   return 503;
 }
 
-module.exports = { regionalSubscriptionWebhookConfig, readRegionalSubscriptionCharge, regionalSubscriptionChargeLegacyResponse };
+async function regionalSubscriptionLegacyResponse(event, rawBody, db, env = process.env) {
+  if (!isRegionalRenewalLifecycleEvent(event?.event)) {
+    return regionalSubscriptionChargeLegacyResponse(event, db, env);
+  }
+  const config = regionalSubscriptionWebhookConfig(env);
+  if (!config || !regionalRenewalIngressEnabled(config.brand, env)) return null;
+
+  const evidence = event.entity === 'event' && event.account_id === config.account
+    ? readRegionalRenewalLifecycleEvent(event) : null;
+  const { data, error } = await db.rpc('read_regional_renewal_delivery', {
+    p_brand: config.brand,
+    ...(evidence || { p_subscription: event.payload?.subscription?.entity?.id, p_plan: null,
+      p_first_debit: null, p_kind: null, p_status: null, p_at: null }),
+    p_digest: evidence ? createHash('sha256').update(rawBody).digest('hex') : null
+  });
+  if (!error && data === 'unmatched') return null;
+  if (!error && data === 'regional_receipt_recorded') return 200;
+  return 503;
+}
+
+module.exports = { regionalSubscriptionWebhookConfig, regionalRenewalIngressEnabled,
+  readRegionalSubscriptionCharge, regionalSubscriptionLegacyResponse };
