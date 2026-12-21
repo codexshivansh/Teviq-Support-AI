@@ -25,6 +25,12 @@ const renewal = {
   id: 'replacement', provider_status: 'created', provider_subscription_id: 'sub_replacement',
   scheduled_start_at: period.period_end, plan_version: 'starter-test-v1', provider_plan_id: 'plan_fixture'
 };
+const capChange = {
+  requestId: 'db8fb14a-fc06-4743-bb1c-cac43f237f01', contractRequestId: 'a49c516f-f5ad-4126-8649-63f883716a02',
+  expectedPolicyRequestId: null, dailyCapSubminor: '9007199254740993', cycleCapSubminor: '0', businessTimezone: 'America/Sao_Paulo'
+};
+let saveCapOutcome = 'recorded';
+let capWrites = 0;
 const regionalPayment = {
   currency: 'USD', netMinor: 1999, taxMinor: 100, totalMinor: 2099,
   periodStart: '2026-11-21T12:00:00.000Z', periodEnd: '2026-12-21T12:00:00.000Z', paidAt: '2026-11-21T12:00:00.000Z'
@@ -119,6 +125,17 @@ const db = {
       data: args.p_brand_id === 'fixture' && args.p_user_id === workspaceOwner ? 'owner' : null,
       error: roleError
     });
+    if (name === 'read_owner_regional_spending_caps') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: 'payer' });
+      return { data: { currency: 'USD', dailyCapSubminor: capChange.dailyCapSubminor, cycleCapSubminor: '0' } };
+    }
+    if (name === 'save_owner_regional_spending_caps') {
+      assert.deepEqual(args, { p_brand: 'fixture', p_actor: 'payer', p_request: capChange.requestId,
+        p_contract: capChange.contractRequestId, p_expected_policy: null, p_daily: capChange.dailyCapSubminor,
+        p_cycle: capChange.cycleCapSubminor, p_timezone: capChange.businessTimezone });
+      capWrites++;
+      return saveCapOutcome === 'unconfirmed' ? { error: { message: 'fixture lost response' } } : { data: saveCapOutcome };
+    }
     if (name === 'read_owner_regional_payment_evidence') {
       assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
       return read(name, {
@@ -779,6 +796,33 @@ walletRecharge.dependencies = () => ({
       pendingRead = null;
     }
     console.log('PASS regional payment evidence is owner-scoped, original-currency, private and redacted on in-flight revocation.');
+
+    Object.assign(process.env, {
+      REGIONAL_CREDIT_CONTRACT_TEST_BRAND: 'fixture', REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
+      REGIONAL_PAID_CAP_SETTINGS_TEST_ENABLED: 'false'
+    });
+    const regionalCaps = (actor, body) => fetch(url + '/subscriptions/fixture/regional-spending-caps', {
+      headers: { 'x-test-user': actor, 'x-forwarded-for': '192.0.2.119', 'content-type': 'application/json' },
+      ...(body ? { method: 'PUT', body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(5000)
+    });
+    assert.equal((await regionalCaps('payer')).status, 404);
+    process.env.REGIONAL_PAID_CAP_SETTINGS_TEST_ENABLED = 'true';
+    assert.equal((await regionalCaps('successor', capChange)).status, 403);
+    assert.equal((await regionalCaps('payer', { ...capChange, dailyCapSubminor: 9007199254740992 })).status, 400);
+    assert.equal((await regionalCaps('payer', { ...capChange, dailyCapSubminor: '9223372036854775808' })).status, 400);
+    assert.equal(capWrites, 0);
+    const capRead = await regionalCaps('payer');
+    assert.equal(capRead.headers.get('cache-control'), 'private, no-store');
+    assert.deepEqual(await capRead.json(), { policy: { currency: 'USD', dailyCapSubminor: capChange.dailyCapSubminor, cycleCapSubminor: '0' } });
+    saveCapOutcome = 'unconfirmed';
+    const lostSave = await regionalCaps('payer', capChange);
+    assert.equal(lostSave.status, 503);
+    assert.deepEqual(await lostSave.json(), { error: 'regional_cap_save_unconfirmed', retryWithSameRequestId: true });
+    saveCapOutcome = 'already_recorded';
+    assert.deepEqual(await (await regionalCaps('payer', capChange)).json(), { status: 'already_recorded' });
+    saveCapOutcome = 'policy_changed';
+    assert.equal((await regionalCaps('payer', capChange)).status, 409);
+    console.log('PASS owner regional cap controls preserve exact amounts and safe retry.');
   } finally {
     server.closeAllConnections();
     await new Promise(resolve => server.close(resolve));
