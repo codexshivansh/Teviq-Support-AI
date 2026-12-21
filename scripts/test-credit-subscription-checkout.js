@@ -827,3 +827,86 @@ test('regional renewal observations require matching provider lifecycle and an e
   assert.equal(calls[1][1].p_status, 'cancelled');
   assert.equal(calls[1][1].p_invoice, null);
 });
+
+test('regional mandate consent is scoped to the current owner and cannot open provider checkout', async t => {
+  fixture(t, { REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
+    REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'false', SUPABASE_SERVICE_ROLE_KEY: 'fixture' });
+  const owner = 'user_RegionalOwner';
+  let currentOwner = owner;
+  const terms = { reviewId: 'bc01c27f-6818-4fce-90e0-8871eb71cbae', consentVersion: 'regional-mandate-v1',
+    countryCode: 'BR', priceVersion: 'credit-subscription-usd-v1', currency: 'USD', netMinor: 1999, taxMinor: 100,
+    totalMinor: 2099, authorizationMinor: 50, authorizationWindowHours: 6,
+    trialHoursFromVerifiedAuthorization: 72, firstDebitHoursFromSetup: 78 };
+  let reviewedTerms = null;
+  let recorded;
+  let postRpcOwnerTransfer = false;
+  const calls = [];
+  const db = {
+    async rpc(name, args) {
+      if (name === 'workspace_team_role') return { data: args.p_user_id === currentOwner ? 'owner' : 'admin' };
+      calls.push(name);
+      assert.deepEqual({ p_brand: args.p_brand, p_actor: args.p_actor }, { p_brand: brandId, p_actor: owner });
+      if (name === 'read_reviewed_regional_mandate_consent') {
+        if (postRpcOwnerTransfer) currentOwner = 'user_RegionalNewOwner';
+        return { data: reviewedTerms };
+      }
+      assert.equal(name, 'accept_reviewed_regional_mandate_consent');
+      if (args.p_terms.taxMinor !== terms.taxMinor) return { data: 'consent_mismatch' };
+      assert.deepEqual(args.p_terms, terms);
+      if (recorded) return { data: 'already_accepted' };
+      recorded = args.p_terms;
+      return { error: new Error('response lost after acceptance') };
+    }
+  };
+  t.mock.method(require('@supabase/supabase-js'), 'createClient', () => db);
+  t.mock.method(billing, 'dependencies', () => ({ db, get gateway() {
+    assert.fail('Saving mandate consent must not use the provider gateway');
+  } }));
+  const express = require('express');
+  const app = express();
+  app.use(express.json());
+  app.use((req, res, next) => {
+    req.auth = { sessionType: 'clerk', userId: req.get('x-test-user') };
+    next();
+  });
+  const permissionPath = require.resolve('../middleware/workspacePermission.middleware');
+  const routesPath = require.resolve('../routes/subscriptions.routes');
+  const cachedPermission = require.cache[permissionPath];
+  const cachedRoutes = require.cache[routesPath];
+  delete require.cache[permissionPath];
+  delete require.cache[routesPath];
+  t.after(() => {
+    require.cache[permissionPath] = cachedPermission;
+    require.cache[routesPath] = cachedRoutes;
+  });
+  app.use(require(routesPath));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const action = ({ actor = owner, workspace = brandId, body } = {}) =>
+    fetch(`http://127.0.0.1:${server.address().port}/${workspace}/regional-checkout/mandate-consent`, {
+      method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+      headers: { 'x-test-user': actor, 'content-type': 'application/json' }, signal: AbortSignal.timeout(5000)
+    });
+
+  assert.equal((await action()).status, 404);
+  process.env.REGIONAL_MANDATE_CONSENT_TEST_ENABLED = 'true';
+  assert.equal((await action({ actor: 'user_FormerOwner' })).status, 403);
+  assert.equal((await action({ workspace: 'other-workspace' })).status, 404);
+  assert.equal((await action({ body: { terms, providerSubscriptionId: 'sub_Fixture' } })).status, 400);
+  assert.deepEqual(calls, []);
+  assert.equal((await action()).status, 404);
+  reviewedTerms = terms;
+  const offered = await action();
+  assert.equal(offered.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await offered.json(), { terms, checkoutAvailable: false });
+  assert.equal((await action({ body: { terms: { ...terms, taxMinor: 0 } } })).status, 409);
+  assert.equal(recorded, undefined);
+  const uncertain = await action({ body: { terms } });
+  assert.equal(uncertain.status, 503);
+  assert.equal(uncertain.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await (await action({ body: { terms } })).json(), { status: 'already_accepted', checkoutAvailable: false });
+  postRpcOwnerTransfer = true;
+  assert.equal((await action()).status, 403);
+  assert.equal((await action({ body: { terms } })).status, 403);
+});
