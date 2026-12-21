@@ -255,6 +255,9 @@ async function main() {
         } : null };
       }
       if (name === "read_platform_wallet_ledger") {
+        if (args.p_brand_id === "credit-ledger-unreconciled") {
+          return { data: null, error: { message: "inconsistent_purchased_credit_ledger" } };
+        }
         if (!["assigned", "inconsistent", "credit-ledger", "credit-ledger-invalid", "credit-ledger-expired", "credit-ledger-wrong-review"]
           .includes(args.p_brand_id)) return { data: null };
         const credit = args.p_brand_id.startsWith("credit-ledger") ? {
@@ -642,6 +645,9 @@ async function main() {
       availableUnits: "9007199254740993", reviewUnits: "2", heldUnits: "1", purchaseFundingUnderReview: true
     });
     assert.equal((await fetch(`${base}/workspaces/credit-ledger-invalid/wallet-ledger`)).status, 503);
+    const unreconciledLedger = await fetch(`${base}/workspaces/credit-ledger-unreconciled/wallet-ledger`);
+    assert.equal(unreconciledLedger.status, 503);
+    assert.deepEqual(await unreconciledLedger.json(), { error: "platform_access_unavailable" });
     assert.equal((await fetch(`${base}/workspaces/credit-ledger-expired/wallet-ledger`)).status, 403);
     assert.equal((await fetch(`${base}/workspaces/credit-ledger-wrong-review/wallet-ledger`)).status, 503);
     const fundedReviewUrl = `${base}/workspaces/assigned/funded-usage-review`;
