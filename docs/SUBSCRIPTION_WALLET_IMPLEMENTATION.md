@@ -15,6 +15,8 @@ Source of truth: the two v1 architecture documents on the user's Desktop, subseq
 
 ## Current verified state
 
+Point 7 postpaid consent and exposure storage is installed on isolated staging at migration `20261221135000`. It has no active funding or provider caller. Exact verified paid-cycle, current paid access and mandate checks passed in a staging rollback fixture. Native PostgreSQL 17 tests passed concurrent duplicate requests, competing cap holds, repeat settlement and reserve/revoke ordering. Read-back verified zero consent or reservation records and that authenticated database clients cannot reserve exposure. Approved postpaid terms, combined caps, provider authorization collection and integration with the funded usage path remain open. [Postpaid journal PR](https://github.com/codexshivansh/Teviq-Support-AI/pull/42)
+
 - Migrations 0064–0070 were applied to isolated staging Supabase. Migration 0068 adds service-only, evidence-recorded reconciliation for unknown Groq outcomes. Migration 0069 prioritizes included tokens released by other reservations before settling a prepaid reservation. Migration 0070 prohibits overlapping cycles for one tenant.
 - Razorpay Test Mode reactivation verified one capture, signed receipts and one paid usage cycle. The funded meter reserved against that cycle and preserved the hold on an unknown Groq outcome. The flags default off outside explicitly configured staging.
 - Legacy daily usage is counted when a cycle is first recorded; excess is preserved as historical overage without charging wallet credit.
