@@ -3,7 +3,7 @@
 do $regional_proof_erasure$
 declare
   brand constant text := 'regional-admission-native';
-  customer constant text := 'NativeAdmissionCustomer';
+  customer constant text := 'NativeAdmissionErasureCustomer';
   worker constant uuid := 'beef0000-0000-4000-8000-000000000011';
   operation constant uuid := 'beef0000-0000-4000-8000-000000000021';
   reservation constant uuid := 'beef0000-0000-4000-8000-000000000079';
@@ -13,7 +13,8 @@ declare
   status text;
 begin
   select id into strict inbox_id from public.channel_message_inbox
-    where brand_id=brand and customer_id=customer and reply_operation_id=operation;
+    where brand_id=brand and customer_id='NativeAdmissionCustomer' and reply_operation_id=operation;
+  update public.channel_message_inbox set customer_id=customer where id=inbox_id;
   status := teviq_billing_private.admit_regional_meta_prepaid_grace(
     reservation,brand,'USD','whatsapp','fixture',1000,20000,inbox_id,worker,operation);
   if status is distinct from 'reserved' then raise exception 'Synthetic grace hold failed: %',status; end if;
