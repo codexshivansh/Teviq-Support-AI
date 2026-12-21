@@ -1,5 +1,5 @@
 const { verifyCapturedPayment } = require('./billingVerification.service');
-const { getRegionalCreditRechargeVersion } = require('./creditBillingCatalog.service');
+const { creditOfferEnabled, getRegionalCreditRechargeVersion } = require('./creditBillingCatalog.service');
 
 const orderId = /^order_[A-Za-z0-9]{1,80}$/;
 const paymentId = /^pay_[A-Za-z0-9]{1,80}$/;
@@ -132,4 +132,27 @@ async function readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway 
   });
 }
 
-module.exports = { verifyRegionalPrepaidRechargeCapture, readRegionalPrepaidRechargeCapture };
+// The quote comes from trusted order storage. The RPC independently rechecks it,
+// requires an authenticated capture receipt and serializes with known adjustments.
+async function postRegionalPrepaidRechargeCapture({ workspaceId, quote }, { db, gateway, env = process.env }) {
+  if (!creditOfferEnabled(env) || env.BILLING_TEST_ENABLED !== 'true' ||
+      env.REGIONAL_PREPAID_POSTING_TEST_ENABLED !== 'true' || env.REGIONAL_PREPAID_POSTING_TEST_BRAND !== workspaceId ||
+      !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID) {
+    throw new Error('regional_prepaid_posting_unavailable');
+  }
+  const capture = await readRegionalPrepaidRechargeCapture({ workspaceId, quote, gateway });
+  const result = await db.rpc('post_verified_regional_prepaid_capture', {
+    p_id: capture.rechargeId, p_brand: capture.workspaceId,
+    p_order: capture.providerOrderId, p_payment: capture.providerPaymentId,
+    p_price_version: capture.priceVersion, p_currency: capture.currency, p_total_minor: capture.totalMinor
+  });
+  if (result.error || !['posted', 'already_posted', 'capture_mismatch', 'capture_receipt_required',
+    'adjustment_review_required', 'payment_conflict'].includes(result.data)) {
+    throw new Error('regional_prepaid_posting_unconfirmed');
+  }
+  return result.data;
+}
+
+module.exports = {
+  verifyRegionalPrepaidRechargeCapture, readRegionalPrepaidRechargeCapture, postRegionalPrepaidRechargeCapture
+};

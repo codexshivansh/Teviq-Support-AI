@@ -1,0 +1,92 @@
+-- Run after the regional contract fixture in the same rollback transaction.
+insert into teviq_billing_private.regional_prepaid_orders
+  (id, brand_id, provider_order_id, price_version, currency, credit_tokens, net_minor, tax_minor, total_minor, quote_evidence_reference)
+values
+  ('12425c05-6d6b-443a-ba44-4482b4c55e01','qa-regional-contract-india','order_RegionalIndia1','credit-recharge-inr-v2','INR',500000,10000,1800,11800,'qa-india'),
+  ('12425c05-6d6b-443a-ba44-4482b4c55e02','qa-regional-contract-global','order_RegionalGlobal1','credit-recharge-usd-v1','USD',1253133,500,0,500,'qa-global'),
+  ('12425c05-6d6b-443a-ba44-4482b4c55e03','qa-regional-contract-global','order_RegionalGlobal2','credit-recharge-usd-v1','USD',1253133,500,0,500,'qa-global-second');
+
+do $privileges$
+begin
+  if has_function_privilege('anon','public.post_verified_regional_prepaid_capture(uuid,text,text,text,text,text,bigint)','execute')
+    or has_function_privilege('authenticated','public.record_verified_regional_prepaid_adjustment(text,text,text,text,text,text)','execute')
+    or has_table_privilege('service_role','teviq_billing_private.regional_prepaid_credits','select,insert,update,delete')
+    or has_table_privilege('service_role','teviq_billing_private.regional_prepaid_orders','select,insert,update,delete')
+    or has_table_privilege('service_role','teviq_billing_private.regional_prepaid_capture_receipts','select,insert,update,delete')
+    or has_table_privilege('service_role','teviq_billing_private.regional_prepaid_adjustments','select,insert,update,delete')
+  then raise exception 'Regional prepaid state leaked to an app role'; end if;
+end;
+$privileges$;
+
+set role service_role;
+do $receipt_required$
+begin
+  if public.post_verified_regional_prepaid_capture(
+      '12425c05-6d6b-443a-ba44-4482b4c55e01','qa-regional-contract-india','order_RegionalIndia1',
+      'pay_India1','credit-recharge-inr-v2','INR',11800) <> 'capture_receipt_required'
+  then raise exception 'Unsigned capture evidence posted a credit'; end if;
+end;
+$receipt_required$;
+reset role;
+
+insert into teviq_billing_private.regional_prepaid_capture_receipts (order_id, provider_payment_id, provider_event_id)
+values
+  ('12425c05-6d6b-443a-ba44-4482b4c55e01','pay_India1','evt_regional_india'),
+  ('12425c05-6d6b-443a-ba44-4482b4c55e02','pay_Global1','evt_regional_global'),
+  ('12425c05-6d6b-443a-ba44-4482b4c55e03','pay_India1','evt_regional_global_second');
+
+set role service_role;
+do $posting$
+declare
+  india constant uuid := '12425c05-6d6b-443a-ba44-4482b4c55e01';
+  global_first constant uuid := '12425c05-6d6b-443a-ba44-4482b4c55e02';
+  global_second constant uuid := '12425c05-6d6b-443a-ba44-4482b4c55e03';
+  india_brand constant text := 'qa-regional-contract-india';
+  global_brand constant text := 'qa-regional-contract-global';
+begin
+  if public.post_verified_regional_prepaid_capture(india,global_brand,'order_RegionalIndia1','pay_India1','credit-recharge-inr-v2','INR',11800)
+      <> 'capture_mismatch'
+    or public.post_verified_regional_prepaid_capture(india,india_brand,'order_RegionalIndia1','pay_India1','credit-recharge-inr-v2','USD',11800)
+      <> 'capture_mismatch'
+    or public.post_verified_regional_prepaid_capture(india,india_brand,'order_RegionalIndia1','pay_India1','credit-recharge-inr-v2','INR',11801)
+      <> 'capture_mismatch'
+    or public.post_verified_regional_prepaid_capture(india,india_brand,'order_RegionalIndia1','pay_India1','credit-recharge-usd-v1','INR',11800)
+      <> 'capture_mismatch'
+  then raise exception 'Altered capture was accepted'; end if;
+
+  if public.post_verified_regional_prepaid_capture(india,india_brand,'order_RegionalIndia1','pay_India1','credit-recharge-inr-v2','INR',11800)
+      <> 'posted' then raise exception 'INR capture was not posted'; end if;
+  if public.post_verified_regional_prepaid_capture(india,india_brand,'order_RegionalIndia1','pay_India1','credit-recharge-inr-v2','INR',11800)
+      <> 'already_posted' then raise exception 'INR capture replay changed the result'; end if;
+  if public.post_verified_regional_prepaid_capture(global_second,global_brand,'order_RegionalGlobal2','pay_India1','credit-recharge-usd-v1','USD',500)
+      <> 'payment_conflict' then raise exception 'One payment funded two regional orders'; end if;
+  if public.post_verified_regional_prepaid_capture(global_first,global_brand,'order_RegionalGlobal1','pay_Global1','credit-recharge-usd-v1','USD',500)
+      <> 'posted' then raise exception 'USD capture was not posted'; end if;
+
+  if public.record_verified_regional_prepaid_adjustment(global_brand,'order_RegionalGlobal1','pay_Global1','INR','evt_regional_dispute','dispute')
+      <> 'adjustment_mismatch' then raise exception 'Wrong original currency was accepted'; end if;
+  if public.record_verified_regional_prepaid_adjustment(global_brand,'order_RegionalGlobal1','pay_Global1','USD','evt_regional_dispute','dispute')
+      <> 'recorded' then raise exception 'Post-capture dispute was lost'; end if;
+  if public.record_verified_regional_prepaid_adjustment(global_brand,'order_RegionalGlobal1','pay_Global1','USD','evt_regional_dispute','dispute')
+      <> 'already_recorded' then raise exception 'Dispute replay was not exact'; end if;
+  if public.record_verified_regional_prepaid_adjustment(global_brand,'order_RegionalGlobal2','pay_Global2','USD','evt_regional_dispute','dispute')
+      <> 'adjustment_conflict' then raise exception 'A provider event crossed orders'; end if;
+  if public.record_verified_regional_prepaid_adjustment(global_brand,'order_RegionalGlobal2','pay_Global2','USD','evt_regional_refund','refund')
+      <> 'recorded' then raise exception 'Pre-capture refund was lost'; end if;
+  if public.post_verified_regional_prepaid_capture(global_second,global_brand,'order_RegionalGlobal2','pay_Global2','credit-recharge-usd-v1','USD',500)
+      <> 'adjustment_review_required' then raise exception 'Posting ignored a prior refund'; end if;
+  if public.post_verified_regional_prepaid_capture(global_first,global_brand,'order_RegionalGlobal1','pay_Global1','credit-recharge-usd-v1','USD',500)
+      <> 'adjustment_review_required' then raise exception 'Replay hid the dispute'; end if;
+end;
+$posting$;
+reset role;
+
+do $retained$
+begin
+  if (select count(*) from teviq_billing_private.regional_prepaid_credits
+      where provider_payment_id in ('pay_India1','pay_Global1','pay_Global2')) <> 2
+    or (select count(*) from teviq_billing_private.regional_prepaid_adjustments
+      where provider_event_id in ('evt_regional_dispute','evt_regional_refund')) <> 2
+  then raise exception 'Original credit or adjustment history was overwritten'; end if;
+end;
+$retained$;

@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { verifyRegionalPrepaidRechargeCapture: verify, readRegionalPrepaidRechargeCapture: readCapture } = require('../services/regionalRechargeCapture.service');
+const { verifyRegionalPrepaidRechargeCapture: verify, readRegionalPrepaidRechargeCapture: readCapture, postRegionalPrepaidRechargeCapture: postCapture } = require('../services/regionalRechargeCapture.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
 
 const examples = [
@@ -144,6 +144,40 @@ test('fails closed on unavailable or incomplete dispute read-back', async () => 
   const { gateway, requests } = providerFixture(input);
   await assert.rejects(readCapture({ ...input, gateway, workspaceId: 'another-workspace' }), /invalid_regional_recharge_quote/);
   assert.deepEqual(requests, []);
+});
+
+test('hands exact verified capture terms to the gated atomic posting RPC', async () => {
+  for (const terms of examples) {
+    const input = fixture(terms);
+    const { gateway, requests } = providerFixture(input);
+    const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+    const env = {
+      NODE_ENV: 'staging', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+      PRODUCTION_SUPABASE_URL: 'https://prod-fixture.supabase.co', BILLING_TEST_ENABLED: 'true',
+      CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', REGIONAL_PREPAID_POSTING_TEST_ENABLED: 'true',
+      REGIONAL_PREPAID_POSTING_TEST_BRAND: input.workspaceId, RAZORPAY_KEY_ID: gateway.keyId
+    };
+    const calls = [];
+    let outcome = 'capture_receipt_required';
+    const db = { rpc: async (name, args) => {
+      calls.push([name, args]);
+      return { data: outcome };
+    } };
+    const deps = { db, gateway, env };
+    await assert.rejects(postCapture(input, { ...deps, env: { ...env, NODE_ENV: 'production' } }),
+      /regional_prepaid_posting_unavailable/);
+    await assert.rejects(postCapture({ ...input, workspaceId: 'other-workspace' }, deps),
+      /regional_prepaid_posting_unavailable/);
+    assert.deepEqual(requests, []);
+    assert.deepEqual(calls, []);
+    assert.equal(await postCapture(input, deps), 'capture_receipt_required');
+    assert.deepEqual(calls, [['post_verified_regional_prepaid_capture', {
+      p_id: input.quote.rechargeId, p_brand: input.workspaceId, p_order: input.order.id, p_payment: input.payment.id,
+      p_price_version: terms.priceVersion, p_currency: terms.currency, p_total_minor: terms.totalMinor
+    }]]);
+    outcome = 'already_posted';
+    assert.equal(await postCapture(input, deps), 'already_posted');
+  }
 });
 
 function providerFixture(input, disputePages = [{ entity: 'collection', count: '0', has_more: false, items: [] }]) {

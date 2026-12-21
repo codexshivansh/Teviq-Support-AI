@@ -2064,8 +2064,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
   .split('\ndo $unattested$');
  await db.exec(contractSetup);
  await db.exec('do $unattested$'+contractAssertions);
+ await db.exec(fs.readFileSync('supabase/migrations/20261221144144_regional_prepaid_capture_posting.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-prepaid-capture-posting.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
+ console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
