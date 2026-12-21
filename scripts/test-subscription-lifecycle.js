@@ -2183,16 +2183,22 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  // The lot fixture rolled back the real allocation migration along with its data.
  await db.exec(fs.readFileSync('supabase/migrations/20261221160224_journal_regional_prepaid_allocations.sql','utf8'));
  await db.exec(fs.readFileSync('supabase/migrations/20261221165612_admit_regional_meta_prepaid_grace.sql','utf8'));
- await db.exec('savepoint regional_meta_grace_admission_fixture');
- await db.exec(fs.readFileSync('scripts/test-regional-meta-grace-admission.sql','utf8'));
- await db.exec('rollback to savepoint regional_meta_grace_admission_fixture');
- console.log('PASS atomic regional Meta prepaid grace, cross-channel caps and recover-only replay');
 
  await db.exec(fs.readFileSync('supabase/migrations/20261221170306_manage_owner_regional_spending_caps.sql','utf8'));
  await db.exec('savepoint owner_regional_spending_caps_fixture');
  await db.exec(fs.readFileSync('scripts/test-owner-regional-spending-caps.sql','utf8'));
  await db.exec('rollback to savepoint owner_regional_spending_caps_fixture');
  console.log('PASS owner regional cap settings, exact amounts, stale form denial and replay');
+
+ for (const name of [
+  '20261217184200_record_funded_groq_provider_receipts.sql',
+  '20261221170220_reserve_groq_cross_rail_identities.sql',
+  '20261221170905_record_regional_sealed_groq_receipts.sql'
+ ]) await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-meta-grace-admission.sql','utf8'));
+ console.log('PASS atomic regional Meta prepaid grace, cross-channel caps and recover-only replay');
+ await db.exec(fs.readFileSync('scripts/test-regional-sealed-groq-receipt.sql','utf8'));
+ console.log('PASS sealed regional dispatch, immutable Groq receipt, global identity collision and preserved holds');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
