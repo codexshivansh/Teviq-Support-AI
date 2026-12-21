@@ -5,7 +5,8 @@ const { join } = require('node:path');
 const { parse } = require('dotenv');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
-const { creditSubscriptionPlan, creditTestProviderPlanName } = require('../services/creditBillingCatalog.service');
+const { creditSubscriptionPlan, creditTestProviderPlanName,
+  verifyRegionalCreditProviderPlan } = require('../services/creditBillingCatalog.service');
 
 const stageDatabase = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 
@@ -42,13 +43,26 @@ async function findPlan(gateway) {
 
 async function run() {
   const args = process.argv.slice(2);
-  if (args.length > 1 || (args.length === 1 && args[0] !== '--create')) throw new Error('expected_optional_create');
+  const regional = args.length === 2 && args[0] === '--verify-market' && ['india', 'international'].includes(args[1]);
+  if (!regional && (args.length > 1 || (args.length === 1 && args[0] !== '--create'))) {
+    throw new Error('expected_optional_create_or_verify_market');
+  }
   const env = parse(await readFile(join(__dirname, '../.env.staging')));
   if (env.NODE_ENV !== 'staging' || !isBillingTestDatabaseConfigured(env) ||
       new URL(env.SUPABASE_URL).origin !== stageDatabase || !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '')) {
     throw new Error('isolated_staging_test_mode_required');
   }
   const gateway = createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET });
+  if (regional) {
+    let mappings;
+    try {
+      mappings = JSON.parse(env.RAZORPAY_TEST_PLAN_IDS || '{}');
+    } catch {
+      throw new Error('credit_plan_not_configured');
+    }
+    console.log(JSON.stringify(await verifyRegionalCreditProviderPlan(gateway, mappings, args[1])));
+    return;
+  }
   let match = await findPlan(gateway);
   if (!match && args[0] === '--create') {
     const journalDirectory = join(homedir(), '.codex', 'teviq-private-approvals');

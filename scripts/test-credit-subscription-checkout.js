@@ -1,7 +1,9 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const billing = require('../services/subscriptionBilling.service');
-const { creditSubscriptionPlan, creditTestProviderPlanName } = require('../services/creditBillingCatalog.service');
+const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer,
+  quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit,
+  verifyRegionalCreditProviderPlan } = require('../services/creditBillingCatalog.service');
 
 const brandId = 'credit-qa';
 const userId = 'credit-owner';
@@ -89,6 +91,96 @@ function fixture(t, extraFlags = {}) {
   };
   return f;
 }
+
+test('regional offers fix both prices and share one immutable credit product', () => {
+  assert.equal(unitsPerCredit, 1_000);
+  const expected = [
+    ['india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000],
+    ['international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399]
+  ];
+  for (const [market, currency, version, amountMinor, rateVersion, rateMinor] of expected) {
+    const offer = getRegionalCreditOffer(market);
+    assert.deepEqual(offer, {
+      market,
+      includedConversationEstimate: 150,
+      subscription: {
+        productId: 'teviq', version, name: 'Teviq', amountMinor, currency, interval: 'month',
+        monthlyCredits: 1_000, channels: ['widget', 'whatsapp', 'instagram'], trialDays: 3
+      },
+      recharge: { version: rateVersion, currency, priceQuantity: 1_000, amountMinor: rateMinor }
+    });
+    assert.ok([offer, offer.subscription, offer.subscription.channels, offer.recharge].every(Object.isFrozen));
+  }
+  for (const market of ['INR', 'unsupported', '', 'constructor', '__proto__', null]) {
+    assert.equal(getRegionalCreditOffer(market), null);
+    assert.throws(() => quoteRegionalCreditRecharge(market, 1_000, 0), /credit_market_unavailable/);
+  }
+});
+
+test('regional recharge quotes use the exact tariff and round in original minor units', () => {
+  assert.deepEqual(quoteRegionalCreditRecharge('india', 1_000, 1_800), {
+    priceVersion: 'credit-recharge-inr-v2', currency: 'INR', credits: 1_000,
+    netMinor: 20_000, taxMinor: 3_600, totalMinor: 23_600, taxBps: 1_800
+  });
+  assert.deepEqual(quoteRegionalCreditRecharge('international', 1_000, 0), {
+    priceVersion: 'credit-recharge-usd-v1', currency: 'USD', credits: 1_000,
+    netMinor: 399, taxMinor: 0, totalMinor: 399, taxBps: 0
+  });
+  assert.equal(quoteRegionalCreditRecharge('international', 500, 0).netMinor, 200);
+  for (const credits of [1, 0, -1, 1_000.5, '1000', Infinity]) {
+    assert.throws(() => quoteRegionalCreditRecharge('international', credits, 0), /invalid_credit_quantity/);
+  }
+  assert.throws(() => quoteRegionalCreditRecharge('india', Number.MAX_SAFE_INTEGER, 0), /invalid_credit_quantity/);
+  assert.throws(() => quoteRegionalCreditRecharge('india', 1_000, null), /recharge_tax_unavailable/);
+});
+
+test('existing preview, recharge price and checkout gate remain bound to their original versions', async t => {
+  const preview = creditOfferPreview({ ...flags, WALLET_RECHARGE_TAX_BPS: '0' });
+  assert.equal(preview.subscription.version, 'credit-subscription-inr-v1');
+  assert.equal(preview.recharge.priceVersion, 'credit-recharge-inr-test-v1');
+  assert.equal(quoteCreditRecharge(1_000, 0).totalMinor, 19_900);
+  const f = fixture(t);
+  for (const market of ['india', 'international']) {
+    const { version } = getRegionalCreditOffer(market).subscription;
+    await assert.rejects(billing.start({ ...request, planId: version }, f), /invalid_plan/);
+  }
+  assert.deepEqual(f.changes, []);
+});
+
+test('regional provider read-back binds the exact monthly Test Mode plan for each market', async () => {
+  const fixtures = [
+    ['india', 'credit-subscription-inr-v2', 'plan_India', 'Teviq AI Credits INR v2 (Test)', 99_900, 'INR'],
+    ['international', 'credit-subscription-usd-v1', 'plan_Usd', 'Teviq AI Credits USD v1 (Test)', 1_999, 'USD']
+  ];
+  for (const [market, version, providerPlanId, name, amountMinor, currency] of fixtures) {
+    const mapping = { [version]: providerPlanId, [creditSubscriptionPlan.id]: 'plan_Original' };
+    let calls = 0;
+    const verify = plan => verifyRegionalCreditProviderPlan({ plan: async id => {
+      assert.equal(id, providerPlanId);
+      calls++;
+      return plan;
+    } }, mapping, market);
+    const item = { name, amount: amountMinor, currency };
+    const exact = { id: providerPlanId, entity: 'plan', period: 'monthly', interval: 1, item };
+    assert.deepEqual(await verify(exact), { version, providerPlanId, amountMinor, currency, period: 'monthly', interval: 1 });
+    for (const plan of [{ ...exact, id: 'plan_Original' }, { ...exact, interval: 12 }, { ...exact, period: 'yearly' },
+      { ...exact, entity: 'subscription' }, { ...exact, item: { ...item, amount: String(amountMinor) } },
+      { ...exact, item: { ...item, currency: currency === 'INR' ? 'USD' : 'INR' } },
+      { ...exact, item: { ...item, name: creditTestProviderPlanName } }, null]) {
+      await assert.rejects(verify(plan), /credit_plan_terms_mismatch/);
+    }
+    assert.equal(calls, 9);
+  }
+});
+
+test('read-back denies unavailable, malformed and aliased regional mappings without provider requests', async () => {
+  const shouldNotRead = { plan: async () => assert.fail('The provider was contacted for an ineligible plan') };
+  const version = 'credit-subscription-usd-v1';
+  await assert.rejects(verifyRegionalCreditProviderPlan(shouldNotRead, {}, 'unsupported'), /credit_market_unavailable/);
+  for (const mapping of [{}, null, { [version]: ['plan_A'] }, { [version]: 'plan_A', [creditSubscriptionPlan.id]: 'plan_A' }]) {
+    await assert.rejects(verifyRegionalCreditProviderPlan(shouldNotRead, mapping, 'international'), /credit_plan_not_configured/);
+  }
+});
 
 test('eligibility and explicit credit consent precede provider work', async t => {
   const f = fixture(t);
