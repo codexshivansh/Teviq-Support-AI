@@ -2036,6 +2036,7 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('rollback');
  console.log('PASS reviewed workspace billing country, eligible currency, exact replay and billing history protection');
  await db.exec(fs.readFileSync('supabase/migrations/20261221135000_postpaid_consent_and_exposure.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221144156_enforce_regional_postpaid_tariffs.sql','utf8'));
  const {rows:[postpaidPrivileges]}=await db.query(`select
   has_function_privilege('service_role','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as service_reserves,
   has_function_privilege('authenticated','public.reserve_postpaid_usage(uuid,text,uuid,text,text,bigint)','execute') as customer_reserves,
@@ -2064,8 +2065,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
   .split('\ndo $unattested$');
  await db.exec(contractSetup);
  await db.exec('do $unattested$'+contractAssertions);
+ await db.exec(fs.readFileSync('supabase/migrations/20261221144144_regional_prepaid_capture_posting.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-regional-prepaid-capture-posting.sql','utf8'));
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
+ console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');

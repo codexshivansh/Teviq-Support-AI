@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import json
 import os
 import subprocess
 import tempfile
@@ -50,7 +51,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
           alter table public.billing_subscriptions add column subscription_refund_review_required boolean not null default false;''')
         sql((MIGRATIONS / '20261221135000_postpaid_consent_and_exposure.sql').read_text())
 
-        def seed(brand, owner=None, cycle_kind='paid', verified=True, end="now()+interval '1 hour'"):
+        def seed(brand, owner=None, cycle_kind='paid', verified=True, end="now()+interval '1 hour'", *,
+                 currency='INR', amount_minor=99900):
             owner = owner or f'owner-{brand}'
             subscription = str(uuid4())
             cycle = str(uuid4())
@@ -59,12 +61,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
               insert into public.billing_subscriptions
                 (id,brand_id,owner_user_id,plan_version,provider_plan_id,provider_subscription_id,
                   amount_paise,currency,features,max_calls_per_day,max_tokens_per_day,consent_version,provider_status,paid_until)
-              values ('{subscription}','{brand}','{owner}','fixture','fixture','sub_{brand}',99900,'INR',
+              values ('{subscription}','{brand}','{owner}','fixture','fixture','sub_{brand}',{amount_minor},'{currency}',
                 '["widget","whatsapp","instagram"]',30,30000,'fixture','active',{end});
               insert into public.billing_subscription_payments
                 (payment_id,invoice_id,subscription_id,provider_subscription_id,
                   period_start,period_end,amount_paise,provider_paid_at)
-              values ('pay_{brand}','inv_{brand}','{subscription}','sub_{brand}',now()-interval '2 hours',{end},99900,
+              values ('pay_{brand}','inv_{brand}','{subscription}','sub_{brand}',now()-interval '2 hours',{end},{amount_minor},
                 {"now()-interval '1 hour'" if verified else 'null'});
               insert into public.ai_trial_limits (brand_id,enabled,access_mode,starts_at,ends_at)
               values ('{brand}',true,'paid',now()-interval '2 hours',{end});
@@ -76,16 +78,16 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
         def as_service(expression):
             return sql(f'set role service_role; select {expression}')
 
-        def record(fixture, consent_id, digest, *, cap=10, currency='INR', actor=None, rate=(7, 1000)):
+        def record(fixture, consent_id, digest, *, cap=10, currency='INR', actor=None, rate=(7, 1000), version='fixture-v1'):
             brand, owner, _, cycle = fixture
             return as_service(f"public.record_postpaid_usage_consent('{consent_id}','{brand}','{actor or owner}',"
-                              f"'{cycle}','{currency}','fixture-v1',{rate[0]},{rate[1]},{cap},'terms-v1','{digest}',"
+                              f"'{cycle}','{currency}','{version}',{rate[0]},{rate[1]},{cap},'terms-v1','{digest}',"
                               f"(select period_end from public.ai_usage_cycles where id='{cycle}'))")
 
-        def bind(fixture, consent_id, digest, *, cap=10, currency='INR'):
+        def bind(fixture, consent_id, digest, *, cap=10, currency='INR', version='fixture-v1'):
             brand, owner, _, cycle = fixture
             return as_service(f"public.bind_postpaid_usage_authorization('{consent_id}','{brand}','{owner}',"
-                              f"'{currency}','fixture-v1',{cap},'{digest}',(select period_end "
+                              f"'{currency}','{version}',{cap},'{digest}',(select period_end "
                               f"from public.ai_usage_cycles where id='{cycle}'))")
 
         def reserve(brand, consent_id, reservation_id, tokens, *, currency='INR', rate='fixture-v1'):
@@ -247,5 +249,62 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
         denied(f"set role anon; select public.revoke_postpaid_usage_consent('{consent_b}','b','{b[1]}')",
                'permission denied')
         print('PASS native postpaid consent, verified paid-cycle and provider binding, exposure cap, recovery and concurrency')
+
+        before_tariff = seed('preexisting-tariff')
+        before_consent, before_hold = str(uuid4()), str(uuid4())
+        assert record(before_tariff, before_consent, '8c' * 32) == 'recorded'
+        assert bind(before_tariff, before_consent, '9c' * 32) == 'verified'
+        assert reserve(before_tariff[0], before_consent, before_hold, 50) == 'reserved'
+
+        sql('create schema teviq_billing_private; revoke all on schema teviq_billing_private from public, anon, authenticated, service_role;')
+        sql((MIGRATIONS / '20261221144156_enforce_regional_postpaid_tariffs.sql').read_text())
+
+        try:
+            reserve(before_tariff[0], before_consent, str(uuid4()), 1)
+        except subprocess.CalledProcessError as error:
+            assert 'postpaid_tariff_unavailable' in error.stderr
+        else:
+            raise AssertionError('Historical tariff admitted new exposure')
+        assert totals(before_consent) == '50|0'
+        assert reserve(before_tariff[0], before_consent, before_hold, 50) == 'already_reserved'
+        assert revoke(before_tariff[0], before_consent, before_tariff[1]) == 'revoked'
+        assert finalize(before_tariff[0], before_consent, before_hold, 35, 'ad' * 32) == 'settled'
+        assert totals(before_consent) == '0|35'
+
+        # The legacy subscription table is INR-only. Emulate the future USD
+        # paid-cycle schema in this disposable cluster, without a rollout.
+        sql('alter table public.billing_subscriptions drop constraint billing_subscriptions_currency_check')
+        offers = json.loads(subprocess.check_output(['node', '-e', """
+          const { getRegionalCreditOffer } = require('./services/creditBillingCatalog.service');
+          process.stdout.write(JSON.stringify(['india', 'international'].map(getRegionalCreditOffer)));
+        """], cwd=MIGRATIONS.parents[1], text=True))
+        for offer, tokens, consent_digest, authorization_digest in zip(
+            offers, (50, 2506), ('ac', 'ba'), ('ab', 'bc')
+        ):
+            recharge = offer['recharge']
+            currency, version, price = recharge['currency'], recharge['version'], recharge['amountMinor']
+            token_quantity = recharge['priceQuantity'] * 1000
+            workspace = seed(f'regional-{currency.lower()}', currency=currency,
+                             amount_minor=offer['subscription']['amountMinor'])
+            consent, hold = str(uuid4()), str(uuid4())
+            for wrong_version, wrong_rate in ((version, (price - 1, token_quantity)),
+                                               (version, (price, token_quantity + 1)),
+                                               ('unapproved-v1', (price, token_quantity))):
+                try:
+                    record(workspace, consent, consent_digest * 32, cap=1, currency=currency,
+                           rate=wrong_rate, version=wrong_version)
+                except subprocess.CalledProcessError as error:
+                    assert 'postpaid_tariff_unavailable' in error.stderr
+                else:
+                    raise AssertionError(f'Unapproved tariff accepted for {currency}')
+
+            assert record(workspace, consent, consent_digest * 32, cap=1, currency=currency,
+                          rate=(price, token_quantity), version=version) == 'recorded'
+            assert bind(workspace, consent, authorization_digest * 32, cap=1,
+                        currency=currency, version=version) == 'verified'
+            assert reserve(workspace[0], consent, hold, tokens + 1, currency=currency, rate=version) == 'cap_exceeded'
+            assert reserve(workspace[0], consent, hold, tokens, currency=currency, rate=version) == 'reserved'
+        print('PASS native INR and USD tariff binding, fractional cap and historical recovery')
+
     finally:
         command('pg_ctl', '-D', data, '-m', 'immediate', '-w', 'stop')
