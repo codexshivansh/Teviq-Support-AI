@@ -2177,6 +2177,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  assert.equal(regionalSafety.ceiling?.maxCallsPerDay,creditSubscriptionPlan.max_calls_per_day);
  assert.equal(regionalSafety.ceiling?.maxTokensPerDay,creditSubscriptionPlan.max_tokens_per_day);
  console.log('PASS signed regional paid daily safety, catalog parity, exact scope and stricter explicit limits');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221172356_resolve_regional_paid_included_allowance.sql','utf8'));
+ await db.exec('savepoint paid_regional_included_fixture');
+ await db.exec(fs.readFileSync('scripts/test-regional-paid-included-allowance.sql','utf8'));
+ await db.exec('rollback to savepoint paid_regional_included_fixture');
+ console.log('PASS signed active regional included principal, original currency, legacy isolation and prepaid-only grace');
  // Recreate the historical operation column rolled back by the legacy fixture.
  await db.exec("alter table public.channel_message_inbox add column reply_operation_id uuid default gen_random_uuid()");
  await db.exec(fs.readFileSync('supabase/migrations/20261221164324_resolve_regional_meta_execution_evidence.sql','utf8'));
