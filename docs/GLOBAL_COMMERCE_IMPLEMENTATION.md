@@ -16,6 +16,8 @@ Staging source `6bab513` contains the inactive regional catalog and exact postpa
 
 Isolated Supabase records exact migration `20261221134500` with zero pending. Both the preflight and post-rollout fixture verified review scope, eligible currency, exact replay and preservation of historical invoices and trial evidence. Post-rollout read-back found one India policy and zero workspace bindings. [Country migration PR](https://github.com/codexshivansh/Teviq-Support-AI/pull/40)
 
+Isolated staging now has the service-only reviewed market resolver `20261221135500`. The post-rollout rollback fixture verified that the current reviewed Owner can resolve the exact market, currency and policy version. Stale authority, retired policy and conflicting original currency yielded no offer. The deployment has no workspace country bindings. The future contract write must verify the exact country-policy binding inside its transaction because a policy version string can be reused in different countries. Both regional Test Mode plan lookups stopped at missing accepted mappings in the staging operator configuration before reaching Razorpay. [Market resolution PR](https://github.com/codexshivansh/Teviq-Support-AI/pull/44)
+
 ### Architecture and execution
 
 - Share one product identity across immutable INR and USD prices and usage tariff versions. Retain legacy contract, invoice and usage snapshots. Keep existing prices out of the new acquisition catalog.
