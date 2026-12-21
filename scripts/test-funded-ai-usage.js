@@ -8,6 +8,7 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
   const db = new PGlite();
   try {
     await db.exec(`create role anon; create role authenticated; create role service_role;
+      create schema teviq_billing_private;
       create table brands(id text primary key); insert into brands values('a'),('b');
       create table billing_subscriptions(id uuid primary key,brand_id text,plan_version text,access_started_at timestamptz,trial_ends_at timestamptz);
       create table billing_subscription_payments(subscription_id uuid,payment_id text primary key,period_start timestamptz,period_end timestamptz);
@@ -80,6 +81,37 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     assert.equal((await reserve(another,5)).rows[0].state,'allowed');
     await assert.rejects(settleReceipt(another,'req_testOverrun'), /unique constraint/);
     assert.equal((await db.query('select status from ai_wallet_reservations where id=$1',[another])).rows[0].status,'reserved');
+
+    await db.exec(fs.readFileSync('supabase/migrations/20261221170220_reserve_groq_cross_rail_identities.sql', 'utf8'));
+    const identity = async id => (await db.query(`select funding_rail,provider_request_id,completion_id
+      from teviq_billing_private.groq_receipt_identities where reservation_id=$1`, [id])).rows[0];
+    const seedRegionalIdentity = (reservation, request, completion) => db.query(`insert into teviq_billing_private.groq_receipt_identities
+      (reservation_id,funding_rail,provider_request_id,completion_id) values ($1,'regional',$2,$3)`, [reservation,request,completion]);
+    assert.deepEqual(await identity(held), {
+      funding_rail:'legacy_wallet',provider_request_id:'req_testOverrun',completion_id:'chatcmpl-testOverrun'
+    });
+    await assert.rejects(seedRegionalIdentity(randomUUID(),'req_testOverrun','chatcmpl-uniqueRegional'), /unique constraint/);
+    await assert.rejects(seedRegionalIdentity(randomUUID(),'req_uniqueRegional','chatcmpl-testOverrun'), /unique constraint/);
+    await assert.rejects(seedRegionalIdentity(held,'req_uniqueRegional','chatcmpl-uniqueRegional'), /unique constraint/);
+    const regional = randomUUID();
+    await seedRegionalIdentity(regional,'req_claimedRegional','chatcmpl-claimedRegional');
+    for (const [request, completion] of [
+      ['req_claimedRegional','chatcmpl-uniqueLegacy'],
+      ['req_uniqueLegacy','chatcmpl-claimedRegional']
+    ]) {
+      await assert.rejects(db.query(`select queue_funded_groq_receipt($1,2,1,3,$2,$3,200)`,
+        [another,request,completion]), /unique constraint/);
+      assert.equal((await db.query('select count(*)::int as n from ai_groq_request_receipts where reservation_id=$1',[another])).rows[0].n,0);
+      assert.equal(await identity(another),undefined);
+    }
+    assert.equal((await db.query('select status from ai_wallet_reservations where id=$1',[another])).rows[0].status,'reserved');
+    assert.deepEqual(await identity(regional), {
+      funding_rail:'regional',provider_request_id:'req_claimedRegional',completion_id:'chatcmpl-claimedRegional'
+    });
+    assert.equal((await db.query(`select has_table_privilege('service_role',
+      'teviq_billing_private.groq_receipt_identities','select,insert,update,delete') as allowed`)).rows[0].allowed,false);
+    await assert.rejects(db.query(`update ai_groq_request_receipts set completion_id='chatcmpl-reassigned'
+      where reservation_id=$1`,[held]), /Groq receipt identity is immutable/);
     const reconcile = (reservation, brand, prompt, completion, total, evidence = 'groq-case-stale-001') =>
       db.query(`select reconcile_funded_ai_usage($1,$2,$3,$4,$5,$6,'clerk-operator-test') as state`,
         [reservation, brand, prompt, completion, total, evidence]);
@@ -111,6 +143,9 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     assert.equal((await db.query('select count(*)::int as n from ai_groq_request_receipts where reservation_id=$1',[stale])).rows[0].n, 0);
     assert.equal((await db.query(`select settle_funded_groq_usage($1,500,120,620,'req_testLateMatch',null,200) as state`, [stale])).rows[0].state,
       'already_settled');
+    assert.deepEqual(await identity(stale), {
+      funding_rail:'legacy_wallet',provider_request_id:'req_testLateMatch',completion_id:null
+    });
 
     assert.equal((await db.query('select settle_funded_ai_usage($1,null,null,null) as state',[another])).rows[0].state, 'unknown');
     assert.equal((await db.query('select settle_funded_ai_usage($1,1,2,3) as state',[another])).rows[0].state, 'settled');
@@ -213,6 +248,7 @@ const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION, SUBPAISE_PER_PAISE } = require('.
     await assert.rejects(recover(), /permission denied/);
     await assert.rejects(reconcile(stale, 'b', 500, 120, 620), /permission denied/);
     await db.exec('reset role');
+    console.log('PASS Groq identities bootstrap legacy receipts and reject cross-rail request and completion reuse');
     console.log('PASS Groq receipt recovery preserves failed evidence, fences reruns and settles once');
     console.log('PASS funded reservation shares daily gate, rejects unfunded calls atomically and settles once');
   } finally { await db.close(); }
