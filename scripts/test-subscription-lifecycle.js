@@ -2046,6 +2046,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('rollback');
  console.log('PASS dormant postpaid schema is additive, starts empty and grants reservations only to the trusted service');
  console.log('PASS verified billing cycle authorizes exact postpaid exposure, revocation and isolated settlement');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221135500_resolve_reviewed_workspace_billing_market.sql','utf8'));
+ await db.exec('begin');
+ const [marketSetup,marketAssertions]=fs.readFileSync('scripts/test-reviewed-workspace-billing-market.sql','utf8')
+  .split('\nset role service_role;');
+ // Give the stable resolver a new statement timestamp after the bindings are written.
+ await db.exec(marketSetup);
+ await db.exec('set role service_role;'+marketAssertions);
+ await db.exec('rollback');
+ console.log('PASS reviewed billing market, currency history, owner scope, retired policy and service-only projection');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
