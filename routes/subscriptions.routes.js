@@ -7,7 +7,7 @@ const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
 const {creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
 const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
-const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder}=require('../services/regionalPrepaidOrderBinding.service');
+const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
 const {createBillingGateway}=require('../services/billingGateway.service');
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
@@ -163,6 +163,25 @@ router.post('/:brandId/regional-recharge/order',async(req,res)=>{
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
  }
  return res.status(503).json({error:'regional_recharge_order_unconfirmed',retryWithSameRequestId:true});
+});
+router.get('/:brandId/regional-recharge/:quoteId/checkout-eligibility',async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const {brandId,quoteId}=req.params;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutTarget(brandId))return res.sendStatus(404);
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=service.dependencies();
+  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const checkout=await readRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
+  await assertCurrentBillingOwner(db,owner);
+  if(!checkout)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
+  // Keep the order ID private until late capture and hosted checkout have passed acceptance.
+  return res.json({accessMode:checkout.accessMode,checkoutBefore:checkout.checkoutBefore,checkoutAvailable:false});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_recharge_checkout_eligibility_unavailable'});
+ }
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{

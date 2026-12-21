@@ -9,6 +9,16 @@ function isRegionalPrepaidQuoteTarget(brandId, env = process.env) {
     env.REGIONAL_PREPAID_QUOTE_TEST_BRAND === brandId;
 }
 
+function matchesUnpaidRegionalPrepaidOrder(order, { brandId, quote, providerOrderId, claimedEpoch = 0 }) {
+  return order?.entity === 'order' && order.id === providerOrderId && order.receipt === quote.quoteId &&
+    order.currency === quote.currency && order.amount === quote.totalMinor && order.amount_due === quote.totalMinor &&
+    order.status === 'created' && order.amount_paid === 0 && order.attempts === 0 &&
+    (order.partial_payment === undefined || order.partial_payment === false) &&
+    (order.checkout?.partial_payment === undefined || order.checkout.partial_payment === false) &&
+    Number.isSafeInteger(order.created_at) && order.created_at > 0 && order.created_at >= claimedEpoch &&
+    order.notes?.teviq_workspace_id === brandId && order.notes?.teviq_credit_price_version === quote.priceVersion;
+}
+
 // Call with authenticated owner context and an accepted quote. This service only
 // reads Razorpay Test Mode and persists an exact, unpaid order association.
 async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderId, claimedEpoch = 0 }, { db, gateway, env = process.env }) {
@@ -23,13 +33,7 @@ async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderI
   }
 
   const order = await gateway.order(providerOrderId);
-  if (order?.entity !== 'order' || order.id !== providerOrderId || order.receipt !== quote.quoteId ||
-      order.currency !== quote.currency || order.amount !== quote.totalMinor || order.amount_due !== quote.totalMinor ||
-      order.status !== 'created' || order.amount_paid !== 0 || order.attempts !== 0 ||
-      (order.partial_payment !== undefined && order.partial_payment !== false) ||
-      (order.checkout?.partial_payment !== undefined && order.checkout.partial_payment !== false) ||
-      !Number.isSafeInteger(order.created_at) || order.created_at <= 0 || order.created_at < claimedEpoch ||
-      order.notes?.teviq_workspace_id !== brandId || order.notes?.teviq_credit_price_version !== quote.priceVersion) {
+  if (!matchesUnpaidRegionalPrepaidOrder(order, { brandId, quote, providerOrderId, claimedEpoch })) {
     return 'provider_order_mismatch';
   }
   const { data, error } = await db.rpc('bind_reviewed_regional_prepaid_order', {
@@ -91,6 +95,33 @@ async function prepareRegionalPrepaidOrder({ brandId, userId, requestId }, { db,
   }
 }
 
+function isRegionalPrepaidCheckoutTarget(brandId, env = process.env) {
+  return isRegionalPrepaidOrderCreationTarget(brandId, env) && env.REGIONAL_PREPAID_CHECKOUT_ELIGIBILITY_TEST_ENABLED === 'true';
+}
+
+async function readRegionalPrepaidCheckout({ brandId, userId, requestId }, { db, gateway, env = process.env }) {
+  if (!isRegionalPrepaidCheckoutTarget(brandId, env) ||
+      !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID ||
+      !quoteId.test(requestId || '')) return null;
+  async function eligibility() {
+    const { data, error } = await db.rpc('read_eligible_regional_prepaid_checkout', {
+      p_brand: brandId, p_actor: userId, p_quote: requestId, p_test_key_id: gateway.keyId
+    });
+    if (error) throw new Error('regional_prepaid_eligibility_unavailable');
+    return data;
+  }
+  const initial = await eligibility();
+  if (initial?.quoteId !== requestId || !orderId.test(initial.providerOrderId || '')) return null;
+
+  const order = await gateway.order(initial.providerOrderId);
+  const current = await eligibility();
+  if (current?.quoteId !== requestId || current.providerOrderId !== initial.providerOrderId ||
+      !['paid','grace'].includes(current.accessMode) || !(Date.parse(current.checkoutBefore) > Date.now()) ||
+      !matchesUnpaidRegionalPrepaidOrder(order, { brandId, quote: current, providerOrderId: current.providerOrderId })) return null;
+  return current;
+}
+
 module.exports = {
-  isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder, isRegionalPrepaidOrderCreationTarget, prepareRegionalPrepaidOrder
+  isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder, isRegionalPrepaidOrderCreationTarget, prepareRegionalPrepaidOrder,
+  isRegionalPrepaidCheckoutTarget, readRegionalPrepaidCheckout
 };

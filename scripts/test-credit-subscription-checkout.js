@@ -616,3 +616,50 @@ test('an ambiguous regional order dispatch is recovered by receipt without a sec
   assert.equal(creates, 1);
   assert.equal(inspections, 1);
 });
+
+test('a regional checkout order is inspected only for current eligibility and rechecked after provider latency', async () => {
+  const { readRegionalPrepaidCheckout } = require('../services/regionalPrepaidOrderBinding.service');
+  const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+  const userId = 'user_RegionalOwner';
+  const env = { ...flags, REGIONAL_PREPAID_QUOTE_TEST_ENABLED: 'true', REGIONAL_PREPAID_QUOTE_TEST_BRAND: brandId,
+    REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED: 'true', REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_CHECKOUT_ELIGIBILITY_TEST_ENABLED: 'true' };
+  const checkout = {
+    quoteId: requestId, providerOrderId: 'order_Eligibility', currency: 'INR', priceVersion: 'credit-recharge-inr-v2',
+    totalMinor: 11800, accessMode: 'paid', checkoutBefore: new Date(Date.now() + 60000).toISOString()
+  };
+  const order = {
+    id: checkout.providerOrderId, entity: 'order', receipt: requestId, status: 'created', attempts: 0, amount_paid: 0,
+    amount: 11800, amount_due: 11800, currency: 'INR', created_at: 1800000000,
+    notes: { teviq_workspace_id: brandId, teviq_credit_price_version: checkout.priceVersion }
+  };
+  let databaseReads = [];
+  let inspected = 0;
+  let observed = order;
+  const deps = {
+    env,
+    gateway: { keyId: env.RAZORPAY_KEY_ID, async order(id) { assert.equal(id, order.id); inspected++; return observed; } },
+    db: { async rpc(name, args) {
+      assert.equal(name, 'read_eligible_regional_prepaid_checkout');
+      assert.deepEqual(args, { p_brand: brandId, p_actor: userId, p_quote: requestId, p_test_key_id: env.RAZORPAY_KEY_ID });
+      assert.ok(databaseReads.length, 'Unexpected database read');
+      return { data: databaseReads.shift() };
+    } }
+  };
+  const request = { brandId, userId, requestId };
+  assert.equal(await readRegionalPrepaidCheckout(request, { ...deps, env: { ...env, NODE_ENV: 'production' } }), null);
+  databaseReads = [null];
+  assert.equal(await readRegionalPrepaidCheckout(request, deps), null);
+  assert.equal(inspected, 0);
+  databaseReads = [checkout, null];
+  assert.equal(await readRegionalPrepaidCheckout(request, deps), null);
+  assert.equal(inspected, 1);
+  databaseReads = [checkout, { ...checkout, accessMode: 'grace' }];
+  assert.equal((await readRegionalPrepaidCheckout(request, deps)).accessMode, 'grace');
+  databaseReads = [checkout, checkout];
+  observed = { ...order, amount: 11799 };
+  assert.equal(await readRegionalPrepaidCheckout(request, deps), null);
+  databaseReads = [checkout, { ...checkout, checkoutBefore: new Date(Date.now() - 1).toISOString() }];
+  observed = order;
+  assert.equal(await readRegionalPrepaidCheckout(request, deps), null);
+});
