@@ -4,6 +4,7 @@ update teviq_billing_private.regional_paid_cycles
   set period_end=period_start+interval '31 days' where payment_id='pay_AdmissionNative';
 
 do $mixed_paid_admission$
+<<mixed_paid>>
 declare
   brand constant text := 'regional-admission-native';
   actor constant text := 'user_RegionalAdmissionNative';
@@ -89,7 +90,7 @@ begin
   if result is distinct from 'reserved' or not exists (
     select from teviq_billing_private.regional_funded_admissions admission where admission.reservation_id=usage_two
       and admission.paid_cycle_payment_id=payment and admission.funding_mode='paid_included_prepaid'
-      and admission.currency=currency and admission.rate_subminor_per_token=rate and admission.included_hold_tokens=100
+      and admission.currency=mixed_paid.currency and admission.rate_subminor_per_token=rate and admission.included_hold_tokens=100
       and admission.maximum_tokens=600 and admission.cap_policy_request_id is not null
   ) or (select sum(held_tokens) from teviq_billing_private.regional_prepaid_allocations where reservation_id=usage_two)
     is distinct from 500::numeric

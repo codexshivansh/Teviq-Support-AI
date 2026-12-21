@@ -3,6 +3,7 @@ update teviq_billing_private.regional_paid_cycles
   set period_end=period_start+interval '31 days' where payment_id='pay_AdmissionNative';
 
 do $mixed_meta_runtime$
+<<mixed_runtime>>
 declare
   brand constant text := 'regional-admission-native';
   contract constant uuid := 'beef0000-0000-4000-8000-000000000031';
@@ -40,7 +41,7 @@ begin
   if claimed->>'status' is distinct from 'claimed' or dispatch is null
     or not exists (select from teviq_billing_private.regional_funded_admissions admission
       where admission.reservation_id=operation and admission.funding_mode='paid_included_prepaid'
-        and admission.included_hold_tokens=100 and admission.maximum_tokens=1000 and admission.currency=currency)
+        and admission.included_hold_tokens=100 and admission.maximum_tokens=1000 and admission.currency=mixed_runtime.currency)
     or (select sum(held_tokens) from teviq_billing_private.regional_prepaid_allocations where reservation_id=operation)
       is distinct from 900::numeric
   then raise exception 'The enrolled mixed runtime failed to seal and dispatch both original sources: %',claimed; end if;
