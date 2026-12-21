@@ -105,6 +105,7 @@ begin
 
   -- Existing paid access and all prior financial records require a reviewed
   -- migration. No subscription or reserved/posted legacy value is replaced.
+  perform 1 from public.ai_trial_limits where brand_id = p_brand for share;
   if exists (select from public.billing_subscriptions where brand_id = p_brand)
     or exists (select from public.billing_orders where brand_id = p_brand)
     or exists (select from public.ai_wallet_recharges where brand_id = p_brand)

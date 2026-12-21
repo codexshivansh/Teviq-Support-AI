@@ -1,5 +1,6 @@
 const assert=require('node:assert/strict');const fs=require('node:fs');const {randomUUID}=require('node:crypto');const {PGlite}=require('@electric-sql/pglite');
 const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicState}=require('../services/subscriptionBilling.service');
+const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regional-credit-contract-catalog');
 (async()=>{const db=new PGlite();try{
  await db.exec("create role anon;create role authenticated;create role service_role bypassrls;create table brands(id text primary key,brand_name text,brand_category text,support_language text,is_active boolean default true); grant select on brands to service_role; insert into brands(id) values('client'),('other'),('late'),('teviq');");
  for(const name of ['0027_add_ai_trial_usage.sql','0031_add_ai_access_modes.sql','0037_add_internal_ai_access.sql','0038_add_billing_orders.sql','0039_enforce_paid_ai_channels.sql','0040_subscription_trials.sql','0042_atomic_workspace_ownership.sql','0043_authorized_trial_start.sql','0045_guard_cancelled_trial_payments.sql','0046_billing_issue_actions.sql','0047_record_trial_access_start.sql','0048_billing_provider_check_evidence.sql','0049_billing_renewal_issue_reason.sql','0051_full_authorized_trial.sql','0052_archive_retry_mandates.sql','0053_authorization_window_issue_reason.sql','0054_completed_mandate_issue_reason.sql','0055_require_trial_before_paid.sql','0056_contiguous_paid_periods.sql','0057_renewal_warning_issue_reasons.sql','0058_payment_mandate_identity.sql','0059_renewal_mandate_intents.sql','0060_cancel_pending_renewal.sql','0064_wallet_usage_foundation.sql','0065_subscription_usage_cycles.sql','0071_exact_trial_access_window.sql','20261207122649_bind_subscription_reconciliation_mandate.sql','20261207123800_request_subscription_cancellation_atomically.sql','20261207193544_verified_business_trial_lifetime_guard.sql','20261207194131_guard_paid_renewal_after_cancellation.sql','20261207194522_resume_cancelled_paid_mandate.sql','20261207195328_expired_paid_reactivation.sql','20261207195932_reactivation_plan_snapshot.sql','20261207200428_used_trial_paid_checkout.sql','20261208011317_audit_processed_subscription_refunds.sql'])await db.exec(fs.readFileSync(`supabase/migrations/${name}`,'utf8'));
@@ -2055,6 +2056,15 @@ const {verifyInvoice,paidInvoiceNeedsReview,paidPlanInvoiceMissingPeriod,publicS
  await db.exec('set role service_role;'+marketAssertions);
  await db.exec('rollback');
  console.log('PASS reviewed billing market, currency history, owner scope, retired policy and service-only projection');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221142000_reserve_reviewed_regional_credit_contract.sql','utf8'));
+ assertRegionalContractCatalogParity((await db.query(catalogQuery)).rows);
+ await db.exec('begin');
+ const [contractSetup,contractAssertions]=fs.readFileSync('scripts/test-reviewed-regional-credit-contract.sql','utf8')
+  .split('\ndo $unattested$');
+ await db.exec(contractSetup);
+ await db.exec('do $unattested$'+contractAssertions);
+ await db.exec('rollback');
+ console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS the first scheduled trial debit requires a provider timestamp at or after the agreed boundary');
  console.log('PASS charging receipt database constraints, historical compatibility, replay and role isolation');
  console.log('PASS same-plan replacement closure preserves paid dates and holds exact charge evidence for review');
