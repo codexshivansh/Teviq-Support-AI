@@ -23,6 +23,7 @@ modes.add_argument('--paid-included-settlement', action='store_true', help='run 
 modes.add_argument('--reply-delivery', action='store_true', help='run the native settled regional Meta reply fixture')
 modes.add_argument('--runtime-scope', action='store_true', help='run only the native regional routing fence fixture')
 modes.add_argument('--runtime-wrapper', action='store_true', help='run both runtime rails from enrollment to final send')
+modes.add_argument('--mixed-admission', action='store_true', help='run atomic mixed active paid holds in INR and USD')
 args = parser.parse_args()
 
 
@@ -237,6 +238,15 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
                 '0029','20261219231300','20261219232200','20261220020135','20261221174004'
             )]
         sql('\n'.join(setup))
+        if args.mixed_admission:
+            sql(migration('20261221173002'))
+            sql(migration('20261221175517'))
+            native = (ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text()
+            fixture = (ROOT / 'scripts' / 'test-regional-mixed-paid-admission.sql').read_text()
+            for currency in ('INR', 'USD'):
+                sql(f"begin; set local teviq.fixture_admission_currency='{currency}';\n" + native + fixture + '\nrollback;')
+            print('PASS exact INR and USD included-first holds, prepaid caps, short funding rollback and replay')
+            raise SystemExit(0)
         sql((ROOT / 'scripts' / 'test-regional-meta-admission-contention.sql').read_text())
         if args.runtime_scope or args.runtime_wrapper:
             purchased = migration('20261220175000').split('create table public.ai_purchased_credit_lots', 1)[1]
