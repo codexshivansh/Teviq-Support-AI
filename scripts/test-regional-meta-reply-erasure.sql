@@ -28,8 +28,9 @@ begin
   if status is distinct from 'published' then raise exception 'Synthetic publication failed: %',status; end if;
 
   perform public.erase_customer_support_records(brand,customer,true);
-  if not exists (select from public.channel_message_inbox
-      where id=inbox_id and customer_id='erased:'||inbox_id::text and reply is null and regional_reservation_id=reservation)
+  if not exists (select from public.channel_message_inbox erased
+      where erased.id=inbox_id and erased.customer_id='erased:'||inbox_id::text
+        and erased.reply is null and erased.regional_reservation_id=reservation)
     or exists (select from teviq_billing_private.regional_meta_reply_proofs where reservation_id=reservation)
     or not exists (select from teviq_billing_private.regional_groq_receipts where reservation_id=reservation and total_tokens=5)
   then raise exception 'In-place support erasure did not separate content proof from financial evidence'; end if;

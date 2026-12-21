@@ -385,6 +385,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             raise SystemExit(0)
 
         if args.reply_delivery:
+            erasure = (ROOT / 'scripts' / 'test-regional-meta-reply-erasure.sql').read_text()
+            sql('begin;\n' + erasure + '\nrollback;')
             sql((ROOT / 'scripts' / 'test-regional-meta-reply-delivery.sql').read_text())
             reserve = (
                 "select teviq_billing_private.admit_regional_meta_prepaid_grace("
