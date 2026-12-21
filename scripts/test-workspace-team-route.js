@@ -59,6 +59,7 @@ async function main() {
     req.auth = { userId: "verified-user", sessionType: req.get("x-test-session") };
     if (req.get("x-test-invitation-overrides")) req.auth.userId = "overrides-owner-fixture";
     if (req.get("x-test-invitation-rate-limit")) req.auth.userId = "rate-limit-fixture";
+    if (req.get("x-test-invitation-payment-required")) req.auth.userId = "payment-required-fixture";
     if (req.get("x-transfer-session")) {
       req.auth.userId = "transfer-recipient";
       req.auth.sessionId = "transfer-session";
@@ -198,13 +199,16 @@ async function main() {
           if (args.p_actor === "rate-limit-fixture") {
             return { error: { code: "PT429", message: "team_invitation_rate_limited" } };
           }
-          assert.equal(args.p_actor, "verified-user");
+          assert.ok(["verified-user", "payment-required-fixture"].includes(args.p_actor));
           assert.equal(args.p_brand_id, "owned");
           if (name === "reserve_workspace_team_invitation") {
             assert.equal(args.p_email, "invitee@example.com");
             assert.equal(args.p_role, "viewer");
           } else {
             assert.equal(args.p_invitation_id, "228f3986-1f35-4895-860d-4ac5b400a9ba");
+          }
+          if (args.p_actor === "payment-required-fixture") {
+            return { error: { code: "PT409", message: "team_paid_cycle_required" } };
           }
           issuedHash = args.p_token_hash;
           return { data: "228f3986-1f35-4895-860d-4ac5b400a9ba" };
@@ -293,9 +297,9 @@ async function main() {
     assert.equal((await fetch(inviteUrl("owned", id), { headers, method: "DELETE" })).status, 204);
     assert.equal((await fetch(inviteUrl("other", id), { headers, method: "DELETE" })).status, 403);
 
-    const issue = (suffix) => fetch(inviteUrl("owned", suffix), {
+    const issue = (suffix, context = {}) => fetch(inviteUrl("owned", suffix), {
       method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
+      headers: { ...headers, "content-type": "application/json", ...context },
       body: JSON.stringify({ email: " Invitee@Example.com ", role: "viewer" })
     });
     const created = await issue("");
@@ -308,6 +312,12 @@ async function main() {
     const replacement = await resent.json();
     assert.notEqual(replacement.token, original.token);
     assert.equal(createHash("sha256").update(replacement.token).digest("hex"), issuedHash);
+    for (const suffix of ["", `${id}/resend`]) {
+      const deniedInvitation = await issue(suffix, { "x-test-invitation-payment-required": "true" });
+      assert.equal(deniedInvitation.status, 409);
+      assert.equal(deniedInvitation.headers.get("cache-control"), "private, no-store");
+      assert.deepEqual(await deniedInvitation.json(), { error: "team_paid_cycle_required" });
+    }
 
     const suspension = await fetch(new URL("/api/workspace-team/owned/members/member/status", url), {
       method: "PATCH",
@@ -365,11 +375,12 @@ async function main() {
     assert.equal(failed.status, 503);
     assert.deepEqual(await failed.json(), { error: "workspace_access_unavailable" });
 
+    const callsBeforeInvalidEnvironment = calls;
     env.SUPABASE_URL = "https://unverified.example";
     assert.equal((await request("clerk")).status, 503);
     env.NODE_ENV = "production";
     assert.equal((await request("clerk")).status, 404);
-    assert.equal(calls, 26);
+    assert.equal(calls, callsBeforeInvalidEnvironment);
 
     env.NODE_ENV = "test";
     env.SUPABASE_URL = "http://127.0.0.1:54321";
