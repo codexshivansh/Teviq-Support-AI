@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory(prefix='teviq-meta-admission-', dir='/tmp') as 
             return next(MIGRATIONS.glob(version + '_*.sql')).read_text()
 
         sql("""create role anon; create role authenticated; create role service_role;
-          create table public.brands(id text primary key, is_active boolean not null default true);""")
+          create table public.brands(id text primary key, is_active boolean not null default true,
+            brand_name text not null, brand_category text not null, support_language text not null);""")
         # Reuse the real legacy subscription and evidence schema loaded by the
         # lifecycle test. Optional platform/team tables beyond role resolution
         # are unrelated to this native fixture.
