@@ -6,7 +6,7 @@ declare
   report_day constant date := '2026-01-10';
   source_key constant text := encode(sha256(convert_to('rzp_test_Fixture','UTF8')),'hex');
   other_key constant text := repeat('f',64);
-  line constant jsonb := '{
+  line jsonb := '{
     "entryType":"payment","entityId":"pay_Window1","currency":"INR","amountMinor":"11800",
     "creditMinor":"11500","debitMinor":"0","feeMinor":"300","taxMinor":"45",
     "onHold":false,"settled":true,"createdAt":1768050000,"settledAt":1768050010,
@@ -14,6 +14,11 @@ declare
   }'::jsonb;
   result jsonb;
 begin
+  select line || jsonb_build_object(
+    'createdAt', receipt.provider_payment_created_epoch,
+    'settledAt', receipt.provider_event_created_epoch + 1
+  ) into line
+  from teviq_billing_private.regional_prepaid_capture_receipts receipt where order_id=quote;
   if has_function_privilege('authenticated','public.read_regional_prepaid_settlement_evidence(text,uuid,date,text)','execute')
     or not has_function_privilege('service_role','public.read_regional_prepaid_settlement_evidence(text,uuid,date,text)','execute')
   then raise exception 'Unexpected settlement reader permissions'; end if;
@@ -43,10 +48,17 @@ begin
 
   insert into public.razorpay_test_settlement_reports
     (source_key_fingerprint,report_day,revision,observed_at,needs_review,entries)
-  values (source_key,report_day,3,clock_timestamp(),false,jsonb_build_array(line));
+  values (source_key,report_day,3,clock_timestamp(),false,
+    jsonb_build_array(line || jsonb_build_object('settledAt',(line->>'createdAt')::bigint)));
+  if public.read_regional_prepaid_settlement_evidence(brand,quote,report_day,source_key)->>'state'
+    is distinct from 'review' then raise exception 'Settlement preceding capture matched'; end if;
+
+  insert into public.razorpay_test_settlement_reports
+    (source_key_fingerprint,report_day,revision,observed_at,needs_review,entries)
+  values (source_key,report_day,4,clock_timestamp(),false,jsonb_build_array(line));
   result := public.read_regional_prepaid_settlement_evidence(brand,quote,report_day,source_key);
   if result is distinct from '{
-    "state":"matched","currency":"INR","reportRevision":3,"netMinor":"10000","taxMinor":"1800",
+    "state":"matched","currency":"INR","reportRevision":4,"netMinor":"10000","taxMinor":"1800",
     "grossMinor":"11800","providerCreditMinor":"11500","providerFeeMinor":"300","providerFeeTaxMinor":"45"
   }'::jsonb then raise exception 'Exact signed and posted report did not match: %', result; end if;
 
