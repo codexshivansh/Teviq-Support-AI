@@ -71,7 +71,9 @@ function createRegionalCaptureWebhook({ env = process.env, connect = createClien
         p_brand: brand, p_event: eventId, p_body_digest: createHash('sha256').update(req.rawBody).digest('hex')
       };
       const result = capture ? await db.rpc('record_verified_regional_prepaid_capture', {
-        ...evidence, p_order: payment.order_id, p_payment: payment.id, p_currency: payment.currency, p_total_minor: payment.amount
+        ...evidence, p_order: payment.order_id, p_payment: payment.id, p_currency: payment.currency, p_total_minor: payment.amount,
+        p_payment_created_epoch: positiveMinor(payment.created_at) ? payment.created_at : null,
+        p_event_created_epoch: positiveMinor(event.created_at) ? event.created_at : null
       }) : await recordAdjustment(event, kind, {
         db, evidence, gateway: () => createGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET })
       });

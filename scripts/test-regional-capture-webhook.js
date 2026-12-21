@@ -33,8 +33,8 @@ test('regional capture ingress authenticates exact raw bytes and accepts scoped 
   await new Promise(resolve => server.once('listening', resolve));
   const url = `http://127.0.0.1:${server.address().port}/regional`;
   const payment = { id: 'pay_Fixture', entity: 'payment', status: 'captured', captured: true,
-    order_id: 'order_Fixture', currency: 'USD', amount: 500 };
-  const event = { entity: 'event', account_id: 'acc_Fixture', event: 'payment.captured',
+    order_id: 'order_Fixture', currency: 'USD', amount: 500, created_at: 1800000000 };
+  const event = { created_at: 1800000030, entity: 'event', account_id: 'acc_Fixture', event: 'payment.captured',
     payload: { payment: { entity: payment } } };
   const body = JSON.stringify(event, null, 2);
   const sign = bytes => createHmac('sha256', env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET).update(bytes).digest('hex');
@@ -61,7 +61,8 @@ test('regional capture ingress authenticates exact raw bytes and accepts scoped 
   assert.equal((await deliver()).status, 200);
   assert.deepEqual(calls, [['record_verified_regional_prepaid_capture', {
     p_brand: 'regional-qa', p_order: payment.order_id, p_payment: payment.id, p_currency: 'USD',
-    p_total_minor: 500, p_event: 'evt_capture', p_body_digest: createHash('sha256').update(body).digest('hex')
+    p_total_minor: 500, p_event: 'evt_capture', p_payment_created_epoch: payment.created_at,
+    p_event_created_epoch: event.created_at, p_body_digest: createHash('sha256').update(body).digest('hex')
   }]]);
   result = { data: 'already_recorded' };
   assert.equal((await deliver(body, sign(body), 'evt_changed_header')).status, 200);
