@@ -2139,8 +2139,11 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec('rollback to savepoint country_correction_fixture');
  console.log('PASS private pre-contract billing country correction, historical evidence, exact replay and scope');
  await db.exec(fs.readFileSync('supabase/migrations/20261221161501_read_regional_prepaid_reconciliation_evidence.sql','utf8'));
+ await db.exec(fs.readFileSync('supabase/migrations/20261221162009_post_reviewed_regional_prepaid_capture.sql','utf8'));
  await db.exec('savepoint regional_prepaid_rehearsal_fixture');
  await db.exec(fs.readFileSync('scripts/test-regional-prepaid-reconciliation-evidence.sql','utf8'));
+ await db.exec(fs.readFileSync('scripts/test-reviewed-regional-prepaid-posting.sql','utf8'));
+ console.log('PASS operator posting and exact replay with current authority, key and signed evidence under lock');
  await db.exec('rollback to savepoint regional_prepaid_rehearsal_fixture');
  console.log('PASS private regional recharge rehearsal and signed checkout evidence fences without posting');
  await db.exec('rollback');
