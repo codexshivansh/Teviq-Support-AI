@@ -96,3 +96,92 @@ test('regional signed subscription ingress durably records evidence before provi
   assert.equal((await deliver()).status, 409);
   assert.equal(providerReads, 2);
 });
+
+test('dual delivery keeps legacy reconciliation separate from regional signed charge ingestion', async t => {
+  const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    BILLING_TEST_ENABLED: 'true', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', RAZORPAY_KEY_ID: 'rzp_test_Fixture',
+    RAZORPAY_KEY_SECRET: 'fixture', RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture',
+    REGIONAL_PAID_CYCLE_TEST_ENABLED: 'true', REGIONAL_PAID_CYCLE_TEST_BRAND: 'regional-qa',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ENABLED: 'true', REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT: 'acc_Fixture',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: 'regional-fixture'
+  };
+  const before = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const [key, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  const subscription = { id: 'sub_RegionalUSD', entity: 'subscription', plan_id: 'plan_RegionalUSD', quantity: 1 };
+  const payment = { id: 'pay_RegionalUSD', entity: 'payment', invoice_id: 'inv_RegionalUSD',
+    status: 'captured', currency: 'USD', amount: 2099 };
+  const event = { entity: 'event', account_id: 'acc_Fixture', event: 'subscription.charged',
+    payload: { subscription: { entity: subscription }, payment: { entity: payment } } };
+  let stored;
+  let legacyReconciliations = 0;
+  let legacyQueries = 0;
+  const db = {
+    async rpc(name, args) {
+      if (name === 'read_regional_subscription_charge_delivery') {
+        assert.equal(args.p_brand, 'regional-qa');
+        if (args.p_subscription !== subscription.id) return { data: 'unmatched' };
+        if (args.p_total_minor !== payment.amount) return { data: 'routing_conflict' };
+        return { data: stored ? 'regional_receipt_recorded' : 'await_regional_receipt' };
+      }
+      assert.equal(name, 'record_regional_subscription_charge_receipt');
+      stored = args;
+      return { data: { status: 'ready', mandate: { providerSubscriptionId: subscription.id, providerPlanId: subscription.plan_id,
+        currency: 'USD', totalMinor: 2099, firstDebitAt: '2026-12-01T00:00:00Z' } } };
+    },
+    from(table) {
+      legacyQueries++;
+      if (table === 'billing_subscription_webhook_receipts') return { upsert: async () => ({ error: null }) };
+      assert.equal(table, 'billing_subscriptions');
+      return { select() { return this; }, eq(key, id) {
+        assert.equal(key, 'provider_subscription_id');
+        assert.equal(id, 'sub_LegacyINR');
+        return this;
+      }, async maybeSingle() { return { data: { id: 'legacy' } }; } };
+    }
+  };
+  const billing = require('../services/subscriptionBilling.service');
+  t.mock.method(billing, 'dependencies', () => ({ db, gateway: {} }));
+  t.mock.method(billing, 'reconcile', async () => { legacyReconciliations++; });
+  const app = express();
+  app.use(express.json({ verify: (req, res, bytes) => { req.rawBody = Buffer.from(bytes); } }));
+  app.use('/legacy', require('../routes/billingWebhook.routes'));
+  app.use('/regional', createRegionalSubscriptionWebhook({ env, connect: () => db,
+    createGateway: ({ keyId }) => ({ keyId, async get() { throw new Error('fixture provider outage'); },
+      async invoice() {}, async payment() {} }),
+    createAdjustments: ({ keyId }) => ({ keyId, async refundsForPayment() {}, async disputesForPayment() {} })
+  }));
+  const server = app.listen(0, '127.0.0.1');
+  t.after(() => server.close());
+  await new Promise(resolve => server.once('listening', resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  const deliver = (route, body, secret) => fetch(url + route, { method: 'POST', signal: AbortSignal.timeout(5000),
+    headers: { 'content-type': 'application/json', 'x-razorpay-event-id': 'evt_regional_charge',
+      'x-razorpay-signature': createHmac('sha256', secret).update(body).digest('hex') }, body });
+  const bytes = JSON.stringify(event);
+
+  assert.equal((await deliver('/legacy', bytes, env.RAZORPAY_WEBHOOK_SECRET)).status, 503);
+  assert.equal((await deliver('/regional', bytes, env.RAZORPAY_WEBHOOK_SECRET)).status, 401);
+  assert.equal(stored, undefined);
+  assert.equal((await deliver('/regional', bytes, env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET)).status, 503);
+  assert.equal(stored.p_payment, payment.id);
+  assert.equal((await deliver('/legacy', JSON.stringify(event, null, 2), env.RAZORPAY_WEBHOOK_SECRET)).status, 200);
+  const conflicting = JSON.stringify({ ...event, payload: { ...event.payload, payment: { entity: { ...payment, amount: 2098 } } } });
+  assert.equal((await deliver('/legacy', conflicting, env.RAZORPAY_WEBHOOK_SECRET)).status, 503);
+  assert.equal(legacyQueries, 0);
+  assert.equal(legacyReconciliations, 0);
+
+  const legacy = JSON.stringify({ ...event, payload: { ...event.payload,
+    subscription: { entity: { ...subscription, id: 'sub_LegacyINR' } } } });
+  assert.equal((await deliver('/legacy', legacy, env.RAZORPAY_WEBHOOK_SECRET)).status, 200);
+  assert.equal(legacyReconciliations, 1);
+});
