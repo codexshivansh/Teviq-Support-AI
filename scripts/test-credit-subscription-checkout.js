@@ -249,22 +249,24 @@ test('an incorrectly priced Test Mode plan cannot produce a contract snapshot', 
 });
 
 test('owner regional reservation submits only server-reviewed terms in both currencies', async () => {
-  for (const [market, currency, version, amount] of [
-    ['india', 'INR', 'v2', 99_900], ['international', 'USD', 'v1', 1_999]
+  for (const [market, currency, version, amount, preparation] of [
+    ['india', 'INR', 'v2', 99_900], ['international', 'USD', 'v1', 1_999],
+    ['india', 'INR', 'v2', 99_900, true]
   ]) {
-    const brandId = 'regional-qa';
+    const brandId = preparation ? 'teviq-billing-qa-5b5960340dba' : 'regional-qa';
     const userId = 'user_RegionalOwner';
     const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
     const commercialVersion = `credit-subscription-${currency.toLowerCase()}-${version}`;
     const env = {
       ...flags,
+      BILLING_TEST_ENABLED: preparation ? 'false' : 'true',
       REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
       REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
       RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ [commercialVersion]: 'plan_Test' })
     };
     const calls = [];
     let outcome = 'reserved';
-    let marketProjection = { market, currency, policyVersion: 'fixture-v1' };
+    let marketProjection = { market, currency, policyVersion: preparation ? 'india-billing-country-v1' : 'fixture-v1' };
     const deps = {
       env,
       gateway: {
@@ -309,6 +311,12 @@ test('owner regional reservation submits only server-reviewed terms in both curr
     await assert.rejects(reserveOwnerRegionalCreditContract({ ...request, requestId: 'bad' }, deps),
       /invalid_regional_contract_request/);
     assert.deepEqual(calls, []);
+    if (preparation) {
+      marketProjection = { market: 'international', currency: 'USD', policyVersion: 'fixture-v1' };
+      await assert.rejects(reserveOwnerRegionalCreditContract(request, deps), /reviewed_billing_market_unavailable/);
+      assert.deepEqual(calls.map(([name]) => name), ['resolve_reviewed_workspace_billing_market']);
+      calls.length = 0;
+    }
     marketProjection = null;
     assert.equal(await reserveOwnerRegionalCreditContract(request, deps), 'reviewed_market_unavailable');
     assert.deepEqual(calls, [
@@ -831,10 +839,11 @@ test('regional renewal observations require matching provider lifecycle and an e
 
 test('regional mandate consent is scoped to the current owner and cannot open provider checkout', async t => {
   fixture(t, { REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
-    REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'false', SUPABASE_SERVICE_ROLE_KEY: 'fixture' });
+    REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'false', SUPABASE_SERVICE_ROLE_KEY: 'fixture', CLERK_SECRET_KEY: 'sk_test_fixture' });
   const owner = 'user_RegionalOwner';
+  let scopedBrand = brandId;
   let currentOwner = owner;
-  const terms = { reviewId: 'bc01c27f-6818-4fce-90e0-8871eb71cbae', consentVersion: 'regional-mandate-v1',
+  let terms = { reviewId: 'bc01c27f-6818-4fce-90e0-8871eb71cbae', consentVersion: 'regional-mandate-v1',
     countryCode: 'BR', priceVersion: 'credit-subscription-usd-v1', currency: 'USD', netMinor: 1999, taxMinor: 100,
     totalMinor: 2099, authorizationMinor: 50, authorizationWindowHours: 6,
     trialHoursFromVerifiedAuthorization: 72, firstDebitHoursFromSetup: 78 };
@@ -846,7 +855,7 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
     async rpc(name, args) {
       if (name === 'workspace_team_role') return { data: args.p_user_id === currentOwner ? 'owner' : 'admin' };
       calls.push(name);
-      assert.deepEqual({ p_brand: args.p_brand, p_actor: args.p_actor }, { p_brand: brandId, p_actor: owner });
+      assert.deepEqual({ p_brand: args.p_brand, p_actor: args.p_actor }, { p_brand: scopedBrand, p_actor: owner });
       if (name === 'read_regional_mandate_consent_status') {
         if (postRpcOwnerTransfer) currentOwner = 'user_RegionalNewOwner';
         return { data: reviewedTerms && { terms: reviewedTerms, accepted: isDeepStrictEqual(recorded, reviewedTerms) } };
@@ -911,4 +920,25 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
   postRpcOwnerTransfer = true;
   assert.equal((await action()).status, 403);
   assert.equal((await action({ body: { terms } })).status, 403);
+
+  // The synthetic owner can recover consent while all legacy writes stay disabled.
+  process.env.BILLING_TEST_ENABLED = 'false';
+  scopedBrand = 'teviq-billing-qa-5b5960340dba';
+  process.env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND = scopedBrand;
+  currentOwner = owner;
+  postRpcOwnerTransfer = false;
+  terms = { ...terms, countryCode: 'IN', currency: 'INR', priceVersion: 'credit-subscription-inr-v2',
+    netMinor: 99_900, taxMinor: 0, totalMinor: 99_900 };
+  reviewedTerms = recorded = terms;
+  process.env.CLERK_SECRET_KEY = 'sk_live_fixture';
+  assert.equal((await action({ workspace: scopedBrand })).status, 503);
+  process.env.CLERK_SECRET_KEY = 'sk_test_fixture';
+  assert.equal((await action()).status, 503);
+  assert.equal((await action({ workspace: scopedBrand, actor: 'user_FormerOwner' })).status, 403);
+  assert.deepEqual(await (await action({ workspace: scopedBrand })).json(),
+    { terms, accepted: true, checkoutAvailable: false });
+  const legacy = await fetch(`http://127.0.0.1:${server.address().port}/${scopedBrand}`, {
+    method: 'POST', headers: { 'x-test-user': owner, 'content-type': 'application/json' }, body: '{}'
+  });
+  assert.equal(legacy.status, 503);
 });

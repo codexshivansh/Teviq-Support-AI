@@ -168,9 +168,17 @@ async function verifyRegionalCreditProviderPlan(gateway, mappings, market) {
   return { version, providerPlanId, amountMinor, currency, period: plan.period, interval: plan.interval };
 }
 
+// This rollout can stage consent only for the founder-approved synthetic India workspace.
+function isIndiaQaContractPreparation(env) {
+  return env.BILLING_TEST_ENABLED === 'false' && creditOfferEnabled(env) &&
+    env.WORKSPACE_TEAM_STAGING_ENABLED === 'true' &&
+    env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED === 'true' &&
+    env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND === 'teviq-billing-qa-5b5960340dba';
+}
+
 function isRegionalCreditTestEnvironment(env, gateway) {
   const keyId = env?.RAZORPAY_KEY_ID;
-  return env?.NODE_ENV === 'staging' && env.BILLING_TEST_ENABLED === 'true' &&
+  return env?.NODE_ENV === 'staging' && (env.BILLING_TEST_ENABLED === 'true' || isIndiaQaContractPreparation(env)) &&
     isBillingTestDatabaseConfigured(env) && new URL(env.SUPABASE_URL).origin === stagingDatabase &&
     typeof keyId === 'string' && /^rzp_test_[A-Za-z0-9]+$/.test(keyId) &&
     gateway?.keyId === keyId && typeof gateway.plan === 'function';
@@ -185,6 +193,10 @@ async function buildRegionalCreditSubscriptionSnapshot({ marketProjection, gatew
     throw new Error('reviewed_billing_market_unavailable');
   }
   const { market, currency, policyVersion } = marketProjection;
+  if (isIndiaQaContractPreparation(env) &&
+      (market !== 'india' || currency !== 'INR' || policyVersion !== 'india-billing-country-v1')) {
+    throw new Error('reviewed_billing_market_unavailable');
+  }
   const offer = getRegionalCreditOffer(market);
   if (!offer || currency !== offer.subscription.currency ||
       typeof policyVersion !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(policyVersion)) {
@@ -245,4 +257,4 @@ function regionalCreditOffersPreview(env) {
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
   getRegionalCreditOffer, getRegionalCreditRechargeVersion, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
-  regionalCreditOffersPreview, isRegionalCreditTestEnvironment };
+  regionalCreditOffersPreview, isRegionalCreditTestEnvironment, isIndiaQaContractPreparation };
