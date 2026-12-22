@@ -1,4 +1,4 @@
-const { getAllowedOrigins, isProduction } = require("./env");
+const { getAllowedOrigins, getNodeEnv, isProduction } = require("./env");
 
 const DEFAULT_ALLOWED_ORIGINS = [
   "https://teviq-support-ai-dashboard-ph9p.vercel.app",
@@ -27,7 +27,9 @@ function isAllowedOrigin(origin) {
 }
 
 function corsOrigin(origin, callback) {
-  if (!isProduction() && process.env.BILLING_TEST_ENABLED === "true") {
+  const isolatedOriginPolicy = getNodeEnv() === "staging" ||
+    (!isProduction() && process.env.BILLING_TEST_ENABLED === "true");
+  if (isolatedOriginPolicy) {
     if (!origin || getAllowedOrigins().includes(origin)) return callback(null, true);
     return callback(new Error("Origin is not allowed by CORS"));
   }
