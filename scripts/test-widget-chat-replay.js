@@ -26,11 +26,14 @@ let paused = false;
 let validDelivery = true;
 let validAdmission = true;
 let loseReceiptResponse = false;
+const { isWidgetReplayPreviewTarget, createWidgetBillingAccess } = require('../services/billingAutomationAccess.service');
+const { INR_PREPAID_RATE_SUBPAISE_PER_MILLION } = require('../services/walletPricing.service');
 stub('../services/brand.service', { getBrandById: async id => ({ isActive: id !== 'inactive' }) });
 stub('../services/conversationHandoff.service', { getConversationHandoff: async () => ({ paused }) });
 stub('../services/analytics.service', { appendChatLog: async entry => { savedMessages.push(entry); } });
 stub('../services/billingAutomationAccess.service', {
   stagedFundedUsageEnabled: () => true,
+  isWidgetReplayPreviewTarget,
   createWidgetBillingAccess: () => ({
     admit: async () => validAdmission ? 'allowed' : 'insufficient_credit',
     deliveryDeadline: async () => validDelivery ? Infinity : null
@@ -46,7 +49,40 @@ stub('../brain/supportBrain', { processMessage: async input => {
     products: [{ title: 'Fixture product' }], leadCaptured: false };
 } });
 
+async function verifyPreviewAccess() {
+  const originalFetch = global.fetch;
+  const preview = {
+    ...process.env,
+    BILLING_TEST_ENABLED: 'false',
+    WIDGET_CHAT_REPLAY_PREVIEW_TEST_BRAND: 'shop-a',
+    AI_WALLET_RATE_SUBPAISE_PER_MILLION: String(INR_PREPAID_RATE_SUBPAISE_PER_MILLION)
+  };
+  const scope = { brandId: 'shop-a', channel: 'widget' };
+  const checks = [];
+  let deadline = 'infinity';
+  global.fetch = async raw => {
+    const endpoint = new URL(raw).pathname.split('/').at(-1);
+    checks.push(endpoint);
+    return Response.json(endpoint === 'funded_reply_delivery_deadline' ? deadline : 'allowed');
+  };
+  try {
+    assert.equal(createWidgetBillingAccess(preview, 'shop-b'), null);
+    assert.equal(createWidgetBillingAccess({ ...preview, NODE_ENV: 'production' }, 'shop-a'), null);
+    const access = createWidgetBillingAccess(preview, 'shop-a');
+    assert.equal(await access.admit({ ...scope, channel: 'whatsapp' }), 'channel_not_in_plan');
+    assert.deepEqual(checks, []);
+    assert.equal(await access.admit(scope), 'channel_not_in_plan');
+    assert.deepEqual(checks, ['funded_reply_delivery_deadline']);
+    deadline = new Date(Date.now() + 60_000).toISOString();
+    assert.equal(await access.admit(scope), 'allowed');
+    assert.deepEqual(checks.slice(1), ['funded_reply_delivery_deadline', 'billing_automated_channel_access']);
+  } finally {
+    global.fetch = originalFetch;
+  }
+}
+
 async function run() {
+  await verifyPreviewAccess();
   const db = new PGlite();
   const originalFetch = global.fetch;
   let server;
@@ -165,6 +201,21 @@ async function run() {
     process.env.WIDGET_CHAT_REPLAY_TEST_ENABLED = 'false';
     assert.equal((await post('', other)).status, 503);
     assert.equal(calls.length, 2);
+    process.env.WIDGET_CHAT_REPLAY_TEST_ENABLED = 'true';
+    process.env.BILLING_TEST_ENABLED = 'false';
+    assert.equal((await post('/session', { brandId: 'shop-a' })).status, 503);
+    process.env.WIDGET_CHAT_REPLAY_PREVIEW_TEST_BRAND = 'shop-a';
+    const preview = await post('/session', { brandId: 'shop-a' });
+    assert.equal(preview.status, 200);
+    assert.equal((await post('/session', { brandId: 'shop-b' })).status, 503);
+    assert.equal((await post('', { brandId: 'shop-a', sessionToken: preview.body.sessionToken,
+      message: 'No replay capability' })).body.error, 'invalid_widget_request_id');
+    const previewRequest = { ...original, sessionToken: preview.body.sessionToken, requestId: randomUUID() };
+    assert.match((await post('', previewRequest)).body.reply, /unavailable/);
+    assert.equal(calls.length, 2);
+    validAdmission = true;
+    assert.equal((await post('', { ...previewRequest, requestId: randomUUID() })).body.reply, 'Fixture answer');
+    assert.equal(calls.length, 3);
     console.log('PASS signed widget operation scope, concurrent processing fence, exact replay, current delivery gates, expiry and support erasure');
   } finally {
     controlled?.finish.resolve();

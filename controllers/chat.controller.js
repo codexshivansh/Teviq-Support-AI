@@ -4,7 +4,7 @@ const { resolveWidgetSession, resolvePlaygroundSession } = require("../services/
 const { getConversationHandoff } = require('../services/conversationHandoff.service');
 const { appendChatLog } = require('../services/analytics.service');
 const { redactContactInfo } = require('../services/privacy.service');
-const { createWidgetBillingAccess } = require('../services/billingAutomationAccess.service');
+const { createWidgetBillingAccess, isWidgetReplayPreviewTarget } = require('../services/billingAutomationAccess.service');
 const { widgetReplayEnabled, createWidgetChatOperations } = require('../services/widgetChatOperation.service');
 
 const requestIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/i;
@@ -26,8 +26,8 @@ function billingUnavailableReply() {
 
 async function openWidgetSession(req, res) {
   res.set('Cache-Control', 'no-store');
-  if (!widgetReplayEnabled()) return res.status(503).json({ error: 'widget_replay_unavailable' });
   const brandId = normalizeBrandId(req.body?.brandId);
+  if (!widgetReplayEnabled(process.env, brandId)) return res.status(503).json({ error: 'widget_replay_unavailable' });
   const brand = /^[a-z0-9-]+$/.test(brandId) ? await getBrandById(brandId) : null;
   if (!brand || brand.isActive === false) return res.status(403).json({ error: 'brand_unavailable' });
   const session = resolveWidgetSession(brandId, req.body?.sessionToken);
@@ -94,10 +94,10 @@ async function handleChat(req, res, next, { playground } = {}) {
     const session = playground
       ? resolvePlaygroundSession(brandId, sessionToken, req.auth)
       : resolveWidgetSession(brandId, sessionToken);
-    const replayRequested = !playground && requestId !== undefined;
+    const replayRequested = !playground && (requestId !== undefined || isWidgetReplayPreviewTarget(brandId));
     if (replayRequested) {
       res.set('Cache-Control', 'no-store');
-      if (!widgetReplayEnabled()) return res.status(503).json({ error: 'widget_replay_unavailable' });
+      if (!widgetReplayEnabled(process.env, brandId)) return res.status(503).json({ error: 'widget_replay_unavailable' });
       if (typeof requestId !== 'string' || !requestIdPattern.test(requestId)) {
         return res.status(400).json({ error: 'invalid_widget_request_id' });
       }
@@ -129,7 +129,7 @@ async function handleChat(req, res, next, { playground } = {}) {
       if (claim?.state === 'completed') {
         if (handoff.paused) return await sendResult(200, pauseReply);
         try {
-          const deadline = await createWidgetBillingAccess()?.deliveryDeadline(scope);
+          const deadline = await createWidgetBillingAccess(process.env, brandId)?.deliveryDeadline(scope);
           const currentHandoff = await getConversationHandoff({ brandId, channel: 'widget', customerId: session.customerId });
           if (currentHandoff.paused) return await sendResult(200, pauseReply);
           if (deadline == null || Date.now() >= deadline) return await sendResult(200, billingUnavailableReply());
@@ -168,7 +168,7 @@ async function handleChat(req, res, next, { playground } = {}) {
     let billingAccess;
     let unavailableStatus;
     try {
-      billingAccess = createWidgetBillingAccess();
+      billingAccess = createWidgetBillingAccess(process.env, playground ? undefined : brandId);
       if (billingAccess && await billingAccess.admit(scope) !== 'allowed') unavailableStatus = 200;
     } catch {
       unavailableStatus = 503;
