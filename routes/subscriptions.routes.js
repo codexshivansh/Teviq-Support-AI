@@ -6,10 +6,36 @@ const {readOwnerSubscription,assertCurrentBillingOwner}=require('../services/sub
 const service=require('../services/subscriptionBilling.service');
 const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
-const {creditOfferEnabled,creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit}=require('../services/creditBillingCatalog.service');
+const {creditOfferEnabled,creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit,isIndiaQaContractPreparation}=require('../services/creditBillingCatalog.service');
 const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
 const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout,isRegionalPrepaidCheckoutWindowTarget,authorizeRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
 const {createBillingGateway}=require('../services/billingGateway.service');
+const {createSubscriptionGateway}=require('../services/subscriptionGateway.service');
+
+const regionalCheckoutRateLimit=rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false});
+
+function regionalContractAccess(req,res,next){
+ if(!service.enabled()&&(!isIndiaQaContractPreparation(process.env)||
+   !isRegionalCreditContractTestTarget(req.params.brandId)||
+   !process.env.CLERK_SECRET_KEY?.startsWith('sk_test_'))){
+  return res.status(503).json({message:'Subscription checkout is not available.'});
+ }
+ if(!req.auth?.userId||req.auth.sessionType!=='clerk')return res.sendStatus(403);
+ return next();
+}
+
+function regionalContractDependencies(){
+ if(service.enabled())return service.dependencies();
+ const {SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY,RAZORPAY_KEY_ID,RAZORPAY_KEY_SECRET}=process.env;
+ return {
+  db:createClient(SUPABASE_URL,SUPABASE_SERVICE_ROLE_KEY),
+  get gateway(){
+   const gateway=createSubscriptionGateway({keyId:RAZORPAY_KEY_ID,keySecret:RAZORPAY_KEY_SECRET});
+   return {keyId:gateway.keyId,plan:gateway.plan};
+  }
+ };
+}
+const regionalContractOwner=[regionalContractAccess,regionalCheckoutRateLimit,requireWorkspacePermission('billing.owner')];
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
  return async(req,res)=>{
@@ -43,6 +69,72 @@ router.get('/:brandId/access',requireWorkspacePermission('subscription.entitleme
   const results=await Promise.all(channels.map(async channel=>{const {data,error}=await db.rpc('billing_channel_allowed',{p_brand:req.params.brandId,p_channel:channel});if(error)throw error;return [channel,data===true];}));
   return res.json({mode:'subscription-test',features:Object.fromEntries(results)});
  }catch{return res.status(503).json({message:'Could not verify plan access.'});}
+});
+router.post('/:brandId/regional-checkout/reservation',regionalContractOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalCreditContractTestTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ if(!body||Object.keys(body).length!==1||!Object.hasOwn(body,'requestId')){
+  return res.status(400).json({error:'invalid_regional_contract_request'});
+ }
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const deps=regionalContractDependencies();
+  const status=await reserveOwnerRegionalCreditContract({...owner,requestId:body.requestId},deps);
+  await assertCurrentBillingOwner(deps.db,owner);
+  if(status==='reserved'||status==='already_reserved')return res.json({status,checkoutAvailable:false});
+  if(status==='workspace_contract_conflict'||status==='request_conflict'||status==='billing_history_requires_review'){
+   return res.status(409).json({error:status});
+  }
+  if(status==='reviewed_market_unavailable')return res.status(403).json({error:status});
+ }catch(error){
+  if(error?.message==='invalid_regional_contract_request')return res.status(400).json({error:error.message});
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_contract_reservation_unconfirmed',retryWithSameRequestId:true});
+});
+function regionalMandateConsentTarget(brandId) {
+ return isWorkspaceTeamMode() && isRegionalCreditContractTestTarget(brandId) && creditOfferEnabled(process.env) &&
+  process.env.REGIONAL_MANDATE_CONSENT_TEST_ENABLED==='true';
+}
+router.get('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const owner={brandId:req.params.brandId,userId:req.auth.userId};
+ if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
+ try{
+  const {db}=regionalContractDependencies();
+  const consent=await service.result(db.rpc('read_regional_mandate_consent_status',{p_brand:owner.brandId,p_actor:owner.userId}));
+  await assertCurrentBillingOwner(db,owner);
+  if(consent===null)return res.sendStatus(404);
+  if(!consent?.terms||typeof consent.accepted!=='boolean')throw new Error('invalid_regional_mandate_consent_status');
+  return res.json({terms:consent.terms,accepted:consent.accepted,checkoutAvailable:false});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_mandate_consent_unavailable'});
+ }
+});
+router.post('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const owner={brandId:req.params.brandId,userId:req.auth.userId};
+ if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
+ const terms=req.body?.terms;
+ if(!req.body||Object.keys(req.body).length!==1||terms?.consentVersion!=='regional-mandate-v1'||
+   typeof terms.reviewId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(terms.reviewId)){
+  return res.status(400).json({error:'invalid_regional_mandate_consent'});
+ }
+ try{
+  const {db}=regionalContractDependencies();
+  const status=await service.result(db.rpc('accept_reviewed_regional_mandate_consent',{
+   p_brand:owner.brandId,p_actor:owner.userId,p_terms:terms
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
+  if(status==='consent_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_mandate_consent_unconfirmed'});
 });
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
@@ -174,72 +266,6 @@ router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
   if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_payment_evidence_unavailable'});
  }
-});
-router.post('/:brandId/regional-checkout/reservation',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const brandId=req.params.brandId;
- if(!isWorkspaceTeamMode()||!isRegionalCreditContractTestTarget(brandId))return res.sendStatus(404);
- const {body}=req;
- if(!body||Object.keys(body).length!==1||!Object.hasOwn(body,'requestId')){
-  return res.status(400).json({error:'invalid_regional_contract_request'});
- }
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const deps=service.dependencies();
-  const status=await reserveOwnerRegionalCreditContract({...owner,requestId:body.requestId},deps);
-  await assertCurrentBillingOwner(deps.db,owner);
-  if(status==='reserved'||status==='already_reserved')return res.json({status,checkoutAvailable:false});
-  if(status==='workspace_contract_conflict'||status==='request_conflict'||status==='billing_history_requires_review'){
-   return res.status(409).json({error:status});
-  }
-  if(status==='reviewed_market_unavailable')return res.status(403).json({error:status});
- }catch(error){
-  if(error?.message==='invalid_regional_contract_request')return res.status(400).json({error:error.message});
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
- }
- return res.status(503).json({error:'regional_contract_reservation_unconfirmed',retryWithSameRequestId:true});
-});
-function regionalMandateConsentTarget(brandId) {
- return isWorkspaceTeamMode() && isRegionalCreditContractTestTarget(brandId) && creditOfferEnabled(process.env) &&
-  process.env.REGIONAL_MANDATE_CONSENT_TEST_ENABLED==='true';
-}
-router.get('/:brandId/regional-checkout/mandate-consent',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const owner={brandId:req.params.brandId,userId:req.auth.userId};
- if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
- try{
-  const {db}=service.dependencies();
-  const consent=await service.result(db.rpc('read_regional_mandate_consent_status',{p_brand:owner.brandId,p_actor:owner.userId}));
-  await assertCurrentBillingOwner(db,owner);
-  if(consent===null)return res.sendStatus(404);
-  if(!consent?.terms||typeof consent.accepted!=='boolean')throw new Error('invalid_regional_mandate_consent_status');
-  return res.json({terms:consent.terms,accepted:consent.accepted,checkoutAvailable:false});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
-  return res.status(503).json({error:'regional_mandate_consent_unavailable'});
- }
-});
-router.post('/:brandId/regional-checkout/mandate-consent',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const owner={brandId:req.params.brandId,userId:req.auth.userId};
- if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
- const terms=req.body?.terms;
- if(!req.body||Object.keys(req.body).length!==1||terms?.consentVersion!=='regional-mandate-v1'||
-   typeof terms.reviewId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(terms.reviewId)){
-  return res.status(400).json({error:'invalid_regional_mandate_consent'});
- }
- try{
-  const {db}=service.dependencies();
-  const status=await service.result(db.rpc('accept_reviewed_regional_mandate_consent',{
-   p_brand:owner.brandId,p_actor:owner.userId,p_terms:terms
-  }));
-  await assertCurrentBillingOwner(db,owner);
-  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
-  if(status==='consent_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
- }
- return res.status(503).json({error:'regional_mandate_consent_unconfirmed'});
 });
 router.post('/:brandId/regional-recharge/quote',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
