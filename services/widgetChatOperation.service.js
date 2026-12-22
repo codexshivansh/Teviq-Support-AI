@@ -1,12 +1,13 @@
 const { createClient } = require('@supabase/supabase-js');
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
 const { fingerprintWidgetRequest } = require('./widgetSession.service');
-const { stagedFundedUsageEnabled } = require('./billingAutomationAccess.service');
+const { isWidgetReplayPreviewTarget, stagedFundedUsageEnabled } = require('./billingAutomationAccess.service');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 
-function widgetReplayEnabled(env = process.env) {
+function widgetReplayEnabled(env = process.env, brandId) {
   return env.WIDGET_CHAT_REPLAY_TEST_ENABLED === 'true' && env.WIDGET_CHAT_REPLAY_CLEANUP_TEST_ENABLED === 'true' &&
-    env.CREDIT_USAGE_ATTRIBUTION_TEST_ENABLED === 'true' && env.BILLING_TEST_ENABLED === 'true' &&
+    env.CREDIT_USAGE_ATTRIBUTION_TEST_ENABLED === 'true' &&
+    (env.BILLING_TEST_ENABLED === 'true' || isWidgetReplayPreviewTarget(brandId, env)) &&
     creditOfferEnabled(env) && stagedFundedUsageEnabled(env);
 }
 
