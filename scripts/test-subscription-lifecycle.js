@@ -2103,6 +2103,14 @@ const {catalogQuery,assertRegionalContractCatalogParity}=require('./test-regiona
  await db.exec(setupClaimWorkspace);
  await db.exec('do $setup_claim$'+setupClaimAssertions);
  await db.exec('rollback to savepoint regional_mandate_setup_claim_fixture');
+ await db.exec(fs.readFileSync('supabase/migrations/20261222110000_version_inr_mandate_timing.sql','utf8'));
+ await db.exec('savepoint inr_mandate_timing_fixture');
+ const [inrWorkspace,inrTimingAssertions]=fs.readFileSync('scripts/test-inr-mandate-timing.sql','utf8')
+  .split('do $india_timing$');
+ await db.exec(inrWorkspace);
+ await db.exec('do $india_timing$'+inrTimingAssertions);
+ console.log('PASS INR 72-hour consent, six-hour authorization, same-attempt binding and legacy timing preservation');
+ await db.exec('rollback to savepoint inr_mandate_timing_fixture');
  await db.exec('savepoint regional_provisioning_fixture');
  await db.exec(fs.readFileSync('scripts/test-reviewed-regional-mandate-provisioning.sql','utf8'));
  await db.exec('rollback to savepoint regional_provisioning_fixture');

@@ -941,4 +941,124 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
     method: 'POST', headers: { 'x-test-user': owner, 'content-type': 'application/json' }, body: '{}'
   });
   assert.equal(legacy.status, 503);
+  const setupDisabled = await fetch(`http://127.0.0.1:${server.address().port}/${scopedBrand}/regional-checkout/mandate-setup`, {
+    method: 'POST', headers: { 'x-test-user': owner, 'content-type': 'application/json' },
+    body: JSON.stringify({ requestId: terms.reviewId, reviewId: terms.reviewId })
+  });
+  assert.equal(setupDisabled.status, 404);
+});
+
+test('INR setup is default-off, binds exact provider timestamps, and never recreates an uncertain attempt', async t => {
+  const { setupInrMandate } = require('../services/inrMandateSetup.service');
+  const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
+  const qa = 'teviq-billing-qa-5b5960340dba';
+  const actor = 'user_RegionalOwner';
+  const requestId = 'a49c516f-f5ad-4126-8649-63f883716a01';
+  const reviewId = 'bc01c27f-6818-4fce-90e0-8871eb71cbae';
+  const planId = 'plan_India72';
+  const account = 'acc_India72';
+  const env = {
+    ...flags, BILLING_TEST_ENABLED: 'false', REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true',
+    REGIONAL_CREDIT_CONTRACT_TEST_BRAND: qa, REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'true',
+    REGIONAL_INR_MANDATE_SETUP_TEST_ENABLED: 'true', REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT: account,
+    RAZORPAY_TEST_PLAN_IDS: JSON.stringify({ 'credit-subscription-inr-v2': planId })
+  };
+  fixture(t, env);
+  const setupSeconds = Math.floor(Date.now() / 1000);
+  const startAt = setupSeconds + 72 * 3600, expireBy = setupSeconds + 6 * 3600;
+  const iso = seconds => new Date(seconds * 1000).toISOString();
+  const setup = {
+    requestId, setupAt: iso(setupSeconds), firstDebitAt: iso(startAt), authorizationBefore: iso(expireBy),
+    dispatchBefore: iso(expireBy), providerSubscriptionId: null,
+    evidence: { ownerId: actor, contractTerms: { providerPlanId: planId }, providerTestAccountId: account,
+      providerTestKeyId: env.RAZORPAY_KEY_ID }
+  };
+  const payload = {
+    id: 'sub_India72', entity: 'subscription', status: 'created', plan_id: planId, quantity: 1, paid_count: 0,
+    has_scheduled_changes: false, created_at: setupSeconds, start_at: startAt, expire_by: expireBy,
+    notes: { teviq_workspace_id: qa, teviq_mandate_setup_request_id: requestId }
+  };
+  let claimed = false, role = 'owner', networkError = false, readbackError = false, creates = 0, providerReads = 0, binds = 0;
+  const gateway = createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: 'fixture', async fetchImpl(url, opts) {
+    providerReads++;
+    if (url.endsWith('/plans/' + planId)) return { ok: true, json: async () => ({
+      id: planId, entity: 'plan', period: 'monthly', interval: 1,
+      item: { name: 'Teviq AI Credits INR v2 (Test)', amount: 99900, currency: 'INR' }
+    }) };
+    if (opts.method === 'POST') {
+      creates++;
+      assert.equal(opts.redirect, 'error');
+      assert.deepEqual(JSON.parse(opts.body), {
+        plan_id: planId, quantity: 1, total_count: 12, customer_notify: false,
+        start_at: startAt, expire_by: expireBy, notes: payload.notes
+      });
+      if (networkError) throw new Error('lost provider response');
+    } else {
+      assert(url.endsWith('/subscriptions/' + payload.id));
+      if (readbackError) throw new Error('lost readback response');
+    }
+    return { ok: true, json: async () => payload };
+  } });
+  const db = { async rpc(name, args) {
+    if (name === 'workspace_team_role') return { data: role };
+    assert.equal(args.p_test_key, gateway.keyId);
+    assert.equal(args.p_test_account, account);
+    if (name === 'claim_inr_mandate_setup') {
+      const status = claimed ? 'recover_only' : 'claimed';
+      claimed = true;
+      return { data: { status, setup } };
+    }
+    assert.equal(name, 'bind_inr_mandate_setup_subscription');
+    assert.equal(args.p_provider_created_at, setup.setupAt);
+    assert.equal(args.p_provider_expire_by, setup.authorizationBefore);
+    assert.equal(args.p_provider_start_at, setup.firstDebitAt);
+    binds++;
+    setup.providerSubscriptionId = args.p_subscription;
+    return { data: 'bound' };
+  } };
+  const deps = { db, gateway, env };
+  const input = { brandId: qa, userId: actor, requestId, reviewId };
+  const resetAttempt = () => { claimed = false; setup.providerSubscriptionId = null; };
+
+  assert.deepEqual(await setupInrMandate(input, {
+    ...deps, env: { ...env, REGIONAL_INR_MANDATE_SETUP_TEST_ENABLED: 'false' }
+  }), { status: 'setup_unavailable' });
+  assert.deepEqual(await setupInrMandate({ ...input, brandId: 'other-workspace' }, deps), { status: 'setup_unavailable' });
+  assert.deepEqual(await setupInrMandate(input, { ...deps, env: { ...env, NODE_ENV: 'production' } }), { status: 'setup_unavailable' });
+  role = 'admin';
+  await assert.rejects(setupInrMandate(input, deps), /workspace_access_denied/);
+  assert.equal(providerReads, 0);
+  role = 'owner';
+
+  const first = await setupInrMandate(input, deps);
+  assert.equal(first.status, 'ready');
+  assert.equal(first.firstDebitAt, iso(startAt));
+  assert.equal(first.authorizationBefore, iso(expireBy));
+  assert.deepEqual(await setupInrMandate(input, deps), first);
+  assert.equal(creates, 1);
+
+  resetAttempt();
+  payload.created_at++;
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  assert.equal(creates, 2);
+  assert.equal(binds, 2);
+  payload.created_at--;
+
+  resetAttempt();
+  networkError = true;
+  await assert.rejects(setupInrMandate(input, deps), /lost provider response/);
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  assert.equal(creates, 3);
+  assert.equal(binds, 2);
+
+  resetAttempt();
+  networkError = false;
+  readbackError = true;
+  await assert.rejects(setupInrMandate(input, deps), /lost readback response/);
+  assert.equal(setup.providerSubscriptionId, payload.id);
+  readbackError = false;
+  assert.deepEqual(await setupInrMandate(input, deps), first);
+  assert.equal(creates, 4);
+  assert.equal(binds, 4);
 });

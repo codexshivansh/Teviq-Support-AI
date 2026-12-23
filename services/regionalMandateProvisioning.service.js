@@ -41,6 +41,9 @@ async function provisionRegionalMandate({ brandId, operatorId, reviewId }, { db,
       remote.status !== 'authenticated' || remote.paid_count !== 0 || remote.has_scheduled_changes === true ||
       !Number.isSafeInteger(remote.created_at) || remote.created_at * 1000 !== Date.parse(review.setupAt) ||
       !Number.isSafeInteger(remote.start_at) || remote.start_at * 1000 !== Date.parse(review.firstDebitAt) ||
+      (review.firstDebitHoursFromSetup === 72 &&
+        (remote.notes?.teviq_mandate_setup_request_id !== review.setupRequestId ||
+          remote.expire_by !== Date.parse(review.setupAt) / 1000 + 6 * 3600)) ||
       !validAuthorizationPayment(payment, review)) return 'provider_evidence_mismatch';
 
   const { data, error } = await db.rpc('provision_reviewed_regional_paid_mandate', { ...scope, p_verified_review: review });

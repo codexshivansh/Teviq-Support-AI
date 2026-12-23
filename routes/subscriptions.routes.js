@@ -11,6 +11,7 @@ const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=re
 const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout,isRegionalPrepaidCheckoutWindowTarget,authorizeRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
 const {createBillingGateway}=require('../services/billingGateway.service');
 const {createSubscriptionGateway}=require('../services/subscriptionGateway.service');
+const {isInrMandateSetupEnabled,setupInrMandate}=require('../services/inrMandateSetup.service');
 
 const regionalCheckoutRateLimit=rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false});
 
@@ -119,7 +120,7 @@ router.post('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,
  const owner={brandId:req.params.brandId,userId:req.auth.userId};
  if(!regionalMandateConsentTarget(owner.brandId))return res.sendStatus(404);
  const terms=req.body?.terms;
- if(!req.body||Object.keys(req.body).length!==1||terms?.consentVersion!=='regional-mandate-v1'||
+ if(!req.body||Object.keys(req.body).length!==1||!['regional-mandate-v1','regional-mandate-inr-72h-v2'].includes(terms?.consentVersion)||
    typeof terms.reviewId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(terms.reviewId)){
   return res.status(400).json({error:'invalid_regional_mandate_consent'});
  }
@@ -135,6 +136,26 @@ router.post('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
  }
  return res.status(503).json({error:'regional_mandate_consent_unconfirmed'});
+});
+router.post('/:brandId/regional-checkout/mandate-setup',regionalContractOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isInrMandateSetupEnabled(brandId))return res.sendStatus(404);
+ const {body}=req;
+ if(!body||Object.keys(body).length!==2||typeof body.requestId!=='string'||typeof body.reviewId!=='string'){
+  return res.status(400).json({error:'invalid_regional_mandate_setup'});
+ }
+ try{
+  const {db}=regionalContractDependencies();
+  const gateway=createSubscriptionGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const result=await setupInrMandate({brandId,userId:req.auth.userId,requestId:body.requestId,reviewId:body.reviewId},{db,gateway});
+  if(result.status==='ready')return res.json({...result,checkoutAvailable:true});
+  if(result.status==='invalid_request')return res.status(400).json({error:'invalid_regional_mandate_setup'});
+  if(result.status==='setup_unavailable')return res.status(409).json({error:'regional_mandate_setup_unavailable'});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_mandate_setup_unconfirmed',retryWithSameRequestId:true});
 });
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));

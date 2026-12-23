@@ -1,0 +1,118 @@
+-- Use a clean INR workspace and the attested plan inside an isolated savepoint.
+do $india_timing_workspace$
+declare
+  brand constant text := 'qa-regional-contract-india-72h';
+  actor constant text := 'user_RegionalContractIndia72';
+  business constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b02';
+  operator_id constant text := 'user_RegionalContractVerifier';
+begin
+  insert into public.brands(id,brand_name,brand_category,support_language) values (brand,'India 72 QA','Software','English');
+  insert into public.client_workspace_owners(owner_user_id,brand_id,provisioned_by_user_id) values (actor,brand,actor);
+  insert into public.billing_verified_businesses(id) values (business);
+  insert into public.billing_verified_business_workspaces(brand_id,business_id) values (brand,business);
+  if teviq_billing_private.bind_reviewed_workspace_billing_country(
+    brand,business,actor,operator_id,'IN','india-billing-country-v1','india-72h-fixture') is distinct from 'bound'
+  then raise exception 'INR fixture country was not bound'; end if;
+end;
+$india_timing_workspace$;
+
+do $india_timing$
+declare
+  brand constant text := 'qa-regional-contract-india-72h';
+  actor constant text := 'user_RegionalContractIndia72';
+  contract_request constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b01';
+  old_review constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b04';
+  review constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b05';
+  scope constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b06';
+  setup_request constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b07';
+  operator_review constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b08';
+  other_request constant uuid := '150fd2e5-b275-469b-9d86-5e52db149b09';
+  operator_id constant text := 'user_RegionalContractVerifier';
+  account constant text := 'acc_TestIndia72';
+  test_key constant text := 'rzp_test_India72';
+  subscription constant text := 'sub_India72';
+  terms jsonb;
+  old_terms jsonb;
+  result jsonb;
+  setup timestamptz;
+  legacy_accept text;
+  legacy_claim text;
+  provisioned text;
+begin
+  update teviq_billing_private.regional_credit_test_plan_attestations
+    set withdrawn_at=null,expires_at=clock_timestamp()+interval '12 hours' where provider_plan_id='plan_QaRegionalIndia';
+  legacy_claim := public.reserve_reviewed_regional_credit_contract(brand,actor,contract_request,pg_temp.regional_contract_fixture('india'));
+  if legacy_claim is distinct from 'reserved' then raise exception 'INR fixture contract was not reserved: %',legacy_claim; end if;
+  insert into teviq_billing_private.regional_mandate_consent_reviews values (
+    old_review,contract_request,'IN',pg_temp.regional_contract_fixture('india'),0,50,
+    'india-old-tax','india-old-auth',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '12 hours',null
+  );
+  old_terms := public.read_reviewed_regional_mandate_consent(brand,actor);
+  legacy_accept := public.accept_reviewed_regional_mandate_consent(brand,actor,old_terms);
+  legacy_claim := public.claim_inr_mandate_setup(brand,actor,setup_request,old_review,account,test_key)->>'status';
+  if old_terms->>'firstDebitHoursFromSetup' is distinct from '78'
+    or legacy_accept is distinct from 'accepted' or legacy_claim is distinct from 'consent_unavailable'
+  then raise exception 'Legacy fixture expected 78/accepted/consent_unavailable, got %/%/%',
+    old_terms->>'firstDebitHoursFromSetup',legacy_accept,legacy_claim; end if;
+
+  update teviq_billing_private.regional_mandate_consent_reviews set withdrawn_at=clock_timestamp() where id=old_review;
+  insert into teviq_billing_private.regional_mandate_consent_reviews values (
+    review,contract_request,'IN',pg_temp.regional_contract_fixture('india'),0,50,
+    'india-v2-tax','india-v2-auth',clock_timestamp()-interval '1 minute',clock_timestamp()+interval '12 hours',null,72
+  );
+  terms := public.read_reviewed_regional_mandate_consent(brand,actor);
+  if terms->>'consentVersion' is distinct from 'regional-mandate-inr-72h-v2'
+    or terms->>'firstDebitHoursFromSetup' is distinct from '72'
+    or terms->>'authorizationWindowHours' is distinct from '6'
+    or terms->>'minimumTrialHoursFromVerifiedAuthorization' is distinct from '66'
+    or terms->>'maximumTrialHoursFromVerifiedAuthorization' is distinct from '72'
+    or terms ? 'trialHoursFromVerifiedAuthorization'
+    or public.accept_reviewed_regional_mandate_consent(brand,actor,old_terms) is distinct from 'consent_mismatch'
+    or public.accept_reviewed_regional_mandate_consent(brand,actor,terms) is distinct from 'accepted'
+    or (select accepted_terms from teviq_billing_private.regional_mandate_owner_consents where review_id=old_review)
+      is distinct from old_terms
+  then raise exception 'V2 consent did not preserve both exact timing versions'; end if;
+
+  if public.claim_inr_mandate_setup(brand,actor,setup_request,review,account,test_key)->>'status'
+    is distinct from 'provider_review_required'
+  then raise exception 'Unreviewed account could claim setup'; end if;
+  insert into teviq_billing_private.regional_mandate_test_setup_reviews values (
+    scope,review,'plan_QaRegionalIndia',account,test_key,'india-72-test-provider',
+    clock_timestamp()-interval '1 minute',clock_timestamp()+interval '12 hours',null
+  );
+  result := public.claim_inr_mandate_setup(brand,actor,setup_request,review,account,test_key);
+  setup := (result#>>'{setup,setupAt}')::timestamptz;
+  if result->>'status' is distinct from 'claimed' or setup is null
+    or (result#>>'{setup,authorizationBefore}')::timestamptz is distinct from setup+interval '6 hours'
+    or (result#>>'{setup,firstDebitAt}')::timestamptz is distinct from setup+interval '72 hours'
+    or public.claim_inr_mandate_setup(brand,actor,setup_request,review,account,test_key)->>'status' is distinct from 'recover_only'
+    or public.claim_inr_mandate_setup(brand,actor,other_request,review,account,test_key)->>'status' is distinct from 'earlier_setup_unresolved'
+  then raise exception 'The 72-hour schedule or the one-shot claim changed'; end if;
+
+  if public.bind_inr_mandate_setup_subscription(brand,actor,setup_request,review,account,test_key,
+      subscription,setup+interval '1 second',setup+interval '6 hours',setup+interval '72 hours') is distinct from 'setup_unavailable'
+    or public.bind_inr_mandate_setup_subscription(brand,actor,setup_request,review,account,test_key,
+      subscription,setup,setup+interval '6 hours',setup+interval '72 hours') is distinct from 'bound'
+    or public.bind_inr_mandate_setup_subscription(brand,actor,setup_request,review,account,test_key,
+      'sub_Wrong',setup,setup+interval '6 hours',setup+interval '72 hours') is distinct from 'setup_unavailable'
+  then raise exception 'Provider timestamp or identity mismatch was accepted'; end if;
+
+  insert into teviq_billing_private.regional_paid_mandate_reviews values (
+    operator_review,brand,actor,subscription,'cust_India72','pay_India72','order_India72',50,'INR',0,
+    setup,setup,setup+interval '12 hours',null,'india-v2-consent','india-v2-verified-auth','india-v2-tax',setup_request
+  );
+  result := public.read_reviewed_regional_mandate_setup(brand,operator_id,operator_review);
+  if result->>'status' is distinct from 'ready'
+    or (result#>>'{review,firstDebitAt}')::timestamptz is distinct from setup+interval '72 hours'
+  then raise exception 'Reviewed provisioning timing was not ready: %',result->>'status'; end if;
+  provisioned := public.provision_reviewed_regional_paid_mandate(brand,operator_id,operator_review,result->'review');
+  if provisioned is distinct from 'provisioned'
+    or (select first_debit_hours from teviq_billing_private.regional_paid_mandates where provider_subscription_id=subscription)
+      is distinct from 72
+  then raise exception 'Verified provisioning failed to preserve the pinned timing: %',provisioned; end if;
+
+  if has_function_privilege('authenticated','public.claim_inr_mandate_setup(text,text,uuid,uuid,text,text)','execute')
+    or has_function_privilege('anon','public.bind_inr_mandate_setup_subscription(text,text,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz)','execute')
+  then raise exception 'INR setup exposed a privileged RPC'; end if;
+end;
+$india_timing$;
