@@ -11,7 +11,7 @@ router.use((req, res, next) => {
   if (!req.auth?.userId || req.auth.sessionType === 'demo') return res.status(403).json({ error: 'account_required' });
   next();
 });
-router.get('/plans', (req, res) => res.json({ mode: 'test', plans: require('../services/billingCatalog.service').plans }));
+router.get('/plans', (req, res) => res.json({ mode: 'test', plans: require('../services/billingCatalog.service').customerPlans }));
 router.get('/credit-offer', (req, res) => {
   res.set('Cache-Control', 'private, no-store');
   const offer = creditOfferPreview(process.env);
