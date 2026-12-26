@@ -85,12 +85,14 @@ router.get('/:brandId/access',requireWorkspacePermission('subscription.entitleme
   return res.json({mode:'subscription-test',features:Object.fromEntries(results)});
  }catch{return res.status(503).json({message:'Could not verify plan access.'});}
 });
-// The dashboard needs an owner probe even when the legacy billing router is off.
-router.get('/:brandId/owner-access',(req,_res,next)=>{
+function scopedRegionalOwnerRead(req,_res,next){
  if(service.enabled()||!isIndiaQaContractPreparation(process.env)||
    !isRegionalCreditContractTestTarget(req.params.brandId))return next('route');
  return next();
-},regionalContractOwner,(_req,res)=>{
+}
+
+// These owner reads also support the reviewed workspace with legacy billing off.
+router.get('/:brandId/owner-access',scopedRegionalOwnerRead,regionalContractOwner,(_req,res)=>{
  res.set('Cache-Control','private, no-store');
  return res.json({billingMode:'regional-inr-qa'});
 });
@@ -343,6 +345,7 @@ router.get('/:brandId/regional-prepaid-balance', regionalPrepaidOwner, async (re
   return res.status(503).json({error:'regional_prepaid_balance_unavailable'});
  }
 });
+router.get('/:brandId/regional-payment-evidence',scopedRegionalOwnerRead,regionalContractOwner,readOwnerRegionalPaymentEvidence);
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').customerPlans,consentVersion:service.CONSENT}));
@@ -408,10 +411,12 @@ async function ownerRegionalSpendingCaps(req,res){
 }
 router.get('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
 router.put('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
-router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
+router.get('/:brandId/regional-payment-evidence',readOwnerRegionalPaymentEvidence);
+async function readOwnerRegionalPaymentEvidence(req,res){
  res.set('Cache-Control','private, no-store');
  const {brandId}=req.params;
  const env=process.env;
+ const scopedInr=!service.enabled();
  if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||env.REGIONAL_PAID_HISTORY_TEST_ENABLED!=='true'||
    brandId==='teviq'||env.REGIONAL_PAID_HISTORY_TEST_BRAND!==brandId)return res.sendStatus(404);
  if(Object.keys(req.query).length)return res.sendStatus(400);
@@ -427,7 +432,7 @@ router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
   const payments=history.payments.map(row=>{
    const {currency,netMinor,taxMinor,totalMinor,periodStart,periodEnd,paidAt}=row;
    const [start,end,paid]=[periodStart,periodEnd,paidAt].map(Date.parse);
-   if(!['INR','USD'].includes(currency)||![netMinor,taxMinor,totalMinor].every(Number.isSafeInteger)||
+   if(!['INR','USD'].includes(currency)||(scopedInr&&currency!=='INR')||![netMinor,taxMinor,totalMinor].every(Number.isSafeInteger)||
      netMinor<=0||taxMinor<0||totalMinor!==netMinor+taxMinor||
      ![periodStart,periodEnd,paidAt].every(value=>typeof value==='string')||
      !(start<=paid&&paid<end))throw new Error('invalid_regional_payment_evidence');
@@ -438,7 +443,7 @@ router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
   if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_payment_evidence_unavailable'});
  }
-});
+}
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
 router.get('/:brandId/retention',async(req,res)=>{
  const teamMode=isWorkspaceTeamMode();

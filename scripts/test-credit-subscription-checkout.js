@@ -837,9 +837,10 @@ test('regional renewal observations require matching provider lifecycle and an e
   assert.equal(calls[1][1].p_invoice, null);
 });
 
-test('regional mandate consent is scoped to the current owner and cannot open provider checkout', async t => {
+test('regional consent and payment evidence are current-owner scoped without opening legacy checkout', async t => {
   fixture(t, { REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brandId,
-    REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'false', SUPABASE_SERVICE_ROLE_KEY: 'fixture', CLERK_SECRET_KEY: 'sk_test_fixture' });
+    REGIONAL_MANDATE_CONSENT_TEST_ENABLED: 'false', REGIONAL_PAID_HISTORY_TEST_ENABLED: 'false',
+    REGIONAL_PAID_HISTORY_TEST_BRAND: brandId, SUPABASE_SERVICE_ROLE_KEY: 'fixture', CLERK_SECRET_KEY: 'sk_test_fixture' });
   const owner = 'user_RegionalOwner';
   let scopedBrand = brandId;
   let currentOwner = owner;
@@ -851,6 +852,9 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
   let recorded;
   let postRpcOwnerTransfer = false;
   const calls = [];
+  const payment = { currency: 'INR', netMinor: 99900, taxMinor: 0, totalMinor: 99900,
+    periodStart: '2026-12-22T00:00:00Z', periodEnd: '2027-01-22T00:00:00Z', paidAt: '2026-12-22T00:01:00Z' };
+  let historyCurrency = payment.currency;
   const db = {
     async rpc(name, args) {
       if (name === 'workspace_team_role') return { data: args.p_user_id === currentOwner ? 'owner' : 'admin' };
@@ -859,6 +863,11 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
       if (name === 'read_regional_mandate_consent_status') {
         if (postRpcOwnerTransfer) currentOwner = 'user_RegionalNewOwner';
         return { data: reviewedTerms && { terms: reviewedTerms, accepted: isDeepStrictEqual(recorded, reviewedTerms) } };
+      }
+      if (name === 'read_owner_regional_payment_evidence') {
+        if (postRpcOwnerTransfer) currentOwner = 'user_RegionalNewOwner';
+        return { data: { payments: [{ ...payment, currency: historyCurrency, providerReceipt: 'private-fixture' }],
+          hasOlderPayments: false } };
       }
       assert.equal(name, 'accept_reviewed_regional_mandate_consent');
       if (args.p_terms.taxMinor !== terms.taxMinor) return { data: 'consent_mismatch' };
@@ -965,6 +974,27 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
   const nextAccessUrl = accessUrl.replace(priorQa, nextQa);
   assert.equal((await fetch(nextAccessUrl, { headers: { 'x-test-user': owner } })).status, 200);
   assert.equal((await fetch(accessUrl, { headers: { 'x-test-user': owner } })).status, 503);
+  process.env.REGIONAL_PAID_HISTORY_TEST_BRAND = nextQa;
+  const evidenceUrl = nextAccessUrl.replace('/owner-access', '/regional-payment-evidence');
+  const readEvidence = (actor = owner) => fetch(evidenceUrl, { headers: { 'x-test-user': actor } });
+  const priorReads = calls.length;
+  assert.equal((await readEvidence()).status, 404);
+  process.env.REGIONAL_PAID_HISTORY_TEST_ENABLED = 'true';
+  assert.equal((await readEvidence('user_FormerOwner')).status, 403);
+  assert.equal((await fetch(evidenceUrl.replace(nextQa, priorQa), { headers: { 'x-test-user': owner } })).status, 503);
+  assert.equal(calls.length, priorReads);
+  const evidence = await readEvidence();
+  assert.equal(evidence.status, 200);
+  assert.equal(evidence.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await evidence.json(), { payments: [payment], hasOlderPayments: false });
+  historyCurrency = 'USD';
+  assert.equal((await readEvidence()).status, 503);
+  historyCurrency = 'INR';
+  postRpcOwnerTransfer = true;
+  assert.equal((await readEvidence()).status, 403);
+  currentOwner = owner;
+  postRpcOwnerTransfer = false;
+  assert.equal(process.env.BILLING_TEST_ENABLED, 'false');
   const unreviewed = 'teviq-billing-qa-000000000001';
   process.env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND = unreviewed;
   assert.equal((await fetch(nextAccessUrl.replace(nextQa, unreviewed), {
