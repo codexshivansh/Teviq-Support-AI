@@ -18,7 +18,7 @@ The relay uses the existing regional Website session, bootstrap, admission, immu
 | `QA_WEBSITE_RELAY_KEY_ID` | Non-secret key name |
 | `QA_WEBSITE_RELAY_SECRET` | Dedicated 32-byte issuer key, external to Git |
 
-Render additionally needs `QA_WEBSITE_RELAY_STAGING_ENABLED=true` in the isolated service, `BILLING_TEST_ENABLED=false`, the existing isolated database URL, the AI metering, wallet foundation and funded usage gates, and the existing server-only widget signing and Groq credentials. The Vercel relay uses `QA_WEBSITE_RELAY_PREVIEW_ENABLED=true` only on the approved Preview branch. Negative checks first cover the disabled flags, unauthenticated Site access, issuer signature, canonical origin, replay, expiry, exact reviewed workspace and no checkout activation.
+Render additionally needs `QA_WEBSITE_RELAY_STAGING_ENABLED=true` in the isolated service, `BILLING_TEST_ENABLED=false`, the pinned Supabase URL matching the isolated configuration with a distinct production project, the AI metering, wallet foundation and funded usage gates, and the existing server-only widget signing and Groq credentials. The Vercel relay uses `QA_WEBSITE_RELAY_PREVIEW_ENABLED=true` only on the approved Preview branch. Negative checks first cover the disabled flags, project separation, unauthenticated Site access, issuer signature, canonical origin, replay, expiry, exact reviewed workspace and no checkout activation.
 
 ## Bounded hosted acceptance
 

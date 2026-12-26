@@ -8,6 +8,7 @@ const database = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
 const origin = 'https://teviq-in-git-staging-teviq-ai.vercel.app';
 const brandId = 'teviq-billing-qa-aaaaaaaaaaaa';
 const env = { NODE_ENV: 'staging', SUPABASE_URL: database, ISOLATED_TEST_SUPABASE_URL: database,
+  PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co',
   SUPABASE_SERVICE_ROLE_KEY: 'test-fixture', GROQ_API_KEY: 'fixture-only',
   WIDGET_SESSION_SECRET: 'test widget key only and not the issuer key', BILLING_TEST_ENABLED: 'false', QA_WEBSITE_RELAY_STAGING_ENABLED: 'true',
   QA_WEBSITE_RELAY_BRAND: brandId, QA_WEBSITE_RELAY_INSTALLATION_ID: randomUUID(),
@@ -101,6 +102,14 @@ async function main() {
     env.BILLING_TEST_ENABLED = 'true';
     assert.equal((await send()).status, 404);
     env.BILLING_TEST_ENABLED = 'false';
+    const productionDatabase = env.PRODUCTION_SUPABASE_URL;
+    env.PRODUCTION_SUPABASE_URL = database;
+    assert.equal((await send()).status, 404);
+    const usageUrl = `http://127.0.0.1:${server.address().port}/usage/${brandId}?from=${day}&to=${day}`;
+    assert.equal((await fetch(usageUrl, { headers: { authorization: 'test-owner' } })).status, 404);
+    env.PRODUCTION_SUPABASE_URL = '';
+    assert.equal((await send()).status, 404);
+    env.PRODUCTION_SUPABASE_URL = productionDatabase;
     assert.equal((await send(raw, '')).status, 403);
     assert.equal((await send(raw.replace('returns', 'delivery'), sign(raw))).status, 403);
     for (const wrong of [{ brandId: 'teviq-billing-qa-bbbbbbbbbbbb' }, { origin: 'https://other.example' },

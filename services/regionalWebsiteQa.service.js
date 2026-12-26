@@ -1,4 +1,5 @@
 const { createHmac, timingSafeEqual } = require('node:crypto');
+const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { createRegionalWebsiteRelaySession, verifyRegionalWebsiteSession, fingerprintWidgetRequest } =
   require('./widgetSession.service');
 
@@ -15,7 +16,7 @@ const fields = ['brandId', 'conversationId', 'installationId', 'issuedAt', 'issu
 
 function configuration(env = process.env) {
   if (env.NODE_ENV !== 'staging' || env.SUPABASE_URL !== databaseOrigin ||
-      env.ISOLATED_TEST_SUPABASE_URL !== databaseOrigin || env.BILLING_TEST_ENABLED !== 'false' ||
+      !isBillingTestDatabaseConfigured(env) || env.BILLING_TEST_ENABLED !== 'false' ||
       env.QA_WEBSITE_RELAY_STAGING_ENABLED !== 'true' || !env.SUPABASE_SERVICE_ROLE_KEY || !env.GROQ_API_KEY ||
       Buffer.byteLength(env.WIDGET_SESSION_SECRET ?? '') < 32 ||
       env.QA_WEBSITE_RELAY_SECRET === env.WIDGET_SESSION_SECRET ||
