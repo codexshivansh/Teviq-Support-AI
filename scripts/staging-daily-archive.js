@@ -221,9 +221,11 @@ async function archive(env = process.env, { request = fetch } = {}) {
     const result = r2(config, 'put-object', remoteKey, ['--if-none-match', '*', '--storage-class', 'STANDARD',
       '--body', bundle, '--content-type', 'application/x-tar', '--content-md5', md5.digest('base64'),
       '--metadata', `format=${format},sha256=${digest}`]);
-    if (result.status !== 0) throw new Error('Archive upload did not complete. Verify destination before retrying.');
     const uploaded = existingArchive(config, remoteKey);
-    if (uploaded?.size !== size || uploaded.digest !== digest) throw new Error('Uploaded archive readback did not match.');
+    if (uploaded?.size !== size || uploaded.digest !== digest) {
+      if (result.status !== 0) throw new Error('Archive upload did not complete. Verify destination before retrying.');
+      throw new Error('Uploaded archive readback did not match.');
+    }
     return { status: 'archived', date: capturedAt.slice(0, 10), bytes: size, uploadCount: originals.length,
       migrations: before.migrations, sha256: digest };
   } finally {
