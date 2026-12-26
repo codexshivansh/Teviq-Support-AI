@@ -21,13 +21,13 @@ function createRegionalSubscriptionWebhook({
     if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), secret)) return res.sendStatus(401);
     if (req.body?.entity !== 'event' || req.body.account_id !== account) return res.sendStatus(403);
     const renewal = isRegionalRenewalLifecycleEvent(req.body.event);
-    if (renewal && (scopedInr || !regionalRenewalIngressEnabled(brand, env))) {
+    if (renewal && !regionalRenewalIngressEnabled(brand, env)) {
       return res.sendStatus(404);
     }
     if (!renewal && req.body.event !== 'subscription.charged') return res.sendStatus(200);
 
     const evidence = renewal ? readRegionalRenewalLifecycleEvent(req.body) : readRegionalSubscriptionCharge(req.body);
-    if (scopedInr && evidence && evidence.p_currency !== 'INR') return res.sendStatus(403);
+    if (scopedInr && !renewal && evidence && evidence.p_currency !== 'INR') return res.sendStatus(403);
     const eventId = req.get('x-razorpay-event-id');
     if (!evidence || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId || '')) return res.sendStatus(400);
 
@@ -42,6 +42,7 @@ function createRegionalSubscriptionWebhook({
       if (data?.status === 'unmatched' || data?.status === 'complete') return res.sendStatus(200);
       if (['receipt_mismatch','receipt_conflict'].includes(data?.status)) return res.sendStatus(409);
       if (data?.status !== 'ready') return res.sendStatus(503);
+      if (scopedInr && data.mandate?.currency !== 'INR') return res.sendStatus(403);
       const credentials = { keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET };
       const gateway = createGateway(credentials);
       const result = renewal

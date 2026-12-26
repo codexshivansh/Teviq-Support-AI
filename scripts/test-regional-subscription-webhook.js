@@ -214,6 +214,8 @@ test('regional renewal requires isolated signed scope and retries through the sa
   let exactMandate = true;
   let completeHistory = true;
   let providerReads = 0;
+  let mandateCurrency = 'USD';
+  let providerStatus = 'pending';
   const app = express();
   app.use(express.json({ verify: (req, res, bytes) => { req.rawBody = Buffer.from(bytes); } }));
   app.use('/regional', createRegionalSubscriptionWebhook({ env,
@@ -221,7 +223,8 @@ test('regional renewal requires isolated signed scope and retries through the sa
       calls.push([name, args]);
       if (name === 'record_regional_renewal_receipt') {
         return { data: { status: receiptStatus, mandate: {
-          providerSubscriptionId: subscription.id, providerPlanId: subscription.plan_id, currency: 'USD', totalMinor: 2099,
+          providerSubscriptionId: subscription.id, providerPlanId: subscription.plan_id, currency: mandateCurrency,
+          totalMinor: mandateCurrency === 'INR' ? 99900 : 2099,
           firstDebitAt: new Date(start * 1000).toISOString(), paidThrough: new Date(paidThrough * 1000).toISOString()
         } } };
       }
@@ -234,7 +237,8 @@ test('regional renewal requires isolated signed scope and retries through the sa
       assert.equal(calls.at(-1)[0], 'record_regional_renewal_receipt');
       return { keyId, async get() {
         if (providerUnavailable) throw new Error('Test Mode read unavailable');
-        return { ...subscription, notes: { teviq_workspace_id: exactMandate ? 'regional-qa' : 'foreign' } };
+        return { ...subscription, status: providerStatus,
+          notes: { teviq_workspace_id: exactMandate ? env.REGIONAL_PAID_CYCLE_TEST_BRAND : 'foreign' } };
       }, async invoices() { return { complete: completeHistory, items: [invoice] }; } };
     },
     createAdjustments() { assert.fail('Lifecycle verification does not read payment adjustments'); }
@@ -292,6 +296,38 @@ test('regional renewal requires isolated signed scope and retries through the sa
   receiptStatus = 'unmatched';
   assert.equal((await deliver()).status, 200);
   assert.equal(providerReads, 4);
+
+  const inrWorkspace = 'teviq-billing-qa-7c1dd417ec11';
+  Object.assign(env, {
+    BILLING_TEST_ENABLED: 'false', WORKSPACE_TEAM_STAGING_ENABLED: 'true',
+    REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: inrWorkspace,
+    REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT: 'acc_Fixture', REGIONAL_PAID_CYCLE_TEST_BRAND: inrWorkspace,
+    REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND: inrWorkspace, REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED: 'false'
+  });
+  providerStatus = 'cancelled';
+  const cancellation = JSON.stringify({ ...event, event: 'subscription.cancelled',
+    payload: { subscription: { entity: { ...subscription, status: providerStatus } } } });
+  const priorCalls = calls.length;
+  assert.equal((await deliver(cancellation)).status, 404);
+  env.REGIONAL_SUBSCRIPTION_RENEWAL_INGRESS_TEST_ENABLED = 'true';
+  env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND = 'foreign';
+  assert.equal((await deliver(cancellation)).status, 404);
+  env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND = inrWorkspace;
+  assert.equal((await deliver(cancellation, sign(cancellation, env.RAZORPAY_WEBHOOK_SECRET))).status, 401);
+  assert.equal(calls.length, priorCalls);
+
+  receiptStatus = 'ready';
+  assert.equal((await deliver(cancellation)).status, 403);
+  assert.equal(providerReads, 4);
+  mandateCurrency = 'INR';
+  assert.equal((await deliver(cancellation)).status, 200);
+  assert.equal((await deliver(cancellation)).status, 200);
+  assert.equal(providerReads, 5);
+  assert.deepEqual(calls.at(-2), ['record_verified_regional_renewal_observation', {
+    p_brand: inrWorkspace, p_subscription: subscription.id, p_status: 'cancelled',
+    p_at: new Date(event.created_at * 1000).toISOString(), p_digest: createHash('sha256').update(cancellation).digest('hex'),
+    p_invoice: null, p_currency: null, p_total_minor: null, p_cycle_start: null
+  }]);
 });
 
 test('regional renewal dual delivery isolates legacy reconciliation in either delivery order', async t => {

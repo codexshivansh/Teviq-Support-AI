@@ -169,11 +169,18 @@ async function verifyRegionalCreditProviderPlan(gateway, mappings, market) {
 }
 
 // This rollout can stage consent only for the founder-approved synthetic India workspace.
+// An operator selects one reviewed synthetic fixture at a time. Keep the
+// original fixture eligible for read-only recovery when explicitly selected.
+const indiaQaContractWorkspaces = new Set([
+  'teviq-billing-qa-5b5960340dba',
+  'teviq-billing-qa-7c1dd417ec11'
+]);
+
 function isIndiaQaContractPreparation(env) {
   return env.BILLING_TEST_ENABLED === 'false' && creditOfferEnabled(env) &&
     env.WORKSPACE_TEAM_STAGING_ENABLED === 'true' &&
     env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED === 'true' &&
-    env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND === 'teviq-billing-qa-5b5960340dba';
+    indiaQaContractWorkspaces.has(env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND);
 }
 
 function isScopedInrMandateTarget(brandId, env = process.env) {

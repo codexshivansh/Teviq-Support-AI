@@ -1,4 +1,4 @@
-const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
 const { verifiedCreditFailureInvoice } = require('./subscriptionBilling.service');
 
 const statusByEvent = Object.freeze({
@@ -33,7 +33,9 @@ function readRegionalRenewalLifecycleEvent(event) {
 // The caller must supply a verified signed lifecycle receipt and server-owned
 // reviewed mandate. The write RPC rechecks the latest paid cycle and authority.
 async function recordRegionalRenewalEvidence({ brandId, mandate, signedReceipt }, { db, gateway, env = process.env }) {
-  if (!creditOfferEnabled(env) || env.BILLING_TEST_ENABLED !== 'true' ||
+  const scopedInr = isScopedInrMandateTarget(brandId, env) && mandate?.currency === 'INR' &&
+    env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT === env.REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT;
+  if (!creditOfferEnabled(env) || (env.BILLING_TEST_ENABLED !== 'true' && !scopedInr) ||
       env.REGIONAL_RENEWAL_EVIDENCE_TEST_ENABLED !== 'true' || env.REGIONAL_RENEWAL_EVIDENCE_TEST_BRAND !== brandId ||
       typeof brandId !== 'string' || brandId === 'teviq' ||
       !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') || gateway?.keyId !== env.RAZORPAY_KEY_ID) {
