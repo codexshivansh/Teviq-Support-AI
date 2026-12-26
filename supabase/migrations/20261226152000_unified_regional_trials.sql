@@ -201,8 +201,9 @@ begin
     or exists (select from teviq_billing_private.regional_paid_cycles where provider_subscription_id=trial.provider_subscription_id)
     or (trial.source='mandate' and not exists (
       select from teviq_billing_private.regional_paid_mandates mandate
-      where mandate.provider_subscription_id=trial.provider_subscription_id and not mandate.review_required
-        and mandate.revoked_at is null
+      join teviq_billing_private.regional_paid_mandate_reviews review on review.id=mandate.reviewed_setup_id
+      where mandate.provider_subscription_id=trial.provider_subscription_id and review.id=trial.reviewed_setup_id
+        and not mandate.review_required and mandate.revoked_at is null and review.withdrawn_at is null
     ))
   then return jsonb_build_object('status','trial_unavailable'); end if;
   if p_channel='widget' and p_inbox is null and p_worker=p_operation then
