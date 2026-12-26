@@ -20,6 +20,7 @@ jobs:
       - run: npm run test:billing
       - run: npm run test:team
       - run: node scripts/test-workspace-notifications.js
+      - run: node scripts/test-platform-trial-controls-sql.js
       - run: npm run test:chat-resource-bounds
       - run: npm run test:response-integrity
       - run: npm run test:whatsapp-webhook-security

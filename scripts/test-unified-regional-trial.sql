@@ -51,7 +51,8 @@ begin
   then raise exception 'Trial authority leaked to a customer or direct table role'; end if;
 
   update teviq_billing_private.regional_credit_test_plan_attestations
-    set withdrawn_at=null,expires_at=clock_timestamp()+interval '1 hour';
+    set withdrawn_at=null,expires_at=clock_timestamp()+interval '1 hour'
+    where provider_plan_id in ('plan_QaRegionalIndia','plan_QaRegionalGlobal');
   select request_id into strict contract_id from teviq_billing_private.regional_credit_contract_reservations where brand_id=brand;
   if exists (select from teviq_billing_private.regional_trials where brand_id=brand)
   then raise exception 'A provisional contract activated a free trial'; end if;

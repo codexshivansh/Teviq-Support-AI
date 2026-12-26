@@ -1,7 +1,6 @@
 -- Load after the paid funding, unified trial, notification and carry migrations.
--- In an isolated savepoint, run test-inr-mandate-timing.sql with a call to
--- seed_regional_trial_carry_fixture(brand,subscription,first_debit) immediately
--- after its synthetic mandate re-time. Then run assert_regional_trial_carry.
+-- Run test-inr-mandate-timing.sql in a fresh isolated savepoint. The timing
+-- fixture applies this seed before verified first-debit settlement.
 create function pg_temp.seed_regional_trial_carry_fixture(
   p_brand text,p_subscription text,p_first_debit timestamptz
 ) returns void language plpgsql set search_path='' as $$
@@ -17,6 +16,9 @@ begin
   where t.brand_id = p_brand and t.provider_subscription_id = p_subscription
     and mandate.provider_subscription_id = p_subscription
   returning t.id into strict trial_id;
+  if current_setting('teviq.fixture_suspend_trial_carry', true) = 'on' then
+    update teviq_billing_private.regional_trials set suspended_at = p_first_debit where id = trial_id;
+  end if;
   insert into public.ai_usage_events(id,brand_id,usage_day,channel,model,reserved_tokens,created_at)
   values (settled,p_brand,at_time::date,'widget','trial-fixture',120000,at_time),
     (unresolved,p_brand,at_time::date,'widget','trial-fixture',50000,at_time);

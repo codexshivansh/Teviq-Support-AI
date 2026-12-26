@@ -40,7 +40,8 @@ declare
   provisioned text;
   first_debit timestamptz;
   paid_end timestamptz;
-  signed_digest constant text := repeat('a',64);
+  carry_fixture constant boolean := to_regprocedure('pg_temp.seed_regional_trial_carry_fixture(text,text,timestamptz)') is not null;
+  signed_digest constant text := case when carry_fixture then repeat('e0',32) else repeat('a',64) end;
 begin
   update teviq_billing_private.regional_credit_test_plan_attestations
     set withdrawn_at=null,expires_at=clock_timestamp()+interval '12 hours' where provider_plan_id='plan_QaRegionalIndia';
@@ -122,6 +123,9 @@ begin
         authorized_at=first_debit-interval '66 hours',
         first_debit_at=first_debit
     where provider_subscription_id=subscription;
+  if carry_fixture then
+    perform pg_temp.seed_regional_trial_carry_fixture(brand,subscription,first_debit);
+  end if;
   if public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
       'INR',99900,first_debit,paid_end,first_debit,'sha256:'||signed_digest) is distinct from 'signed_receipt_required'
   then raise exception 'Unsigned INR first debit obtained a paid cycle'; end if;
