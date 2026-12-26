@@ -95,6 +95,24 @@ function createRegionalWebsiteSession(scope, now = Date.now()) {
   return payload + '.' + signRegionalWebsitePayload(payload).toString('base64url');
 }
 
+// Mint a deterministic token only after authenticating a signed QA relay.
+// The scoped conversation stays stable while each operation binds a fresh proof.
+function createRegionalWebsiteRelaySession(scope, { conversationId, requestId, issuedAt }) {
+  if (!isRegionalWebsiteSessionScope(scope) || !UUID_V4.test(conversationId) ||
+      !UUID_V4.test(requestId) || !Number.isSafeInteger(issuedAt)) throw new Error('Invalid Website relay scope');
+  const iat = Math.floor(issuedAt / 1000);
+  const { brandId, installationId, revision, origin } = scope;
+  const bytes = sign(JSON.stringify(['teviq-regional-website-qa-customer-v1',
+    brandId, installationId, revision, origin, conversationId]), getSecret()).subarray(0, 16);
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const opaqueId = bytes.toString('hex').replace(/^(........)(....)(....)(....)(............)$/, '$1-$2-$3-$4-$5');
+  const claims = { v: REGIONAL_WEBSITE_SESSION_VERSION, brandId, installationId, revision, origin,
+    customerId: 'widget_' + opaqueId, iat, exp: iat + TTL_SECONDS, requestId };
+  const payload = Buffer.from(JSON.stringify(claims), 'utf8').toString('base64url');
+  return payload + '.' + signRegionalWebsitePayload(payload).toString('base64url');
+}
+
 function verifyRegionalWebsiteSession(token, scope, now = Date.now()) {
   if (typeof token !== 'string' || token.length > 2048 || !isRegionalWebsiteSessionScope(scope) || !Number.isFinite(now)) return null;
   const [payload, signature, extra] = token.split('.');
@@ -135,5 +153,5 @@ function fingerprintWidgetRequest(message, context) {
 
 module.exports = {
   resolveWidgetSession, resolvePlaygroundSession, fingerprintWidgetRequest, TTL_SECONDS,
-  createRegionalWebsiteSession, verifyRegionalWebsiteSession
+  createRegionalWebsiteSession, createRegionalWebsiteRelaySession, verifyRegionalWebsiteSession
 };

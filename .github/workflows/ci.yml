@@ -37,6 +37,7 @@ jobs:
       - run: npm run test:channel-review-access
       - run: npm run test:retrieval-regression
       - run: npm run test:widget-session-security
+      - run: node scripts/test-isolated-website-qa-relay.js
       - run: npm run test:brand-sales-scope
       - run: npm run test:groq-only
       - run: npm run test:ai-trial

@@ -217,6 +217,7 @@ app.use("/api/platform-team", requireClerkAuth,
 app.use("/api/workspace-team", requireClerkAuth, require("./routes/workspaceTeam.routes").createWorkspaceTeamRouter());
 app.use("/api/workspace-notifications", requireClerkAuth,
   require("./routes/workspaceNotifications.routes").createWorkspaceNotificationsRouter());
+app.use("/api/staging-website-qa", require("./controllers/isolatedWebsiteQa.controller").createIsolatedWebsiteQaRouter());
 app.use("/api/staging-trial-qa", requireClerkAuth,
   require("./routes/qaTrialDelegation.routes").createQaTrialDelegationRouter());
 app.use("/api/brand-config", brandConfigRoutes);
