@@ -1,5 +1,9 @@
 # Credit Billing Release Checklist
 
+For a lost INR mandate setup response, recover only the original request. The Test Mode adapter can inspect one bounded listing for the reviewed plan and independently fetch one exact workspace and request match. It still requires the pinned creation time, first-debit and authorization times, and expected subscription state before the atomic bind. An empty, ambiguous, incomplete or mismatched read leaves the request unresolved. A lookup never authorizes another create. Verify merchant-specific behavior under the separately approved hosted acceptance window. [Razorpay Fetch All Subscriptions](https://razorpay.com/docs/api/payments/subscriptions/fetch-subscriptions)
+
+The generic subscription gateway requests immediate cancellation. The India pilot requires a reviewed cycle-end customer or authorized operator path and independent evidence that paid-through access remains intact. Current regional receipt handling observes signed lifecycle evidence after the paid boundary. [Razorpay cycle-end cancellation](https://razorpay.com/docs/api/payments/subscriptions/cancel-subscription/)
+
 **Production status: NO-GO.** The offer preview, trial checkout and quantity order use separate staging controls. The dedicated monthly Razorpay Test Mode plan has verified read-back, and the compatible backend, schema and frontend are on isolated staging. The new hosted checkout and recharge flags remain off pending an eligible verified QA business and sandbox acceptance. Full acceptance and founder authorization are required before a release.
 
 - Confirm added credit price, trial allowance, paid credit validity, refund and rollover rules, and affected customer terms. Approve any new production mandate activation separately.

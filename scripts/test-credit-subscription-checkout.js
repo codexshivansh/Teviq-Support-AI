@@ -999,17 +999,25 @@ test('INR setup is default-off, binds exact provider timestamps, and never recre
       providerTestKeyId: env.RAZORPAY_KEY_ID }
   };
   const payload = {
-    id: 'sub_India72', entity: 'subscription', status: 'created', plan_id: planId, quantity: 1, paid_count: 0,
+    id: 'sub_India72', entity: 'subscription', status: 'created', plan_id: planId, quantity: 1, total_count: 12, paid_count: 0,
     has_scheduled_changes: false, created_at: setupSeconds, start_at: startAt, expire_by: expireBy,
     notes: { teviq_workspace_id: qa, teviq_mandate_setup_request_id: requestId }
   };
   let claimed = false, role = 'owner', networkError = false, readbackError = false, creates = 0, providerReads = 0, binds = 0;
+  let listedSubscriptions = [], recoveryReads = 0;
   const gateway = createSubscriptionGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: 'fixture', async fetchImpl(url, opts) {
     providerReads++;
     if (url.endsWith('/plans/' + planId)) return { ok: true, json: async () => ({
       id: planId, entity: 'plan', period: 'monthly', interval: 1,
       item: { name: 'Teviq AI Credits INR v2 (Test)', amount: 99900, currency: 'INR' }
     }) };
+    if (url.includes('/subscriptions?')) {
+      assert.equal(opts.method, 'GET');
+      assert.equal(opts.redirect, 'error');
+      assert.deepEqual(Object.fromEntries(new URL(url).searchParams), { plan_id: planId, count: '100' });
+      recoveryReads++;
+      return { ok: true, json: async () => ({ entity: 'collection', count: listedSubscriptions.length, items: listedSubscriptions }) };
+    }
     if (opts.method === 'POST') {
       creates++;
       assert.equal(opts.redirect, 'error');
@@ -1077,6 +1085,28 @@ test('INR setup is default-off, binds exact provider timestamps, and never recre
   assert.equal(creates, 3);
   assert.equal(binds, 2);
 
+  listedSubscriptions = [payload, { ...payload, id: 'sub_Duplicate' }];
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  listedSubscriptions = [{ ...payload, notes: { ...payload.notes, teviq_workspace_id: 'foreign' } }];
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  listedSubscriptions = [payload, ...Array.from({ length: 99 }, (_, index) => ({
+    ...payload, id: 'sub_Other' + index, notes: {}
+  }))];
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+
+  listedSubscriptions = [{ ...payload }];
+  payload.total_count++;
+  assert.deepEqual(await setupInrMandate(input, deps), { status: 'setup_unconfirmed' });
+  payload.total_count--;
+  assert.equal(binds, 2);
+  assert.deepEqual(await setupInrMandate(input, deps), first);
+  assert.equal(creates, 3);
+  assert.equal(binds, 3);
+  const discoveryReads = recoveryReads;
+  assert.deepEqual(await setupInrMandate(input, deps), first);
+  assert.equal(recoveryReads, discoveryReads);
+  assert.equal(creates, 3);
+
   resetAttempt();
   networkError = false;
   readbackError = true;
@@ -1085,7 +1115,7 @@ test('INR setup is default-off, binds exact provider timestamps, and never recre
   readbackError = false;
   assert.deepEqual(await setupInrMandate(input, deps), first);
   assert.equal(creates, 4);
-  assert.equal(binds, 4);
+  assert.equal(binds, 6);
 });
 
 test('scoped INR prepaid checkout releases an exact ₹200 order only inside its approved owner window', async () => {
