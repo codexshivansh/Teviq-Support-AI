@@ -194,6 +194,7 @@ async function run() {
     assert.equal(writes, 1);
     global.fetch = async () => ({ ok: false, status: 503 });
     await assert.rejects(enqueueChannelMessages('whatsapp', [msg], resolve));
+    await verifyScopedIndiaQueue(db);
     console.log('PASS inbox SQL constraints, fenced ownership, serial claim contenders, ordering, restart recovery, uncertain-delivery quarantine, RLS, safe persistence and worker tests');
     console.log('Note: embedded PostgreSQL test; multi-process hosted database contention remains a staging gate.');
   } finally {
@@ -203,4 +204,60 @@ async function run() {
     await db.close();
   }
 }
+async function verifyScopedIndiaQueue(db) {
+  const workspace = 'teviq-billing-qa-7c1dd417ec11';
+  await db.exec(`
+    insert into public.brands(id) values ('${workspace}');
+    create schema teviq_billing_private;
+    create table teviq_billing_private.fixture_meta_scope (brand text, state text, currency text);
+    create function teviq_billing_private.read_regional_meta_runtime_scope(p_brand text)
+    returns jsonb language sql stable set search_path='' as $$
+      select jsonb_build_object('state',state,'currency',currency)
+      from teviq_billing_private.fixture_meta_scope where brand=p_brand
+    $$;
+    insert into public.channel_message_inbox
+      (channel,account_id,message_id,brand_id,customer_id,message,event_at,status,lease_until)
+    values
+      ('whatsapp','qa-fixture','fixture-foreign-pending','brand-b','c','fixture',now(),'pending',null),
+      ('instagram','foreign-fixture','fixture-foreign-expired','brand-b','b','fixture',now(),'sending',now()-interval '1 minute'),
+      ('whatsapp','qa-fixture','fixture-qa-first','${workspace}','c','fixture',now(),'pending',null),
+      ('whatsapp','qa-fixture','fixture-qa-second','${workspace}','c','fixture',now(),'pending',null),
+      ('instagram','qa-fixture','fixture-qa-expired','${workspace}','d','fixture',now(),'processing',now()-interval '1 minute');
+  `);
+  await db.exec(fs.readFileSync(path.join(__dirname, '../supabase/migrations/20261226213500_claim_scoped_india_meta_qa_inbox.sql'), 'utf8'));
+  const claimQa = async () => (await db.query(
+    'select message_id,brand_id,status from public.claim_india_qa_channel_message($1)', [randomUUID()]
+  )).rows[0];
+  const pending = async () => (await db.query(`
+    select message_id,status from public.channel_message_inbox where message_id like 'fixture-%' order by id
+  `)).rows;
+  const before = await pending();
+  await db.exec('set role service_role');
+  assert.equal(await claimQa(), undefined);
+  await db.exec('reset role');
+  assert.deepEqual(await pending(), before, 'an unreviewed scope must leave all inbox records unchanged');
+  await db.exec(`insert into teviq_billing_private.fixture_meta_scope values ('${workspace}','paused','INR');
+    set role service_role;`);
+  assert.equal(await claimQa(), undefined);
+  await db.exec('reset role');
+  assert.deepEqual(await pending(), before, 'a paused scope must never claim or reconcile work');
+  await db.exec("update teviq_billing_private.fixture_meta_scope set state='enabled'; set role service_role");
+  const assigned = (await Promise.all([claimQa(), claimQa(), claimQa()])).filter(Boolean);
+  await db.exec('reset role');
+  assert.deepEqual(assigned, [{ message_id: 'fixture-qa-first', brand_id: workspace, status: 'processing' }]);
+  const after = await pending();
+  assert.deepEqual(after.slice(0, 2), before.slice(0, 2), 'foreign rows must never be leased or reconciled');
+  assert.deepEqual(after.slice(2), [
+    { message_id: 'fixture-qa-first', status: 'processing' },
+    { message_id: 'fixture-qa-second', status: 'pending' },
+    { message_id: 'fixture-qa-expired', status: 'needs_review' }
+  ]);
+  for (const role of ['anon', 'authenticated']) {
+    await db.exec(`reset role; set role ${role}`);
+    await assert.rejects(claimQa(), /permission denied/);
+  }
+  await db.exec('reset role');
+  console.log('PASS fixed-workspace QA inbox lease, foreign records untouched, and service-only execution');
+}
+
 run().catch(error => { console.error(error); process.exitCode = 1; });
