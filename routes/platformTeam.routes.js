@@ -6,6 +6,7 @@ const { getClerkClient } = require("../services/clerkMetadata.service");
 const { createClient } = require("@supabase/supabase-js");
 const { createGroqBillingEvidenceHandlers } = require("../controllers/groqBillingEvidence.controller");
 const { createAssistantSettingsHandler } = require("../controllers/assistantSettings.controller");
+const { registerPlatformTrialRoutes } = require("../controllers/platformTrial.controller");
 const { registerPlatformWalletRefundRoutes } = require("../controllers/platformWalletRefund.controller");
 const { requirePlatformTeam, requirePlatformInvitee, requireRecentPlatformOwner, requireRecentPlatformMfa } = require("../middleware/platformTeam.middleware");
 const { parseStaleReservationCursor, readPlatformFundedUsageReview } = require("../services/aiUsageReconciliation.service");
@@ -129,6 +130,7 @@ function createPlatformTeamRouter({
   const verifyPlatformTeam = requirePlatformTeam(sessionOptions);
   router.use(verifyPlatformTeam);
   registerPlatformWalletRefundRoutes(router, { env, connect });
+  registerPlatformTrialRoutes(router, { env, connect });
   const groqBillingEvidence = createGroqBillingEvidenceHandlers({ env, connect });
   const recordExpenseLimit = rateLimit({
     windowMs: 60_000, limit: 10, keyGenerator: req => req.auth.userId,
