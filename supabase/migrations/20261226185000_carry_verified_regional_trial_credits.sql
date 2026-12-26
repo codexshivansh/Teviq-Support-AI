@@ -41,6 +41,12 @@ begin
     and (t.brand_id,t.owner_id,t.business_id,t.currency)
       = (contract.brand_id,contract.workspace_owner_id,contract.business_id,contract.currency)
     and not mandate.review_required and mandate.revoked_at is null
+    and exists (
+      select from teviq_billing_private.regional_paid_mandate_reviews review
+      where review.id = t.reviewed_setup_id and review.withdrawn_at is null
+        and (review.brand_id,review.owner_id,review.provider_subscription_id)
+          = (t.brand_id,t.owner_id,t.provider_subscription_id)
+    )
     and (mandate.currency,mandate.total_minor,mandate.first_debit_at)
       = (new.currency,new.total_minor,new.period_start)
   for update of t;

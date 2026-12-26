@@ -18,6 +18,9 @@ begin
   returning t.id into strict trial_id;
   if current_setting('teviq.fixture_suspend_trial_carry', true) = 'on' then
     update teviq_billing_private.regional_trials set suspended_at = p_first_debit where id = trial_id;
+  elsif current_setting('teviq.fixture_withdraw_trial_carry', true) = 'on' then
+    update teviq_billing_private.regional_paid_mandate_reviews set withdrawn_at = clock_timestamp()
+      where id = trial_id;
   end if;
   insert into public.ai_usage_events(id,brand_id,usage_day,channel,model,reserved_tokens,created_at)
   values (settled,p_brand,at_time::date,'widget','trial-fixture',120000,at_time),
@@ -114,9 +117,9 @@ begin
 end;
 $$;
 
--- Reuse the same staged fixture in a fresh savepoint with suspension applied
+-- Reuse the same staged fixture in a fresh savepoint with trial ineligibility applied
 -- before recording its valid paid charge. The normal subscription remains paid.
-create function pg_temp.assert_suspended_trial_did_not_carry()
+create function pg_temp.assert_ineligible_trial_did_not_carry()
 returns void language plpgsql set search_path='' as $$
 begin
   if not exists(select from teviq_billing_private.regional_paid_cycles
@@ -124,6 +127,6 @@ begin
     or exists(select from teviq_billing_private.regional_trial_carry_grants where payment_id='pay_IndiaFirst')
     or exists(select from teviq_billing_private.workspace_notifications
       where brand_id='qa-regional-contract-india-72h' and kind='trial_credits_carried')
-  then raise exception 'Suspended trial added paid credit or interfered with the ordinary paid cycle'; end if;
+  then raise exception 'Ineligible trial added paid credit or interfered with the ordinary paid cycle'; end if;
 end;
 $$;

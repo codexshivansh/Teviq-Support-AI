@@ -2231,15 +2231,16 @@ const {btree_gist}=require('@electric-sql/pglite/contrib/btree_gist');
    '20261226183000_notify_regional_trial_lifecycle.sql',
    '20261226185000_carry_verified_regional_trial_credits.sql',
  ]) await db.exec(fs.readFileSync('supabase/migrations/'+name,'utf8'));
- for (const suspended of [false, true]) {
+ for (const trialState of ['active','suspended','withdrawn']) {
    await db.exec('savepoint regional_trial_carry_fixture');
    await db.exec(fs.readFileSync('scripts/test-regional-trial-carry.sql','utf8'));
-   if (suspended) await db.exec("set local teviq.fixture_suspend_trial_carry = 'on'");
+   if (trialState === 'suspended') await db.exec("set local teviq.fixture_suspend_trial_carry = 'on'");
+   if (trialState === 'withdrawn') await db.exec("set local teviq.fixture_withdraw_trial_carry = 'on'");
    await db.exec(inrWorkspace);
    await db.exec('do $india_timing$'+inrTimingAssertions);
-   await db.exec(suspended
-     ? 'select pg_temp.assert_suspended_trial_did_not_carry()'
-     : 'select pg_temp.assert_regional_trial_carry()');
+   await db.exec(trialState === 'active'
+     ? 'select pg_temp.assert_regional_trial_carry()'
+     : 'select pg_temp.assert_ineligible_trial_did_not_carry()');
    await db.exec('rollback to savepoint regional_trial_carry_fixture');
    await db.exec('release savepoint regional_trial_carry_fixture');
  }
