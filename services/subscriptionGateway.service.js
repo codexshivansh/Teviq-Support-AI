@@ -51,6 +51,20 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
     notes:{teviq_workspace_id:brandId,teviq_mandate_setup_request_id:requestId}
    },{redirect:'error'});
   },
+  async recoverInrMandateSetupId({providerPlanId, brandId, requestId}) {
+   if (!/^plan_[A-Za-z0-9]+$/.test(providerPlanId || '')) throw new Error('invalid_plan');
+   const limit = 100;
+   const query = new URLSearchParams({plan_id:providerPlanId,count:String(limit)});
+   const page = await request(`subscriptions?${query}`, undefined, {redirect:'error'});
+   // A full page requires operator review. Offset pagination can shift during concurrent writes.
+   if (page?.entity !== 'collection' || !Array.isArray(page.items) || page.count !== page.items.length ||
+       page.items.length >= limit || page.items.some(item => item?.entity !== 'subscription' || item.plan_id !== providerPlanId)) {
+    return null;
+   }
+   const matches = page.items.filter(item => item.notes?.teviq_mandate_setup_request_id === requestId);
+   if (matches.length !== 1 || matches[0].notes.teviq_workspace_id !== brandId) return null;
+   return sid(matches[0].id);
+  },
   createRenewal:r=>request('subscriptions',{plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(r.scheduled_start_at)/1000),expire_by:Math.floor(Date.parse(r.scheduled_start_at)/1000)-72*3600,notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}}),
   createReactivation:r=>request('subscriptions',{
    plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,
