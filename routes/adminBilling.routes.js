@@ -11,6 +11,7 @@ const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
 const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
+const { isScopedInrPrepaidTarget } = require('../services/regionalPrepaidScope.service');
 const {
   isRegionalReconciliationTarget, isRegionalOperatorPostingTarget, rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture
 } = require('../services/regionalRechargeReconciliation.service');
@@ -65,13 +66,6 @@ router.post('/regional-mandates/:reviewId/provision', asyncHandler(async (req, r
     return res.status(503).json({ error: 'regional_mandate_provisioning_unconfirmed' });
   }
 }));
-router.use((_req, res, next) => {
-  if (!service.enabled()) {
-    return res.status(503).json({ error: 'subscription_billing_unavailable' });
-  }
-  next();
-});
-
 const regionalReviewReasons = new Set([
   'provider_create_unconfirmed', 'adjustment_review_required', 'payment_conflict',
   'signed_capture_evidence_incomplete', 'capture_timing_review_required', 'provider_capture_verification_required'
@@ -86,6 +80,17 @@ async function recheckRecentPostingOwner(req, res) {
   let allowed = false;
   await recheckPlatformTeam(req, res, () => requireRecentPlatformOwner(req, res, () => { allowed = true; }));
   return allowed;
+}
+
+router.use('/regional-recharge-reviews', (_req, res, next) => {
+  if (!service.enabled() && !isScopedInrPrepaidTarget(process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND)) {
+    return res.status(503).json({ error: 'subscription_billing_unavailable' });
+  }
+  next();
+});
+
+function regionalRechargeDb() {
+  return service.enabled() ? service.dependencies().db : createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
 router.get('/regional-recharge-reviews', (req, res, next) => {
@@ -136,7 +141,7 @@ router.post('/regional-recharge-reviews/:quoteId/rehearse', (req, res, next) => 
   const { quoteId } = req.params;
   if (!isQuoteOnlyRequest(req)) return res.sendStatus(400);
   try {
-    const { db } = service.dependencies();
+    const db = regionalRechargeDb();
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
     const status = await rehearseRegionalRechargeCapture({
       brandId: process.env.REGIONAL_PREPAID_REVIEW_TEST_BRAND, operatorId: req.auth.userId, quoteId
@@ -156,7 +161,7 @@ router.post('/regional-recharge-reviews/:quoteId/post', asyncHandler(async (req,
   const { quoteId } = req.params;
 
   try {
-    const { db } = service.dependencies();
+    const db = regionalRechargeDb();
     const gateway = createBillingGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET });
     const status = await postReviewedRegionalRechargeCapture({ brandId, operatorId: req.auth.userId, quoteId }, {
       db, gateway, authorizePosting: () => recheckRecentPostingOwner(req, res)
@@ -173,6 +178,13 @@ router.post('/regional-recharge-reviews/:quoteId/post', asyncHandler(async (req,
     return res.status(503).json({ error: 'regional_reconciliation_unavailable' });
   }
 }));
+router.use((_req, res, next) => {
+  if (!service.enabled()) {
+    return res.status(503).json({ error: 'subscription_billing_unavailable' });
+  }
+  next();
+});
+
 router.get('/issues', asyncHandler(async (req, res) => {
   res.set('Cache-Control', 'no-store');
   return sendBillingRead(req, res, await listBillingIssues(service));

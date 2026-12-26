@@ -1,5 +1,6 @@
 const { isDeepStrictEqual } = require('node:util');
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+const { inrRechargePriceVersion, isScopedInrPrepaidTarget, matchesScopedInrAmount } = require('./regionalPrepaidScope.service');
 const { readRegionalPrepaidRechargeCapture } = require('./regionalRechargeCapture.service');
 
 const quoteIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -7,7 +8,8 @@ const testKeyPattern = /^rzp_test_[A-Za-z0-9]{1,80}$/;
 
 function isRegionalReconciliationTarget(brandId, env = process.env) {
   return typeof brandId === 'string' && /^[A-Za-z0-9_-]{1,200}$/.test(brandId) && brandId !== 'teviq' &&
-    creditOfferEnabled(env) && env.BILLING_TEST_ENABLED === 'true' && env.PLATFORM_TEAM_STAGING_ENABLED === 'true' &&
+    creditOfferEnabled(env) && (env.BILLING_TEST_ENABLED === 'true' || isScopedInrPrepaidTarget(brandId, env)) &&
+    env.PLATFORM_TEAM_STAGING_ENABLED === 'true' &&
     env.REGIONAL_PREPAID_REVIEW_TEST_ENABLED === 'true' && env.REGIONAL_PREPAID_REVIEW_TEST_BRAND === brandId &&
     env.REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED === 'true' && testKeyPattern.test(env.RAZORPAY_KEY_ID || '');
 }
@@ -34,9 +36,11 @@ async function readEvidence(db, rpc, scope) {
   return data;
 }
 
-async function verifyEvidence(evidence, scope, gateway) {
+async function verifyEvidence(evidence, scope, gateway, env) {
   const { quote, receipt } = evidence || {};
   if (quote?.rechargeId !== scope.p_quote || quote.workspaceId !== scope.p_brand ||
+      (isScopedInrPrepaidTarget(scope.p_brand, env) &&
+        (quote.priceVersion !== inrRechargePriceVersion || !matchesScopedInrAmount(quote.currency, quote.totalMinor))) ||
       !/^pay_[A-Za-z0-9]{1,80}$/.test(receipt?.providerPaymentId || '') ||
       !Number.isSafeInteger(receipt.paymentCreatedEpoch) || receipt.paymentCreatedEpoch <= 0) {
     throw new Error('regional_reconciliation_unavailable');
@@ -49,7 +53,7 @@ async function rehearseRegionalRechargeCapture(input, { db, gateway, env = proce
   const rpc = 'read_regional_prepaid_reconciliation_evidence';
   const initial = await readEvidence(db, rpc, scope);
   if (initial.status !== 'ready') return initial.status;
-  await verifyEvidence(initial.evidence, scope, gateway);
+  await verifyEvidence(initial.evidence, scope, gateway, env);
   const confirmed = await readEvidence(db, rpc, scope);
   if (confirmed.status !== 'ready') return confirmed.status;
   return isDeepStrictEqual(confirmed.evidence, initial.evidence) ? 'capture_verified' : 'review_unavailable';
@@ -64,7 +68,7 @@ async function postReviewedRegionalRechargeCapture(input, { db, gateway, authori
   }
   const initial = await readEvidence(db, 'read_regional_prepaid_operator_posting_evidence', scope);
   if (initial.status !== 'ready') return initial.status;
-  await verifyEvidence(initial.evidence, scope, gateway);
+  await verifyEvidence(initial.evidence, scope, gateway, env);
   if (await authorizePosting() !== true) return 'operator_unavailable';
   if (!isRegionalOperatorPostingTarget(scope.p_brand, env)) throw new Error('regional_reconciliation_unavailable');
   let result;

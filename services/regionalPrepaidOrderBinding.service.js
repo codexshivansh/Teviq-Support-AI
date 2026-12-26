@@ -1,11 +1,15 @@
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+const { inrRechargePriceVersion, isScopedInrPrepaidTarget, scopedInrPackageVersion, matchesScopedInrAmount,
+  matchesScopedInrQuote, regionalPrepaidCaptureWebhookConfig } = require('./regionalPrepaidScope.service');
+const { isRegionalOperatorPostingTarget } = require('./regionalRechargeReconciliation.service');
 
 const orderId = /^order_[A-Za-z0-9]{1,80}$/;
 const quoteId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 
 function isRegionalPrepaidQuoteTarget(brandId, env = process.env) {
   return typeof brandId === 'string' && brandId.length > 0 && brandId !== 'teviq' && creditOfferEnabled(env) &&
-    env.BILLING_TEST_ENABLED === 'true' && env.REGIONAL_PREPAID_QUOTE_TEST_ENABLED === 'true' &&
+    (env.BILLING_TEST_ENABLED === 'true' || isScopedInrPrepaidTarget(brandId, env)) &&
+    env.REGIONAL_PREPAID_QUOTE_TEST_ENABLED === 'true' &&
     env.REGIONAL_PREPAID_QUOTE_TEST_BRAND === brandId;
 }
 
@@ -28,6 +32,7 @@ async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderI
   }
   if (!quoteId.test(quote?.quoteId || '') || !orderId.test(providerOrderId || '') ||
       !Number.isSafeInteger(quote.totalMinor) || quote.totalMinor <= 0 ||
+      (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrQuote(quote, env)) ||
       !['INR', 'USD'].includes(quote.currency) || typeof quote.priceVersion !== 'string') {
     throw new Error('invalid_regional_prepaid_order_binding');
   }
@@ -72,6 +77,7 @@ async function prepareRegionalPrepaidOrder({ brandId, userId, requestId }, { db,
     throw new Error('regional_prepaid_order_claim_unconfirmed');
   }
   const quote = claim.quote;
+  if (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrQuote(quote, env)) return 'quote_unavailable';
   let observedOrder;
   try {
     if (claim.status === 'claimed') {
@@ -118,6 +124,8 @@ async function readRegionalPrepaidCheckout({ brandId, userId, requestId }, { db,
   if (current?.quoteId !== requestId || current.providerOrderId !== initial.providerOrderId ||
       !['paid','grace'].includes(current.accessMode) || !(Date.parse(current.checkoutBefore) > Date.now()) ||
       !matchesUnpaidRegionalPrepaidOrder(order, { brandId, quote: current, providerOrderId: current.providerOrderId })) return null;
+  if (isScopedInrPrepaidTarget(brandId, env) &&
+      (current.priceVersion !== inrRechargePriceVersion || !matchesScopedInrAmount(current.currency, current.totalMinor))) return null;
   return current;
 }
 
@@ -125,8 +133,20 @@ function isRegionalPrepaidCheckoutWindowTarget(brandId, env = process.env) {
   return isRegionalPrepaidCheckoutTarget(brandId, env) && env.REGIONAL_PREPAID_CHECKOUT_WINDOW_TEST_ENABLED === 'true';
 }
 
+function scopedInrPrepaidCheckoutCapability(brandId, env = process.env) {
+  const packageVersion = scopedInrPackageVersion(env);
+  const capture = regionalPrepaidCaptureWebhookConfig(env);
+  if (!packageVersion || !isScopedInrPrepaidTarget(brandId, env) ||
+      env.REGIONAL_INR_PREPAID_CHECKOUT_TEST_ENABLED !== 'true' ||
+      !isRegionalPrepaidCheckoutWindowTarget(brandId, env) ||
+      !capture?.scopedInr || capture.brand !== brandId || !isRegionalOperatorPostingTarget(brandId, env)) return null;
+  return { packageVersion, checkoutAvailable: true };
+}
+
 async function authorizeRegionalPrepaidCheckout(input, { db, gateway, env = process.env }) {
   if (!isRegionalPrepaidCheckoutWindowTarget(input.brandId, env)) return null;
+  const scopedInr = isScopedInrPrepaidTarget(input.brandId, env);
+  if (scopedInr && !scopedInrPrepaidCheckoutCapability(input.brandId, env)) return null;
   const checkout = await readRegionalPrepaidCheckout(input, { db, gateway, env });
   if (!checkout) return null;
   const { data, error } = await db.rpc('authorize_regional_prepaid_checkout', {
@@ -134,10 +154,22 @@ async function authorizeRegionalPrepaidCheckout(input, { db, gateway, env = proc
     p_test_key_id: gateway.keyId, p_verified_order: checkout.providerOrderId
   });
   if (error) throw new Error('regional_prepaid_checkout_window_unavailable');
-  return data;
+  if (!data || !scopedInr) return data;
+  if (!scopedInrPrepaidCheckoutCapability(input.brandId, env)) return null;
+
+  // The RPC rechecks this exact provider order under the workspace lock and
+  // never extends an existing window. Return only its confirmed deadline.
+  const deadline = Date.parse(data.checkoutBefore);
+  if (data.accessMode !== checkout.accessMode || !(deadline > Date.now()) ||
+      deadline > Date.parse(checkout.checkoutBefore)) return null;
+  return {
+    accessMode: data.accessMode, checkoutBefore: data.checkoutBefore, checkoutAvailable: true,
+    orderId: checkout.providerOrderId, amountMinor: checkout.totalMinor, currency: checkout.currency,
+    publicKeyId: gateway.keyId
+  };
 }
 
 module.exports = {
   isRegionalPrepaidQuoteTarget, bindRegionalPrepaidOrder, isRegionalPrepaidOrderCreationTarget, prepareRegionalPrepaidOrder,
-  isRegionalPrepaidCheckoutTarget, readRegionalPrepaidCheckout, isRegionalPrepaidCheckoutWindowTarget, authorizeRegionalPrepaidCheckout
+  isRegionalPrepaidCheckoutTarget, readRegionalPrepaidCheckout, isRegionalPrepaidCheckoutWindowTarget, scopedInrPrepaidCheckoutCapability, authorizeRegionalPrepaidCheckout
 };

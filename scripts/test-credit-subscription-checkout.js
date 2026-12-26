@@ -1062,3 +1062,98 @@ test('INR setup is default-off, binds exact provider timestamps, and never recre
   assert.equal(creates, 4);
   assert.equal(binds, 4);
 });
+
+test('scoped INR prepaid checkout releases an exact ₹200 order only inside its approved owner window', async () => {
+  const {
+    isRegionalPrepaidQuoteTarget, scopedInrPrepaidCheckoutCapability, authorizeRegionalPrepaidCheckout,
+    prepareRegionalPrepaidOrder
+  } = require('../services/regionalPrepaidOrderBinding.service');
+  const { regionalPrepaidCaptureWebhookConfig } = require('../services/regionalPrepaidScope.service');
+  const { isRegionalOperatorPostingTarget } = require('../services/regionalRechargeReconciliation.service');
+  const qa = 'teviq-billing-qa-5b5960340dba';
+  const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const quoteId = 'a864aba7-8252-443b-8a44-6f08774b9a92';
+  const packageVersion = 'qa-inr-200-v1';
+  const enabled = {
+    NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'false', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    WORKSPACE_TEAM_STAGING_ENABLED: 'true', PLATFORM_TEAM_STAGING_ENABLED: 'true',
+    CREDIT_BILLING_OFFER_TEST_ENABLED: 'true', RAZORPAY_KEY_ID: 'rzp_test_Fixture', RAZORPAY_KEY_SECRET: 'fixture',
+    REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: qa,
+    REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT: 'acc_IndiaFixture',
+    REGIONAL_INR_PREPAID_TEST_ENABLED: 'true', REGIONAL_INR_PREPAID_TEST_PACKAGE_VERSION: packageVersion,
+    REGIONAL_INR_PREPAID_CHECKOUT_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_QUOTE_TEST_ENABLED: 'true', REGIONAL_PREPAID_QUOTE_TEST_BRAND: qa,
+    REGIONAL_PREPAID_ORDER_BINDING_TEST_ENABLED: 'true', REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_CHECKOUT_ELIGIBILITY_TEST_ENABLED: 'true', REGIONAL_PREPAID_CHECKOUT_WINDOW_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ENABLED: 'true', REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_BRAND: qa,
+    REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ACCOUNT: 'acc_IndiaFixture',
+    REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET: 'regional-prepaid-fixture',
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: 'regional-subscription-fixture',
+    RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture',
+    REGIONAL_PREPAID_REVIEW_TEST_ENABLED: 'true', REGIONAL_PREPAID_REVIEW_TEST_BRAND: qa,
+    REGIONAL_PREPAID_RECONCILIATION_TEST_ENABLED: 'true', REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED: 'true',
+    REGIONAL_PREPAID_POSTING_TEST_ENABLED: 'true', REGIONAL_PREPAID_POSTING_TEST_BRAND: qa
+  };
+  const input = { brandId: qa, userId: 'user_RegionalOwner', requestId: quoteId };
+  const checkoutBefore = new Date(Date.now() + 60 * 1000).toISOString();
+  const eligibility = {
+    quoteId, currency: 'INR', priceVersion: 'credit-recharge-inr-v2', totalMinor: 20000,
+    accessMode: 'paid', checkoutBefore, providerOrderId: 'order_ScopedIndia'
+  };
+  let authorizedWindow = { accessMode: 'paid', checkoutBefore };
+  let currentEligibility = eligibility;
+  const calls = [];
+  const gateway = {
+    keyId: enabled.RAZORPAY_KEY_ID,
+    async order(id) {
+      calls.push('provider');
+      return { id, entity: 'order', receipt: quoteId, currency: 'INR', amount: 20000, amount_due: 20000,
+        status: 'created', amount_paid: 0, attempts: 0, created_at: Math.floor(Date.now() / 1000),
+        notes: { teviq_workspace_id: qa, teviq_credit_price_version: eligibility.priceVersion } };
+    },
+    async createRegionalPrepaidOrder() { assert.fail('An unapproved quote must never create a provider order'); }
+  };
+  const db = { async rpc(name, args) {
+    calls.push(name);
+    assert.equal(args.p_brand, qa);
+    assert.equal(args.p_actor, input.userId);
+    if (name === 'read_eligible_regional_prepaid_checkout') return { data: currentEligibility };
+    if (name === 'claim_regional_prepaid_provider_order') return { data: { status: 'claimed',
+      quote: { quoteId, packageVersion, currency: 'INR', priceVersion: eligibility.priceVersion,
+        netMinor: 20000, taxBasisPoints: 5, taxMinor: 10, totalMinor: 20010, creditTokens: 1000000 },
+      claimedEpoch: Math.floor(Date.now() / 1000), dispatchBefore: checkoutBefore } };
+    assert.equal(name, 'authorize_regional_prepaid_checkout');
+    assert.equal(args.p_verified_order, eligibility.providerOrderId);
+    return { data: authorizedWindow };
+  } };
+  const deps = { db, gateway };
+  const run = env => authorizeRegionalPrepaidCheckout(input, { ...deps, env });
+
+  assert.equal(isRegionalPrepaidQuoteTarget(qa, { ...enabled, REGIONAL_INR_PREPAID_TEST_ENABLED: 'false' }), false);
+  assert.equal(isRegionalPrepaidQuoteTarget('foreign-qa', { ...enabled, REGIONAL_PREPAID_QUOTE_TEST_BRAND: 'foreign-qa' }), false);
+  assert.equal(isRegionalPrepaidQuoteTarget(qa, { ...enabled, RAZORPAY_KEY_ID: 'rzp_live_X' }), false);
+  assert.equal(isRegionalPrepaidQuoteTarget(qa, { ...enabled, REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ACCOUNT: 'acc_Other' }), false);
+  assert.equal(isRegionalOperatorPostingTarget(qa, { ...enabled, PLATFORM_TEAM_STAGING_ENABLED: 'false' }), false);
+  assert.equal(regionalPrepaidCaptureWebhookConfig({ ...enabled, REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET: 'regional-subscription-fixture' }), null);
+  assert.deepEqual(scopedInrPrepaidCheckoutCapability(qa, enabled), { packageVersion, checkoutAvailable: true });
+  for (const flag of ['REGIONAL_INR_PREPAID_TEST_ENABLED', 'REGIONAL_INR_PREPAID_CHECKOUT_TEST_ENABLED',
+    'REGIONAL_PREPAID_ORDER_CREATE_TEST_ENABLED', 'REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ENABLED',
+    'REGIONAL_PREPAID_REVIEW_TEST_ENABLED', 'REGIONAL_PREPAID_OPERATOR_POSTING_TEST_ENABLED']) {
+    assert.equal(await run({ ...enabled, [flag]: 'false' }), null);
+  }
+  assert.deepEqual(calls, []);
+
+  const first = await run(enabled);
+  assert.deepEqual(first, { checkoutAvailable: true, accessMode: 'paid', checkoutBefore,
+    orderId: 'order_ScopedIndia', amountMinor: 20000, currency: 'INR', publicKeyId: enabled.RAZORPAY_KEY_ID });
+  assert.deepEqual(await run(enabled), first);
+  assert.deepEqual(calls.slice(0, 4), ['read_eligible_regional_prepaid_checkout', 'provider',
+    'read_eligible_regional_prepaid_checkout', 'authorize_regional_prepaid_checkout']);
+
+  authorizedWindow = { ...authorizedWindow, checkoutBefore: new Date(Date.parse(checkoutBefore) + 60000).toISOString() };
+  assert.equal(await run(enabled), null);
+  currentEligibility = { ...eligibility, totalMinor: 20001 };
+  assert.equal(await run(enabled), null);
+  assert.equal(await prepareRegionalPrepaidOrder(input, { ...deps, env: enabled }), 'quote_unavailable');
+});

@@ -8,10 +8,11 @@ const renewal=require('../services/renewalMandate.service');
 const {quotePlanChange,projectedIncludedUsage}=require('../services/planChangeQuote.service');
 const {creditOfferEnabled,creditSubscriptionPlan,creditSubscriptionTargeted,creditTrialOffer,unitsPerCredit,isIndiaQaContractPreparation}=require('../services/creditBillingCatalog.service');
 const {isRegionalCreditContractTestTarget,reserveOwnerRegionalCreditContract}=require('../services/regionalCreditContract.service');
-const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout,isRegionalPrepaidCheckoutWindowTarget,authorizeRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
+const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepareRegionalPrepaidOrder,isRegionalPrepaidCheckoutTarget,readRegionalPrepaidCheckout,isRegionalPrepaidCheckoutWindowTarget,scopedInrPrepaidCheckoutCapability,authorizeRegionalPrepaidCheckout}=require('../services/regionalPrepaidOrderBinding.service');
 const {createBillingGateway}=require('../services/billingGateway.service');
 const {createSubscriptionGateway}=require('../services/subscriptionGateway.service');
 const {isInrMandateSetupEnabled,setupInrMandate}=require('../services/inrMandateSetup.service');
+const {isScopedInrPrepaidTarget,scopedInrPackageVersion,matchesScopedInrQuote}=require('../services/regionalPrepaidScope.service');
 
 const regionalCheckoutRateLimit=rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false});
 
@@ -37,6 +38,18 @@ function regionalContractDependencies(){
  };
 }
 const regionalContractOwner=[regionalContractAccess,regionalCheckoutRateLimit,requireWorkspacePermission('billing.owner')];
+
+function regionalPrepaidAccess(req,res,next){
+ if(!service.enabled()){
+  if(!isScopedInrPrepaidTarget(req.params.brandId)){
+   return res.status(503).json({message:'Subscription checkout is not available.'});
+  }
+  return regionalContractAccess(req,res,next);
+ }
+ if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);
+ return next();
+}
+const regionalPrepaidOwner=[regionalPrepaidAccess,regionalCheckoutRateLimit,requireWorkspacePermission('billing.owner')];
 
 function ownerBillingRead(read, failureMessage, failureStatus=503){
  return async(req,res)=>{
@@ -163,6 +176,161 @@ router.post('/:brandId/regional-checkout/mandate-setup',regionalContractOwner,as
  }
  return res.status(503).json({error:'regional_mandate_setup_unconfirmed',retryWithSameRequestId:true});
 });
+router.post('/:brandId/regional-recharge/quote',regionalPrepaidOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ const scopedInr=isScopedInrPrepaidTarget(brandId);
+ if(!body||Object.keys(body).length!==2||typeof body.requestId!=='string'||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.requestId)||
+    typeof body.packageVersion!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.packageVersion)){
+  return res.status(400).json({error:'invalid_regional_recharge_quote_request'});
+ }
+ if(scopedInr&&body.packageVersion!==scopedInrPackageVersion())return res.status(409).json({error:'package_unavailable'});
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=regionalContractDependencies();
+  const result=await service.result(db.rpc('issue_reviewed_regional_prepaid_quote',{
+   p_brand:brandId,p_actor:owner.userId,p_id:body.requestId,p_package:body.packageVersion
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(result?.status==='quoted'&&result.quote?.quoteId===body.requestId.toLowerCase()){
+   if(scopedInr&&!matchesScopedInrQuote(result.quote))return res.status(409).json({error:'package_unavailable'});
+   return res.json({quote:result.quote,checkoutAvailable:false});
+  }
+  if(result?.status==='workspace_unavailable')return res.status(403).json({error:result.status});
+  if(['package_unavailable','quote_conflict','quote_expired'].includes(result?.status)){
+   return res.status(409).json({error:result.status});
+  }
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_recharge_quote_unavailable',retryWithSameRequestId:true});
+});
+router.post('/:brandId/regional-recharge/quote/accept',regionalPrepaidOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ const quote=body?.quote;
+ if(!body||Object.keys(body).length!==2||body.consentVersion!=='regional-prepaid-v1'||
+    typeof quote?.quoteId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote.quoteId)){
+  return res.status(400).json({error:'invalid_regional_recharge_consent'});
+ }
+ if(isScopedInrPrepaidTarget(brandId)&&!matchesScopedInrQuote(quote)){
+  return res.status(409).json({error:'consent_mismatch'});
+ }
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=regionalContractDependencies();
+  const status=await service.result(db.rpc('accept_reviewed_regional_prepaid_quote',{
+   p_brand:brandId,p_actor:owner.userId,p_id:quote.quoteId,p_consent:body.consentVersion,p_terms:quote
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
+  if(status==='quote_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_recharge_consent_unconfirmed',retryWithSameRequestId:true});
+});
+router.post('/:brandId/regional-recharge/order',regionalPrepaidOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const brandId=req.params.brandId;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidOrderCreationTarget(brandId))return res.sendStatus(404);
+ const {body}=req;
+ if(!body||Object.keys(body).length!==1||typeof body.requestId!=='string'||
+    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.requestId)){
+  return res.status(400).json({error:'invalid_regional_recharge_order_request'});
+ }
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=regionalContractDependencies();
+  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const status=await prepareRegionalPrepaidOrder({...owner,requestId:body.requestId},{db,gateway});
+  await assertCurrentBillingOwner(db,owner);
+  if(status==='bound'||status==='already_bound')return res.json({status,checkoutAvailable:false});
+  if(status!=='order_recovery_pending')return res.status(409).json({error:status});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+ }
+ return res.status(503).json({error:'regional_recharge_order_unconfirmed',retryWithSameRequestId:true});
+});
+router.get('/:brandId/regional-recharge/:quoteId/checkout-eligibility',regionalPrepaidOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const {brandId,quoteId}=req.params;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutTarget(brandId))return res.sendStatus(404);
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=regionalContractDependencies();
+  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const checkout=await readRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
+  await assertCurrentBillingOwner(db,owner);
+  if(!checkout)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
+  // Keep the order ID private until late capture and hosted checkout have passed acceptance.
+  return res.json({accessMode:checkout.accessMode,checkoutBefore:checkout.checkoutBefore,checkoutAvailable:false});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_recharge_checkout_eligibility_unavailable'});
+ }
+});
+router.post('/:brandId/regional-recharge/:quoteId/checkout-window',regionalPrepaidOwner,async(req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ const {brandId,quoteId}=req.params;
+ if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutWindowTarget(brandId))return res.sendStatus(404);
+ if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
+ try{
+  const owner={brandId,userId:req.auth.userId};
+  const {db}=regionalContractDependencies();
+  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
+  const window=await authorizeRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
+  await assertCurrentBillingOwner(db,owner);
+  if(!window)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
+  if(window.checkoutAvailable===true&&scopedInrPrepaidCheckoutCapability(brandId))return res.json(window);
+  return res.json({accessMode:window.accessMode,checkoutBefore:window.checkoutBefore,checkoutAvailable:false});
+ }catch(error){
+  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_recharge_checkout_window_unavailable'});
+ }
+});
+const regionalPrepaidTokenFields = [
+ 'postedTokens', 'availableTokens', 'heldTokens', 'consumedTokens', 'adjustmentBlockedTokens', 'reviewBlockedTokens'
+];
+const regionalPrepaidVersions = {
+ INR: ['credit-subscription-inr-v2', 'credit-recharge-inr-v2'],
+ USD: ['credit-subscription-usd-v1', 'credit-recharge-usd-v1']
+};
+router.get('/:brandId/regional-prepaid-balance', regionalPrepaidOwner, async (req,res) => {
+ res.set('Cache-Control','private, no-store');
+ const owner={brandId:req.params.brandId,userId:req.auth.userId};
+ const env=process.env;
+ if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||!isRegionalCreditContractTestTarget(owner.brandId,env)||
+   env.REGIONAL_PREPAID_BALANCE_TEST_ENABLED!=='true')return res.sendStatus(404);
+ if(Object.keys(req.query).length)return res.sendStatus(400);
+ try{
+  const db=createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY);
+  const data=await service.result(db.rpc('read_owner_regional_prepaid_balance',{
+   p_brand:owner.brandId,p_actor:owner.userId
+  }));
+  await assertCurrentBillingOwner(db,owner);
+  if(data===null)return res.sendStatus(404);
+  const {contractRequestId,currency,commercialVersion,usagePriceVersion}=data;
+  const versions=Object.hasOwn(regionalPrepaidVersions,currency) ? regionalPrepaidVersions[currency] : [];
+  if(!regionalCapId(contractRequestId)||commercialVersion!==versions[0]||usagePriceVersion!==versions[1]||
+    versions.length===0||regionalPrepaidTokenFields.some(field=>typeof data[field]!=='string'||!/^(0|[1-9][0-9]*)$/.test(data[field]))||
+    regionalPrepaidTokenFields.slice(1).reduce((sum,field)=>sum+BigInt(data[field]),0n)!==BigInt(data.postedTokens)){
+   throw new Error('invalid_regional_prepaid_balance');
+  }
+  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[field,data[field]]));
+  const checkout=currency==='INR'?scopedInrPrepaidCheckoutCapability(owner.brandId,env):null;
+  return res.json({balance:{contractRequestId,currency,commercialVersion,usagePriceVersion,...amounts},...(checkout?{checkout}:{})});
+ }catch(error){
+  if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
+  return res.status(503).json({error:'regional_prepaid_balance_unavailable'});
+ }
+});
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
 router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
@@ -228,41 +396,6 @@ async function ownerRegionalSpendingCaps(req,res){
 }
 router.get('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
 router.put('/:brandId/regional-spending-caps',ownerRegionalSpendingCaps);
-const regionalPrepaidTokenFields = [
- 'postedTokens', 'availableTokens', 'heldTokens', 'consumedTokens', 'adjustmentBlockedTokens', 'reviewBlockedTokens'
-];
-const regionalPrepaidVersions = {
- INR: ['credit-subscription-inr-v2', 'credit-recharge-inr-v2'],
- USD: ['credit-subscription-usd-v1', 'credit-recharge-usd-v1']
-};
-router.get('/:brandId/regional-prepaid-balance', async (req,res) => {
- res.set('Cache-Control','private, no-store');
- const owner={brandId:req.params.brandId,userId:req.auth.userId};
- const env=process.env;
- if(!isWorkspaceTeamMode()||!creditOfferEnabled(env)||!isRegionalCreditContractTestTarget(owner.brandId,env)||
-   env.REGIONAL_PREPAID_BALANCE_TEST_ENABLED!=='true')return res.sendStatus(404);
- if(Object.keys(req.query).length)return res.sendStatus(400);
- try{
-  const db=createClient(env.SUPABASE_URL,env.SUPABASE_SERVICE_ROLE_KEY);
-  const data=await service.result(db.rpc('read_owner_regional_prepaid_balance',{
-   p_brand:owner.brandId,p_actor:owner.userId
-  }));
-  await assertCurrentBillingOwner(db,owner);
-  if(data===null)return res.sendStatus(404);
-  const {contractRequestId,currency,commercialVersion,usagePriceVersion}=data;
-  const versions=Object.hasOwn(regionalPrepaidVersions,currency) ? regionalPrepaidVersions[currency] : [];
-  if(!regionalCapId(contractRequestId)||commercialVersion!==versions[0]||usagePriceVersion!==versions[1]||
-    versions.length===0||regionalPrepaidTokenFields.some(field=>typeof data[field]!=='string'||!/^(0|[1-9][0-9]*)$/.test(data[field]))||
-    regionalPrepaidTokenFields.slice(1).reduce((sum,field)=>sum+BigInt(data[field]),0n)!==BigInt(data.postedTokens)){
-   throw new Error('invalid_regional_prepaid_balance');
-  }
-  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[field,data[field]]));
-  return res.json({balance:{contractRequestId,currency,commercialVersion,usagePriceVersion,...amounts}});
- }catch(error){
-  if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
-  return res.status(503).json({error:'regional_prepaid_balance_unavailable'});
- }
-});
 router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const {brandId}=req.params;
@@ -292,118 +425,6 @@ router.get('/:brandId/regional-payment-evidence',async(req,res)=>{
  }catch(error){
   if(error.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_payment_evidence_unavailable'});
- }
-});
-router.post('/:brandId/regional-recharge/quote',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const brandId=req.params.brandId;
- if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
- const {body}=req;
- if(!body||Object.keys(body).length!==2||typeof body.requestId!=='string'||
-    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(body.requestId)||
-    typeof body.packageVersion!=='string'||!/^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/.test(body.packageVersion)){
-  return res.status(400).json({error:'invalid_regional_recharge_quote_request'});
- }
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const {db}=service.dependencies();
-  const result=await service.result(db.rpc('issue_reviewed_regional_prepaid_quote',{
-   p_brand:brandId,p_actor:owner.userId,p_id:body.requestId,p_package:body.packageVersion
-  }));
-  await assertCurrentBillingOwner(db,owner);
-  if(result?.status==='quoted'&&result.quote?.quoteId===body.requestId.toLowerCase()){
-   return res.json({quote:result.quote,checkoutAvailable:false});
-  }
-  if(result?.status==='workspace_unavailable')return res.status(403).json({error:result.status});
-  if(['package_unavailable','quote_conflict','quote_expired'].includes(result?.status)){
-   return res.status(409).json({error:result.status});
-  }
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
- }
- return res.status(503).json({error:'regional_recharge_quote_unavailable',retryWithSameRequestId:true});
-});
-router.post('/:brandId/regional-recharge/quote/accept',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const brandId=req.params.brandId;
- if(!isWorkspaceTeamMode()||!isRegionalPrepaidQuoteTarget(brandId))return res.sendStatus(404);
- const {body}=req;
- const quote=body?.quote;
- if(!body||Object.keys(body).length!==2||body.consentVersion!=='regional-prepaid-v1'||
-    typeof quote?.quoteId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote.quoteId)){
-  return res.status(400).json({error:'invalid_regional_recharge_consent'});
- }
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const {db}=service.dependencies();
-  const status=await service.result(db.rpc('accept_reviewed_regional_prepaid_quote',{
-   p_brand:brandId,p_actor:owner.userId,p_id:quote.quoteId,p_consent:body.consentVersion,p_terms:quote
-  }));
-  await assertCurrentBillingOwner(db,owner);
-  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
-  if(status==='quote_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
- }
- return res.status(503).json({error:'regional_recharge_consent_unconfirmed',retryWithSameRequestId:true});
-});
-router.post('/:brandId/regional-recharge/order',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const brandId=req.params.brandId;
- if(!isWorkspaceTeamMode()||!isRegionalPrepaidOrderCreationTarget(brandId))return res.sendStatus(404);
- const {body}=req;
- if(!body||Object.keys(body).length!==1||typeof body.requestId!=='string'||
-    !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.requestId)){
-  return res.status(400).json({error:'invalid_regional_recharge_order_request'});
- }
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const {db}=service.dependencies();
-  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
-  const status=await prepareRegionalPrepaidOrder({...owner,requestId:body.requestId},{db,gateway});
-  await assertCurrentBillingOwner(db,owner);
-  if(status==='bound'||status==='already_bound')return res.json({status,checkoutAvailable:false});
-  if(status!=='order_recovery_pending')return res.status(409).json({error:status});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
- }
- return res.status(503).json({error:'regional_recharge_order_unconfirmed',retryWithSameRequestId:true});
-});
-router.get('/:brandId/regional-recharge/:quoteId/checkout-eligibility',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const {brandId,quoteId}=req.params;
- if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutTarget(brandId))return res.sendStatus(404);
- if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const {db}=service.dependencies();
-  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
-  const checkout=await readRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
-  await assertCurrentBillingOwner(db,owner);
-  if(!checkout)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
-  // Keep the order ID private until late capture and hosted checkout have passed acceptance.
-  return res.json({accessMode:checkout.accessMode,checkoutBefore:checkout.checkoutBefore,checkoutAvailable:false});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
-  return res.status(503).json({error:'regional_recharge_checkout_eligibility_unavailable'});
- }
-});
-router.post('/:brandId/regional-recharge/:quoteId/checkout-window',async(req,res)=>{
- res.set('Cache-Control','private, no-store');
- const {brandId,quoteId}=req.params;
- if(!isWorkspaceTeamMode()||!isRegionalPrepaidCheckoutWindowTarget(brandId))return res.sendStatus(404);
- if(!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quoteId))return res.sendStatus(400);
- try{
-  const owner={brandId,userId:req.auth.userId};
-  const {db}=service.dependencies();
-  const gateway=createBillingGateway({keyId:process.env.RAZORPAY_KEY_ID,keySecret:process.env.RAZORPAY_KEY_SECRET});
-  const window=await authorizeRegionalPrepaidCheckout({...owner,requestId:quoteId},{db,gateway});
-  await assertCurrentBillingOwner(db,owner);
-  if(!window)return res.status(409).json({error:'regional_recharge_checkout_ineligible'});
-  return res.json({accessMode:window.accessMode,checkoutBefore:window.checkoutBefore,checkoutAvailable:false});
- }catch(error){
-  if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
-  return res.status(503).json({error:'regional_recharge_checkout_window_unavailable'});
  }
 });
 router.use('/:brandId/paid-upgrade',require('./paidUpgrade.routes'));
