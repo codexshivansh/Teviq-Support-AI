@@ -14,6 +14,7 @@ let incompleteOnce = false;
 let summaryRows = null;
 let expectedTotal = 230;
 let finishFails = false;
+let providerThrottled = false;
 
 global.fetch = async (raw, options = {}) => {
   const url = new URL(raw);
@@ -30,6 +31,7 @@ global.fetch = async (raw, options = {}) => {
     return { ok: true, async text() { return ''; } };
   }
   if (url.hostname === 'api.groq.com') {
+    if (providerThrottled) return { ok: false, status: 429, async json() { return {}; } };
     const incomplete = incompleteOnce;
     incompleteOnce = false;
     return { ok: true, async json() { return {
@@ -80,5 +82,18 @@ global.fetch = async (raw, options = {}) => {
   const uncertain = await getAiUsageSummary('trial-brand');
   assert.equal(uncertain.estimatedUsd,null); assert.equal(uncertain.tokens,231130);
   assert.equal(uncertain.hasUnknownUsage,true); assert.equal(uncertain.hasUnknownPricing,true);
-  console.log('PASS AI usage reservation, accounting, dashboard summary and pre-call limit');
+  const start = calls.length;
+  process.env.AI_TRIAL_GLOBAL_TOKENS_PER_DAY = '150000';
+  expectedTotal = null;
+  providerThrottled = true;
+  await assert.rejects(callGroq('Throttled question', { brandId: 'trial-brand', channel: 'whatsapp' }), { httpStatus: 429 });
+  const throttled = calls.slice(start);
+  assert.equal(throttled.find(call => call.url.pathname.endsWith('/rpc/reserve_ai_usage')).body.p_global_max_tokens, 150000);
+  assert.equal(throttled.filter(call => call.url.hostname === 'api.groq.com').length, 1);
+  assert.equal(throttled.find(call => call.url.pathname.endsWith('/rpc/finish_ai_usage')).body.p_total_tokens, null);
+  const beforeInvalid = calls.length;
+  process.env.AI_TRIAL_GLOBAL_TOKENS_PER_DAY = 'invalid';
+  await assert.rejects(callGroq('Invalid budget', { brandId: 'trial-brand', channel: 'whatsapp' }), /Invalid global AI token capacity/);
+  assert.equal(calls.length, beforeInvalid);
+  console.log('PASS AI usage reservation, accounting, dashboard summary and configurable provider capacity');
 })().catch(error => { console.error(error); process.exitCode = 1; }).finally(() => { global.fetch = originalFetch; });
