@@ -1,7 +1,6 @@
 const { createHash } = require('node:crypto');
 const { isRegionalRenewalLifecycleEvent, readRegionalRenewalLifecycleEvent } = require('./regionalRenewalEvidence.service');
-const { creditOfferEnabled } = require('./creditBillingCatalog.service');
-const { isScopedInrMandateTarget } = require('./inrMandateSetup.service');
+const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
 
 function regionalSubscriptionWebhookConfig(env = process.env) {
   const brand = env.REGIONAL_PAID_CYCLE_TEST_BRAND;

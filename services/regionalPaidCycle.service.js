@@ -1,5 +1,4 @@
-const { creditOfferEnabled } = require('./creditBillingCatalog.service');
-const { isScopedInrMandateTarget } = require('./inrMandateSetup.service');
+const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
 const { verifyInvoice } = require('./subscriptionBilling.service');
 
 const subscriptionId = /^sub_[A-Za-z0-9]{1,120}$/;

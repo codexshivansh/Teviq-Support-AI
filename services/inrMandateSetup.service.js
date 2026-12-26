@@ -1,15 +1,9 @@
-const { isIndiaQaContractPreparation, verifyRegionalCreditProviderPlan } = require('./creditBillingCatalog.service');
+const { isScopedInrMandateTarget, verifyRegionalCreditProviderPlan } = require('./creditBillingCatalog.service');
 const { assertCurrentBillingOwner } = require('./subscriptionOwnerRead.service');
 
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const subscriptionId = /^sub_[A-Za-z0-9]{1,120}$/;
 const hour = 3600;
-
-function isScopedInrMandateTarget(brandId, env = process.env) {
-  return isIndiaQaContractPreparation(env) && brandId === env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND &&
-    /^acc_[A-Za-z0-9]{1,80}$/.test(env.REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT || '') &&
-    /^rzp_test_[A-Za-z0-9]{1,80}$/.test(env.RAZORPAY_KEY_ID || '') && Boolean(env.RAZORPAY_KEY_SECRET);
-}
 
 function isInrMandateSetupEnabled(brandId, env = process.env) {
   return isScopedInrMandateTarget(brandId, env) &&
@@ -78,4 +72,4 @@ async function setupInrMandate({ brandId, userId, requestId, reviewId }, { db, g
     authorizationBefore: setup.authorizationBefore, firstDebitAt: setup.firstDebitAt };
 }
 
-module.exports = { isScopedInrMandateTarget, isInrMandateSetupEnabled, setupInrMandate };
+module.exports = { isInrMandateSetupEnabled, setupInrMandate };

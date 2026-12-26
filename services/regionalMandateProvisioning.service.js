@@ -1,5 +1,4 @@
-const { creditOfferEnabled } = require('./creditBillingCatalog.service');
-const { isScopedInrMandateTarget } = require('./inrMandateSetup.service');
+const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
 
 function isRegionalMandateProvisioningTarget(brandId, env = process.env) {
   return typeof brandId === 'string' && brandId.length > 0 && brandId !== 'teviq' && creditOfferEnabled(env) &&
