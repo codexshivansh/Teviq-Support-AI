@@ -139,7 +139,7 @@ async function finishAiCall(reservation, usage, receipt) {
 }
 
 function getSharedAiUsageSummary(brandId, actorId) {
-  return rest('rpc/read_workspace_team_ai_usage', {
+  return rest('rpc/read_customer_workspace_ai_usage', {
     method: 'POST', body: JSON.stringify({ p_brand_id: brandId, p_actor: actorId })
   });
 }
@@ -166,6 +166,7 @@ async function getAiUsageSummary(brandId) {
   ]);
   const calls = events.length;
   const tokens = events.reduce((sum, row) => sum + (row.total_tokens ?? row.reserved_tokens), 0);
+  const settledTokens = events.reduce((sum, row) => sum + (row.status === 'completed' ? row.total_tokens ?? 0 : 0), 0);
   const inputTokens = events.reduce((sum, row) => sum + (row.prompt_tokens || 0), 0);
   const outputTokens = events.reduce((sum, row) => sum + (row.completion_tokens || 0), 0);
   const knownEstimatedUsd = events.reduce((sum, row) => {
@@ -180,6 +181,7 @@ async function getAiUsageSummary(brandId) {
     trial: limits[0] || null,
     calls,
     tokens,
+    settledTokens,
     inputTokens,
     outputTokens,
     estimatedUsd: hasUnknownUsage || hasUnknownPricing ? null : knownEstimatedUsd,

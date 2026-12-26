@@ -31,11 +31,12 @@ stub('../services/aiUsage.service', {
   getSharedAiUsageSummary: async (brandId, actorId) => {
     sharedReads++;
     assert.deepEqual([brandId, actorId], ['fixture', 'user_test']);
-    return sharedAllowed ? { calls: 2, tokens: 30, trial: { enabled: true, max_calls_per_day: 30 } } : null;
+    return sharedAllowed ? { day: '2026-12-26', creditsConsumed: '0.03', trialExpiresAt: '2026-12-28T00:00:00Z',
+      calls: 2, tokens: 30000, estimatedUsd: 99, costCapMicrorupees: 30000000, trial: { max_calls_per_day: 30 } } : null;
   },
   getAiUsageSummary: async () => {
-    return { meteringEnabled: true, calls: 2, tokens: 30, estimatedUsd: 1, knownEstimatedUsd: 1,
-      trial: { enabled: true, max_calls_per_day: 30, internalNote: 'private' } };
+    return { day: '2026-12-26', meteringEnabled: true, calls: 2, tokens: 99, settledTokens: 30, estimatedUsd: 1, knownEstimatedUsd: 1,
+      trial: { enabled: true, access_mode: 'trial', ends_at: '2026-12-28T00:00:00Z', max_calls_per_day: 30, internalNote: 'private' } };
   },
   saveTrialLimit: async () => { saves++; return {}; }
 });
@@ -66,7 +67,7 @@ async function main() {
     assert.equal(allowed.status, 200);
     assert.equal(allowed.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual(await allowed.json(), {
-      meteringEnabled: true, calls: 2, tokens: 30, trial: { enabled: true, max_calls_per_day: 30 }
+      day: '2026-12-26', meteringEnabled: true, creditsConsumed: '0.03', trialExpiresAt: '2026-12-28T00:00:00Z'
     });
     assert.equal((await fetch(base + '/foreign')).status, 403);
     analyticsGranted = false;
@@ -92,7 +93,7 @@ async function main() {
     assert.equal(legacyCustomer.status, 200);
     assert.equal(legacyCustomer.headers.get('cache-control'), 'private, no-store');
     assert.deepEqual(await legacyCustomer.json(), {
-      meteringEnabled: true, calls: 2, tokens: 30, trial: { enabled: true, max_calls_per_day: 30 }
+      day: '2026-12-26', meteringEnabled: true, creditsConsumed: '0.03', trialExpiresAt: '2026-12-28T00:00:00Z'
     });
     assert.equal((await fetch(base + '/foreign')).status, 403);
     assert.equal((await put()).status, 403);

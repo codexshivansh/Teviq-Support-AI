@@ -162,7 +162,11 @@ const db = {
       assert.deepEqual(args, {
         p_brand: 'fixture', p_actor: workspaceOwner, p_from: '2026-12-06', p_to: '2026-12-07', p_team_scope: true
       });
-      return read(name, { totalTokens: '12' });
+      return read(name, {
+        from: args.p_from, to: args.p_to, totalTokens: '12',
+        funding: { includedTokens: '12', prepaidTokens: '0', unclassifiedTokens: '0', creditSpentSubpaise: '0' },
+        channels: { widget: '12', whatsapp: '0', instagram: '0', unattributed: '0' }, daily: []
+      });
     }
     if (name === 'read_customer_credit_balance') {
       assert.deepEqual(args, { p_brand: 'fixture', p_actor: workspaceOwner });
@@ -336,7 +340,7 @@ walletRecharge.dependencies = () => ({
     ['/subscriptions/fixture/plan-change-quote?targetPlanId=standard-test-v1', 'billing_subscription_payments', ['quote', 'currency'], 'INR'],
     ['/subscriptions/fixture/spending-caps', 'ai_spending_policies', ['spendingCaps', 'business_timezone'], 'Asia/Kolkata'],
     ['/wallet/fixture/summary', 'read_wallet_summary_snapshot', ['wallet', 'balance', 'availableSubpaise'], '125000000'],
-    ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'totalTokens'], '12'],
+    ['/wallet/fixture/analytics?from=2026-12-06&to=2026-12-07', 'read_wallet_usage_analytics', ['analytics', 'consumedCredits'], '0.012'],
     [`/wallet/fixture/recharges/${recharge.id}`, 'recharge_provider_order', ['recharge', 'status'], 'order_created'],
     [rechargeQuotePath, 'billing_subscriptions', ['quote', 'totalPaise'], 11800],
     [recoveryPath, 'provider_invoice', ['checkoutUrl'], recoveryUrl]
@@ -844,7 +848,12 @@ walletRecharge.dependencies = () => ({
     assert.equal((await regionalBalance('payer', '?currency=INR')).status, 400);
     const balanceResponse = await regionalBalance('payer');
     assert.equal(balanceResponse.headers.get('cache-control'), 'private, no-store');
-    assert.deepEqual(await balanceResponse.json(), { balance: regionalPrepaidBalance });
+    assert.deepEqual(await balanceResponse.json(), { balance: {
+      contractRequestId: regionalPrepaidBalance.contractRequestId, currency: 'USD',
+      commercialVersion: 'credit-subscription-usd-v1', usagePriceVersion: 'credit-recharge-usd-v1',
+      postedCredits: '9007199254740.996', availableCredits: '9007199254740.992', heldCredits: '0.001',
+      consumedCredits: '0.001', adjustmentBlockedCredits: '0.001', reviewBlockedCredits: '0.001'
+    } });
     regionalBalanceFixture = { ...regionalPrepaidBalance, postedTokens: '9007199254740995' };
     assert.equal((await regionalBalance('payer')).status, 503);
     regionalBalanceFixture = regionalPrepaidBalance;
