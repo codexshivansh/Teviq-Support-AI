@@ -28,7 +28,7 @@ async function main() {
       create table teviq_billing_private.regional_paid_mandates(provider_subscription_id text primary key,brand_id text,currency text);
       create table teviq_billing_private.regional_paid_cycles(provider_subscription_id text,currency text,provider_paid_at timestamptz);
       create function public.resolve_reviewed_workspace_billing_market(text,text) returns jsonb language sql as
-        $$select case when $1 in ('scoped-india','scoped-pilot','scoped-conversion','other-tenant') then '{}'::jsonb end$$;
+        $$select case when $1 in ('scoped-india','scoped-pilot','scoped-conversion','other-tenant','teviq-billing-qa-5b5960340dba') then '{}'::jsonb end$$;
       insert into platform_team_members values ('admin','platform_owner','active',now()),('support','support_staff','active',now());
     `);
     const lock = migration("20261220022302_fence_platform_manual_wallet_refund_reversals.sql").split(
@@ -98,7 +98,53 @@ async function main() {
     assert.equal(await adjust("scoped-india","suspend",null,null,null,null), "denied");
     assert.equal(await scalar(`select has_function_privilege('authenticated','list_platform_regional_trials(text,text)','execute') result`), false);
     assert.equal(await scalar(`select has_table_privilege('service_role','teviq_billing_private.platform_trial_audit','insert') result`), false);
-    console.log("PASS native SQL scope, pilot replay, capped held usage, schedule preservation, audit and verified conversion.");
+    await db.exec(migration("20261226195000_delegate_isolated_qa_trial_controls.sql"));
+    await db.exec(`
+      insert into public.brands(id,brand_name) values ('teviq-billing-qa-5b5960340dba','Synthetic QA');
+      insert into public.client_workspace_owners values ('teviq-billing-qa-5b5960340dba','qa-owner');
+      with business as (insert into public.billing_verified_businesses(id) values(gen_random_uuid()) returning id)
+      insert into teviq_billing_private.regional_credit_contract_reservations
+        (request_id,brand_id,workspace_owner_id,business_id,currency)
+        select gen_random_uuid(),'teviq-billing-qa-5b5960340dba','qa-owner',id,'INR' from business;
+    `);
+    const issue=(issuer,recipient)=>scalar("select public.issue_qa_trial_delegation($1,$2,'Reviewed isolated QA') result",[issuer,recipient]);
+    assert.equal(await issue("admin","admin"),null);
+    assert.equal(await issue("support","qa-owner"),null);
+    assert.equal(await issue("admin","verified-owner"),null);
+    const qaScope=await issue("admin","qa-owner");
+    assert.match(qaScope,/^[0-9a-f-]{36}$/);
+    assert.equal(await issue("admin","qa-owner"),null);
+    assert.equal(await scalar(`select extract(epoch from expires_at-granted_at)=5400 result
+      from teviq_billing_private.qa_trial_delegations where id=$1`,[qaScope]),true);
+    const qaAction=(actor,action,{trial=null,end=null,tokens=null,cost=null,oldTokens=null,oldCost=null}={})=>scalar(
+      "select public.apply_qa_trial_delegation($1,$2,$3,'QA verification',$4,$5,$6,$7,$8,$9) result",
+      [actor,qaScope,action,trial,end,tokens,cost,oldTokens,oldCost]);
+    assert.equal(await qaAction("verified-owner","read"),null);
+    assert.equal(await scalar("select list_platform_regional_trials('qa-owner',null) result"),null);
+    assert.equal((await qaAction("qa-owner","read")).trial,null);
+    const qaTrial=randomUUID();
+    assert.equal((await qaAction("qa-owner","grant_pilot",{trial:qaTrial,end:new Date(Date.now()+3*3600000)})).status,"invalid");
+    const qaEnd=new Date(Date.now()+20*60000);
+    assert.equal((await qaAction("qa-owner","grant_pilot",{trial:qaTrial,end:qaEnd})).status,"granted");
+    assert.equal((await qaAction("qa-owner","grant_pilot",{trial:qaTrial,end:qaEnd})).status,"already_granted");
+    assert.equal((await qaAction("qa-owner","read")).trial.tokenCap,500000);
+    assert.equal((await qaAction("qa-owner","read")).trial.costCapMicrorupees,30000000);
+    assert.equal((await qaAction("qa-owner","adjust_caps",{tokens:500001,cost:30000000})).status,"invalid");
+    assert.equal((await qaAction("qa-owner","adjust_caps",{tokens:480000,cost:28000000,oldTokens:500000,oldCost:30000000})).status,"updated");
+    assert.equal((await qaAction("qa-owner","read")).trial.tokenCap,480000);
+    assert.deepEqual(await scalar("select jsonb_agg(action order by action) result from teviq_billing_private.qa_trial_delegation_audit"),
+      ["adjust_caps","grant_pilot"]);
+    assert.equal(await scalar("select count(*)::int result from public.platform_team_workspace_scopes where user_id='qa-owner'"),0);
+    assert.equal(await scalar("select public.revoke_qa_trial_delegation('admin',$1) result",[qaScope]),true);
+    assert.equal(await qaAction("qa-owner","read"),null);
+    await db.exec(`insert into teviq_billing_private.qa_trial_delegations
+      (id,brand_id,grantor_id,delegate_id,review_reference,granted_at,expires_at)
+      values (gen_random_uuid(), 'teviq-billing-qa-5b5960340dba','admin','qa-owner','Expiry fixture',
+        now()-interval '2 hours',now()-interval '30 minutes')`);
+    const expired=await scalar("select id result from teviq_billing_private.qa_trial_delegations where review_reference='Expiry fixture'");
+    assert.equal(await scalar("select public.apply_qa_trial_delegation('qa-owner',$1,'read',null,null,null,null,null,null,null) result",[expired]),null);
+    assert.equal(await scalar("select has_function_privilege('authenticated','issue_qa_trial_delegation(text,text,text)','execute') result"),false);
+    console.log("PASS QA trial-only delegation, non-self grant, pilot defaults, cap audit, revocation and automatic expiry.");
   } finally {
     await db.close();
   }
