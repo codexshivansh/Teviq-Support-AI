@@ -42,6 +42,7 @@ jobs:
       - run: npm run test:ai-access-sql
       - run: npm run test:analytics
       - run: npm run test:knowledge-storage
+      - run: node scripts/test-staging-daily-archive.js
       - run: npm run test:memory
       - run: npm run test:brain
       - run: npm run test:order-security

@@ -1,0 +1,15 @@
+{
+  "rules": [
+    {
+      "id": "teviq-staging-backup-retention",
+      "enabled": true,
+      "conditions": { "prefix": "isolated-staging/" },
+      "deleteObjectsTransition": {
+        "condition": { "type": "Age", "maxAge": 2592000 }
+      },
+      "abortMultipartUploadsTransition": {
+        "condition": { "type": "Age", "maxAge": 86400 }
+      }
+    }
+  ]
+}
