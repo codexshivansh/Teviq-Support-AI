@@ -1,8 +1,10 @@
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+const { isScopedInrMandateTarget } = require('./inrMandateSetup.service');
 
 function isRegionalMandateProvisioningTarget(brandId, env = process.env) {
   return typeof brandId === 'string' && brandId.length > 0 && brandId !== 'teviq' && creditOfferEnabled(env) &&
-    env.BILLING_TEST_ENABLED === 'true' && env.REGIONAL_MANDATE_PROVISIONING_TEST_ENABLED === 'true' &&
+    (env.BILLING_TEST_ENABLED === 'true' || isScopedInrMandateTarget(brandId, env)) &&
+    env.REGIONAL_MANDATE_PROVISIONING_TEST_ENABLED === 'true' &&
     env.REGIONAL_MANDATE_PROVISIONING_TEST_BRAND === brandId;
 }
 
@@ -31,6 +33,9 @@ async function provisionRegionalMandate({ brandId, operatorId, reviewId }, { db,
       !/^pay_[A-Za-z0-9]{1,120}$/.test(review.authorizationPaymentId || '')) {
     throw new Error('regional_mandate_review_unavailable');
   }
+
+  if (env.BILLING_TEST_ENABLED !== 'true' && (review.firstDebitHoursFromSetup !== 72 || review.currency !== 'INR' ||
+      review.commercialVersion !== 'credit-subscription-inr-v2' || !review.setupRequestId)) return 'review_unavailable';
 
   const [remote, payment] = await Promise.all([
     gateway.get(review.providerSubscriptionId), gateway.payment(review.authorizationPaymentId)

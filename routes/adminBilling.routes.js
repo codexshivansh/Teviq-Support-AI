@@ -10,6 +10,7 @@ const { createClient } = require('@supabase/supabase-js');
 const { isBillingTestDatabaseConfigured } = require('../config/env');
 const { isRegionalMandateProvisioningTarget, provisionRegionalMandate } = require('../services/regionalMandateProvisioning.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
+const { createSubscriptionGateway } = require('../services/subscriptionGateway.service');
 const {
   isRegionalReconciliationTarget, isRegionalOperatorPostingTarget, rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture
 } = require('../services/regionalRechargeReconciliation.service');
@@ -28,12 +29,6 @@ const legacyAdminAccess = asyncHandler(async (req, res, next) => {
 });
 
 router.use(requirePlatformBillingAuthority({ legacyAccess: legacyAdminAccess }));
-router.use((_req, res, next) => {
-  if (!service.enabled()) {
-    return res.status(503).json({ error: 'subscription_billing_unavailable' });
-  }
-  next();
-});
 
 async function sendBillingRead(req, res, payload, missing = false, readDb) {
   if (req.platformTeamRole === 'platform_owner') {
@@ -58,15 +53,25 @@ router.post('/regional-mandates/:reviewId/provision', asyncHandler(async (req, r
   const { reviewId } = req.params;
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(reviewId)) return res.sendStatus(400);
   try {
-    const deps = service.dependencies();
+    const deps = service.enabled() ? service.dependencies() : {
+      db: createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY),
+      gateway: createSubscriptionGateway({ keyId: process.env.RAZORPAY_KEY_ID, keySecret: process.env.RAZORPAY_KEY_SECRET })
+    };
     const status = await provisionRegionalMandate({ brandId, operatorId: req.auth.userId, reviewId }, deps);
     if (status === 'operator_unavailable') return res.status(403).json({ error: 'platform_owner_required' });
-    if (status === 'provisioned' || status === 'already_provisioned') return sendBillingRead(req, res, { status });
+    if (status === 'provisioned' || status === 'already_provisioned') return sendBillingRead(req, res, { status }, false, deps.db);
     return res.status(409).json({ error: status });
   } catch {
     return res.status(503).json({ error: 'regional_mandate_provisioning_unconfirmed' });
   }
 }));
+router.use((_req, res, next) => {
+  if (!service.enabled()) {
+    return res.status(503).json({ error: 'subscription_billing_unavailable' });
+  }
+  next();
+});
+
 const regionalReviewReasons = new Set([
   'provider_create_unconfirmed', 'adjustment_review_required', 'payment_conflict',
   'signed_capture_evidence_incomplete', 'capture_timing_review_required', 'provider_capture_verification_required'

@@ -392,3 +392,34 @@ test('regional renewal dual delivery isolates legacy reconciliation in either de
   assert.equal((await deliver('/legacy', legacyBytes)).status, 200);
   assert.deepEqual([legacyReads, legacyWrites, legacyReconciliations], [1, 1, 1]);
 });
+
+test('INR webhook and reviewed provisioning use their own disabled-by-default QA scope', () => {
+  const { regionalSubscriptionWebhookConfig } = require('../services/regionalSubscriptionWebhookEvidence.service');
+  const { isRegionalMandateProvisioningTarget } = require('../services/regionalMandateProvisioning.service');
+  const brand = 'teviq-billing-qa-5b5960340dba';
+  const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+  const env = {
+    NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'false', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
+    PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
+    WORKSPACE_TEAM_STAGING_ENABLED: 'true', CREDIT_BILLING_OFFER_TEST_ENABLED: 'true',
+    REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: brand,
+    RAZORPAY_KEY_ID: 'rzp_test_Fixture', RAZORPAY_KEY_SECRET: 'fixture', RAZORPAY_WEBHOOK_SECRET: 'legacy-fixture',
+    REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT: 'acc_Fixture',
+    REGIONAL_PAID_CYCLE_TEST_BRAND: brand, REGIONAL_MANDATE_PROVISIONING_TEST_BRAND: brand,
+    REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT: 'acc_Fixture', REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: 'regional-fixture'
+  };
+  assert.equal(regionalSubscriptionWebhookConfig(env), null);
+  assert.equal(isRegionalMandateProvisioningTarget(brand, env), false);
+  Object.assign(env, {
+    REGIONAL_PAID_CYCLE_TEST_ENABLED: 'true', REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ENABLED: 'true',
+    REGIONAL_MANDATE_PROVISIONING_TEST_ENABLED: 'true'
+  });
+  assert.equal(regionalSubscriptionWebhookConfig(env)?.scopedInr, true);
+  assert.equal(isRegionalMandateProvisioningTarget(brand, env), true);
+  assert.equal(isRegionalMandateProvisioningTarget('neighbor', { ...env, REGIONAL_MANDATE_PROVISIONING_TEST_BRAND: 'neighbor' }), false);
+  for (const overrides of [
+    { NODE_ENV: 'production' }, { REGIONAL_PAID_CYCLE_TEST_BRAND: 'neighbor' },
+    { REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT: 'acc_Other' },
+    { REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET: env.RAZORPAY_WEBHOOK_SECRET }
+  ]) assert.equal(regionalSubscriptionWebhookConfig({ ...env, ...overrides }), null);
+});

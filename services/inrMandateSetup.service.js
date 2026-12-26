@@ -5,12 +5,15 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const subscriptionId = /^sub_[A-Za-z0-9]{1,120}$/;
 const hour = 3600;
 
-function isInrMandateSetupEnabled(brandId, env = process.env) {
+function isScopedInrMandateTarget(brandId, env = process.env) {
   return isIndiaQaContractPreparation(env) && brandId === env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND &&
-    env.REGIONAL_MANDATE_CONSENT_TEST_ENABLED === 'true' &&
-    env.REGIONAL_INR_MANDATE_SETUP_TEST_ENABLED === 'true' &&
     /^acc_[A-Za-z0-9]{1,80}$/.test(env.REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT || '') &&
     /^rzp_test_[A-Za-z0-9]{1,80}$/.test(env.RAZORPAY_KEY_ID || '') && Boolean(env.RAZORPAY_KEY_SECRET);
+}
+
+function isInrMandateSetupEnabled(brandId, env = process.env) {
+  return isScopedInrMandateTarget(brandId, env) &&
+    env.REGIONAL_MANDATE_CONSENT_TEST_ENABLED === 'true' && env.REGIONAL_INR_MANDATE_SETUP_TEST_ENABLED === 'true';
 }
 
 async function setupInrMandate({ brandId, userId, requestId, reviewId }, { db, gateway, env = process.env, now = Date.now }) {
@@ -75,4 +78,4 @@ async function setupInrMandate({ brandId, userId, requestId, reviewId }, { db, g
     authorizationBefore: setup.authorizationBefore, firstDebitAt: setup.firstDebitAt };
 }
 
-module.exports = { isInrMandateSetupEnabled, setupInrMandate };
+module.exports = { isScopedInrMandateTarget, isInrMandateSetupEnabled, setupInrMandate };

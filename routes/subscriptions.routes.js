@@ -109,7 +109,10 @@ router.get('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,a
   await assertCurrentBillingOwner(db,owner);
   if(consent===null)return res.sendStatus(404);
   if(!consent?.terms||typeof consent.accepted!=='boolean')throw new Error('invalid_regional_mandate_consent_status');
-  return res.json({terms:consent.terms,accepted:consent.accepted,checkoutAvailable:false});
+  const setupAvailable=consent.accepted&&consent.terms.consentVersion==='regional-mandate-inr-72h-v2'&&
+    isInrMandateSetupEnabled(owner.brandId);
+  return res.json({terms:consent.terms,accepted:consent.accepted,checkoutAvailable:false,
+    ...(setupAvailable?{setupAvailable:true}:{})});
  }catch(error){
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
   return res.status(503).json({error:'regional_mandate_consent_unavailable'});
@@ -130,7 +133,10 @@ router.post('/:brandId/regional-checkout/mandate-consent',regionalContractOwner,
    p_brand:owner.brandId,p_actor:owner.userId,p_terms:terms
   }));
   await assertCurrentBillingOwner(db,owner);
-  if(status==='accepted'||status==='already_accepted')return res.json({status,checkoutAvailable:false});
+  if(status==='accepted'||status==='already_accepted'){
+   const setupAvailable=terms.consentVersion==='regional-mandate-inr-72h-v2'&&isInrMandateSetupEnabled(owner.brandId);
+   return res.json({status,checkoutAvailable:false,...(setupAvailable?{setupAvailable:true}:{})});
+  }
   if(status==='consent_unavailable'||status==='consent_mismatch')return res.status(409).json({error:status});
  }catch(error){
   if(error?.message==='workspace_access_denied')return res.status(403).json({error:error.message});
