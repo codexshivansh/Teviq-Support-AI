@@ -38,6 +38,9 @@ declare
   legacy_accept text;
   legacy_claim text;
   provisioned text;
+  first_debit timestamptz;
+  paid_end timestamptz;
+  signed_digest constant text := repeat('a',64);
 begin
   update teviq_billing_private.regional_credit_test_plan_attestations
     set withdrawn_at=null,expires_at=clock_timestamp()+interval '12 hours' where provider_plan_id='plan_QaRegionalIndia';
@@ -110,6 +113,36 @@ begin
     or (select first_debit_hours from teviq_billing_private.regional_paid_mandates where provider_subscription_id=subscription)
       is distinct from 72
   then raise exception 'Verified provisioning failed to preserve the pinned timing: %',provisioned; end if;
+
+  -- Use only local historical fixture timestamps for signed first-cycle checks.
+  first_debit := date_trunc('second',clock_timestamp())-interval '1 hour';
+  paid_end := first_debit+interval '1 month';
+  update teviq_billing_private.regional_paid_mandates
+    set setup_at=first_debit-interval '72 hours',
+        authorized_at=first_debit-interval '66 hours',
+        first_debit_at=first_debit
+    where provider_subscription_id=subscription;
+  if public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
+      'INR',99900,first_debit,paid_end,first_debit,'sha256:'||signed_digest) is distinct from 'signed_receipt_required'
+  then raise exception 'Unsigned INR first debit obtained a paid cycle'; end if;
+  if public.record_regional_subscription_charge_receipt(brand,subscription,'plan_QaRegionalIndia',
+      'pay_IndiaFirst','inv_IndiaFirst','INR',99900,'evt_IndiaFirst',signed_digest)->>'status' is distinct from 'ready'
+  then raise exception 'INR Test Mode charge fixture could not journal the signed receipt'; end if;
+  if public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
+      'INR',99900,first_debit,paid_end,first_debit-interval '1 second','sha256:'||signed_digest) is distinct from 'invoice_mismatch'
+    or public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
+      'INR',99900,first_debit-interval '1 second',paid_end,first_debit-interval '1 second','sha256:'||signed_digest)
+      is distinct from 'cycle_boundary_mismatch'
+  then raise exception 'An early simulated payment obtained INR paid access'; end if;
+  provisioned := public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
+      'INR',99900,first_debit,paid_end,first_debit,'sha256:'||signed_digest);
+  if provisioned is distinct from 'recorded'
+    or public.record_verified_regional_paid_cycle(brand,subscription,'pay_IndiaFirst','inv_IndiaFirst',
+      'INR',99900,first_debit,paid_end,first_debit,'sha256:'||signed_digest) is distinct from 'already_recorded'
+    or (select count(*) from teviq_billing_private.regional_paid_cycles where provider_subscription_id=subscription
+      and total_minor=99900 and included_tokens=1000000)<>1
+    or exists(select from public.billing_subscriptions where brand_id=brand)
+  then raise exception 'The scheduled INR payment did not produce exactly one isolated 1,000-credit cycle: %',provisioned; end if;
 
   if has_function_privilege('authenticated','public.claim_inr_mandate_setup(text,text,uuid,uuid,text,text)','execute')
     or has_function_privilege('anon','public.bind_inr_mandate_setup_subscription(text,text,uuid,uuid,text,text,text,timestamptz,timestamptz,timestamptz)','execute')
