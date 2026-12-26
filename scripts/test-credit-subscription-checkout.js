@@ -941,6 +941,15 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
     method: 'POST', headers: { 'x-test-user': owner, 'content-type': 'application/json' }, body: '{}'
   });
   assert.equal(legacy.status, 503);
+  const accessUrl = `http://127.0.0.1:${server.address().port}/${scopedBrand}/owner-access`;
+  const allowedAccess = await fetch(accessUrl, { headers: { 'x-test-user': owner } });
+  assert.equal(allowedAccess.status, 200);
+  assert.equal(allowedAccess.headers.get('cache-control'), 'private, no-store');
+  assert.deepEqual(await allowedAccess.json(), { billingMode: 'regional-inr-qa' });
+  assert.equal((await fetch(accessUrl, { headers: { 'x-test-user': 'user_FormerOwner' } })).status, 403);
+  assert.equal((await fetch(accessUrl.replace(scopedBrand, 'other-workspace'), {
+    headers: { 'x-test-user': owner }
+  })).status, 503);
   const setupDisabled = await fetch(`http://127.0.0.1:${server.address().port}/${scopedBrand}/regional-checkout/mandate-setup`, {
     method: 'POST', headers: { 'x-test-user': owner, 'content-type': 'application/json' },
     body: JSON.stringify({ requestId: terms.reviewId, reviewId: terms.reviewId })

@@ -84,6 +84,15 @@ router.get('/:brandId/access',requireWorkspacePermission('subscription.entitleme
   return res.json({mode:'subscription-test',features:Object.fromEntries(results)});
  }catch{return res.status(503).json({message:'Could not verify plan access.'});}
 });
+// The dashboard needs an owner probe even when the legacy billing router is off.
+router.get('/:brandId/owner-access',(req,_res,next)=>{
+ if(service.enabled()||!isIndiaQaContractPreparation(process.env)||
+   !isRegionalCreditContractTestTarget(req.params.brandId))return next('route');
+ return next();
+},regionalContractOwner,(_req,res)=>{
+ res.set('Cache-Control','private, no-store');
+ return res.json({billingMode:'regional-inr-qa'});
+});
 router.post('/:brandId/regional-checkout/reservation',regionalContractOwner,async(req,res)=>{
  res.set('Cache-Control','private, no-store');
  const brandId=req.params.brandId;
