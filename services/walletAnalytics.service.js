@@ -1,6 +1,7 @@
 const {assertCurrentBillingOwner}=require('./subscriptionOwnerRead.service');
 const {isWorkspaceTeamMode}=require('../middleware/workspacePermission.middleware');
 const {createClient}=require('@supabase/supabase-js');
+const {customerWalletAnalytics}=require('./customerCreditPresentation');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
 function dependencies(){
@@ -27,6 +28,6 @@ async function analytics({brandId,userId,from,to},deps=dependencies()){
  if(error)throw error;
  await assertCurrentBillingOwner(db,{brandId,userId});
  if(!data)throw new Error('subscription_not_found');
- return data;
+ return customerWalletAnalytics(data);
 }
 module.exports={enabled,dates,analytics,dependencies};

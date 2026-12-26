@@ -57,6 +57,38 @@ const { PGlite } = require('@electric-sql/pglite');
     await db.exec('set role authenticated');
     await assert.rejects(reserve());
     await db.exec('reset role');
+    await db.exec(`
+      create schema teviq_billing_private;
+      create table teviq_billing_private.regional_trials (brand_id text, owner_id text, expires_at timestamptz, cost_cap_microrupees bigint);
+      create table client_workspace_owners (brand_id text, owner_user_id text);
+      create table fixture_memberships (brand text, actor text);
+      create function public.workspace_team_read_allowed(text,text,text) returns boolean
+        language sql stable as $$select $3='analytics.read' and exists(select from public.fixture_memberships where (brand,actor)=($1,$2))$$;
+      insert into fixture_memberships values ('a','owner-a'),('b','owner-b');
+      insert into client_workspace_owners values ('a','owner-a');
+      insert into teviq_billing_private.regional_trials values ('a','owner-a','2026-12-27T12:00:00Z',30000000);
+      update ai_usage_events set status='completed',prompt_tokens=500,completion_tokens=734,total_tokens=1234 where id='${first.id}';
+      update ai_usage_events set usage_day=(now() at time zone 'Asia/Kolkata')::date where id='${first.id}';
+    `);
+    const migrations = file => fs.readFileSync(path.join(__dirname, '../supabase/migrations', file), 'utf8');
+    await db.exec(migrations('20261220180000_project_customer_credit_balance_and_usage.sql').split('create function public.read_customer_credit_balance')[0]);
+    await db.exec(migrations('20261226201500_project_customer_ai_usage_credits.sql'));
+    const readCustomer = async (brand, actor) =>
+      (await db.query('select public.read_customer_workspace_ai_usage($1,$2) as report', [brand, actor])).rows[0].report;
+    await db.exec('set role service_role');
+    const customerReport = await readCustomer('a', 'owner-a');
+    assert.deepEqual(Object.keys(customerReport).sort(), ['creditsConsumed', 'day', 'trialExpiresAt']);
+    assert.equal(customerReport.creditsConsumed, '1.234', 'reserved and unknown usage is excluded');
+    assert.equal(Date.parse(customerReport.trialExpiresAt), Date.parse('2026-12-27T12:00:00Z'));
+    assert.equal(await readCustomer('b', 'owner-a'), null);
+    assert.equal(await readCustomer('a', 'owner-b'), null);
+    await db.exec("reset role; delete from fixture_memberships where actor='owner-a'; set role service_role");
+    assert.equal(await readCustomer('a', 'owner-a'), null);
+    for (const role of ['anon', 'authenticated']) {
+      await db.exec(`reset role; set role ${role}`);
+      await assert.rejects(readCustomer('a', 'owner-a'), /permission denied/);
+    }
+    await db.exec('reset role');
     console.log('PASS access modes, expiry, daily boundary, shared caps, unknown usage and RPC permissions (embedded SQL; hosted contention still required)');
   } finally { await db.close(); }
 })().catch(error=>{ console.error(error); process.exitCode=1; });

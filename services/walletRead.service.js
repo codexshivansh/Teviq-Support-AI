@@ -5,6 +5,7 @@ const {configuredIndianWalletRate,configuredWalletRechargeTaxBps}=require('./wal
 const {enabledForBrand:walletRechargeEnabled,quote:quoteRecharge,creditRechargeEnabled}=require('./walletRecharge.service');
 const {creditOfferEnabled}=require('./creditBillingCatalog.service');
 const {dates}=require('./walletAnalytics.service');
+const {formatCustomerCredits}=require('./customerCreditPresentation');
 
 function enabled(){return process.env.BILLING_TEST_ENABLED==='true'&&process.env.NODE_ENV!=='production';}
 function dependencies(){
@@ -24,11 +25,21 @@ async function summary({brandId,userId},deps=dependencies()){
   try {quoteRecharge(10000);manualRechargeAvailable=true;} catch { /* A missing tax rate keeps checkout disabled. */ }
  }
  const configuredRate=configuredIndianWalletRate();
+ const {cycle}=data;
+ const commercialFields=['planId','mode','prepaidUsageEligible','balance','prepaidSpendHold',
+  'spendingCapacity','spendingCaps','usageAlerts','transactions','recharges'];
  return {
-  ...data,
+  ...Object.fromEntries(commercialFields.filter(field=>Object.hasOwn(data,field)).map(field=>[field,data[field]])),
+  cycle:cycle ? {
+   id:cycle.id,startAt:cycle.startAt,endAt:cycle.endAt,kind:cycle.kind,
+   allowanceCredits:formatCustomerCredits(cycle.includedAllowance),
+   consumedCredits:formatCustomerCredits(cycle.includedUsed),
+   reservedCredits:formatCustomerCredits(cycle.includedReserved),
+   availableCredits:formatCustomerCredits(cycle.includedRemaining)
+  } : null,
   graceEndsAt:data.graceEndsAt?new Date(data.graceEndsAt).toISOString():null,
   manualRechargeAvailable,
-  prepaidRateSubpaisePerMillion:configuredRate===null?null:String(configuredRate)
+  prepaidRateSubpaisePerThousandCredits:configuredRate===null?null:String(configuredRate)
  };
 }
 function creditReadEnabled(env=process.env){

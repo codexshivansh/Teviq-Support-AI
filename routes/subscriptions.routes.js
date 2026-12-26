@@ -1,3 +1,4 @@
+const {formatCustomerCredits}=require('../services/customerCreditPresentation');
 const router=require('express').Router();
 const {createClient}=require('@supabase/supabase-js');
 const rateLimit=require('express-rate-limit');
@@ -332,7 +333,9 @@ router.get('/:brandId/regional-prepaid-balance', regionalPrepaidOwner, async (re
     regionalPrepaidTokenFields.slice(1).reduce((sum,field)=>sum+BigInt(data[field]),0n)!==BigInt(data.postedTokens)){
    throw new Error('invalid_regional_prepaid_balance');
   }
-  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[field,data[field]]));
+  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[
+   field.replace(/Tokens$/, 'Credits'),formatCustomerCredits(data[field])
+  ]));
   const checkout=currency==='INR'?scopedInrPrepaidCheckoutCapability(owner.brandId,env):null;
   return res.json({balance:{contractRequestId,currency,commercialVersion,usagePriceVersion,...amounts},...(checkout?{checkout}:{})});
  }catch(error){
