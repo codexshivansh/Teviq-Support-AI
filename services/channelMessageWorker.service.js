@@ -5,7 +5,7 @@ const regionalMeta = require('./regionalMetaGroq.service');
 
 function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, instagram,
   getHandoff = async () => ({ paused: false }), checkAccess, fundedDispatch = false, platformRetryEnabled = false,
-  regional, report = console.error }) {
+  regional, regionalQaOnly = false, report = console.error }) {
   let running = false;
   async function canContinue(event, scope, starting) {
     if (!checkAccess) return true;
@@ -20,6 +20,11 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
   async function processEvent(event) {
     const adapter = event.channel === 'whatsapp' ? whatsapp : instagram;
     try {
+      if (regionalQaOnly && (!['whatsapp', 'instagram'].includes(event.channel) ||
+        !regional?.isReadyRegionalMetaTarget(event.brand_id, process.env))) {
+        await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'regional_reply_access_unavailable' });
+        return;
+      }
       // Never send an old queued reply outside the customer's messaging window.
       const age = Date.now() - Date.parse(event.event_at);
       if (!Number.isFinite(age) || age < -60000 || age >= 23 * 60 * 60 * 1000) {
@@ -38,8 +43,9 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
       }
       const regionalRoute = regional ? await regional.readRegionalMetaRoute(event.brand_id) : null;
       const regionalClaim = regionalRoute ? regional.getWorkerMetaClaim(event) : null;
-      if (regionalRoute && (regionalRoute.state !== 'enabled' || event.platform_retry_scope_id != null ||
-        !regionalClaim.operationId || !regional.isReadyRegionalMetaTarget(event.brand_id, process.env))) {
+      if ((regionalQaOnly && !regionalRoute) || (regionalRoute && (regionalRoute.state !== 'enabled' ||
+        event.platform_retry_scope_id != null || !regionalClaim.operationId ||
+        !regional.isReadyRegionalMetaTarget(event.brand_id, process.env)))) {
         await inbox.transitionChannelMessage(event, 'needs_review', { errorCode: 'regional_reply_access_unavailable' });
         return;
       }
@@ -131,11 +137,12 @@ function createChannelMessageWorker({ inbox = store, processMessage, whatsapp, i
   }
 
   async function drain() {
-    if (running) return;
+    if (running || (regionalQaOnly && !regional?.isReadyRegionalMetaTarget(
+      regionalMeta.regionalIndiaMetaQaWorkspace, process.env))) return;
     running = true;
     try {
       for (let i = 0; i < 20; i++) {
-        const event = await inbox.claimChannelMessage(randomUUID());
+        const event = await inbox.claimChannelMessage(randomUUID(), { regionalQaOnly });
         if (!event) break;
         await processEvent(event);
       }
@@ -163,6 +170,7 @@ function startChannelMessageWorker() {
     process.env.PLATFORM_TEAM_STAGING_ENABLED === 'true';
   const worker = createChannelMessageWorker({ processMessage, getHandoff: getConversationHandoff, checkAccess, fundedDispatch, platformRetryEnabled,
     regional: regionalMeta.isRegionalMetaStaging(process.env) ? regionalMeta : null,
+    regionalQaOnly: regionalMeta.isRegionalMetaQaOnly(process.env),
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({

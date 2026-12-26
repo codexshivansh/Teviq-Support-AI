@@ -1,4 +1,7 @@
+const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+
 const stageDatabase = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
+const regionalIndiaMetaQaWorkspace = 'teviq-billing-qa-7c1dd417ec11';
 const channels = new Set(['whatsapp', 'instagram']);
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const providerRequestId = /^(?:req|rq)_[A-Za-z0-9_-]{6,100}$/;
@@ -14,12 +17,25 @@ function isRegionalMetaStaging(env) {
   return env.NODE_ENV === 'staging' && env.SUPABASE_URL === stageDatabase;
 }
 
+function isRegionalMetaQaOnly(env) {
+  return env.NODE_ENV === 'staging' && env.REGIONAL_INR_META_QA_RUNTIME_TEST_ENABLED === 'true';
+}
+
 function isReadyRegionalMetaTarget(brandId, env) {
-  return isRegionalMetaStaging(env) && env.BILLING_TEST_ENABLED === 'true' &&
-    env.AI_TRIAL_METERING_ENABLED === 'true' && env.AI_WALLET_FOUNDATION_ENABLED === 'true' &&
-    env.AI_FUNDED_USAGE_ENABLED === 'true' && env.REGIONAL_META_RUNTIME_TEST_ENABLED === 'true' &&
-    typeof brandId === 'string' && Boolean(brandId) && brandId !== 'teviq' &&
-    env.REGIONAL_META_RUNTIME_TEST_BRAND === brandId;
+  if (!isRegionalMetaStaging(env) || env.AI_TRIAL_METERING_ENABLED !== 'true' ||
+    env.AI_WALLET_FOUNDATION_ENABLED !== 'true' || env.AI_FUNDED_USAGE_ENABLED !== 'true' ||
+    env.REGIONAL_META_RUNTIME_TEST_ENABLED !== 'true' || typeof brandId !== 'string' ||
+    !brandId || brandId === 'teviq' || env.REGIONAL_META_RUNTIME_TEST_BRAND !== brandId) return false;
+
+  // The separately reviewed QA worker cannot rely on the shared switch for
+  // legacy checkout, orders and payments. The existing India contract guard
+  // pins both the isolated project and the one synthetic workspace.
+  if (isRegionalMetaQaOnly(env)) {
+    return env.BILLING_TEST_ENABLED === 'false' && creditOfferEnabled(env) &&
+      env.WORKSPACE_TEAM_STAGING_ENABLED === 'true' && env.REGIONAL_CREDIT_CONTRACT_TEST_ENABLED === 'true' &&
+      brandId === regionalIndiaMetaQaWorkspace && env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND === brandId;
+  }
+  return env.BILLING_TEST_ENABLED === 'true';
 }
 
 function exactUsage(usage) {
@@ -122,7 +138,8 @@ async function readRegionalMetaRoute(brandId) {
     const route = await rpc('read_staged_regional_meta_route', { p_brand: brandId });
     if (route===null && !isReadyRegionalMetaTarget(brandId, process.env)) return null;
     if (route?.brandId !== brandId || !['enabled', 'paused'].includes(route?.state) ||
-      !['INR', 'USD'].includes(route.currency) || typeof route.contractRequestId !== 'string' ||
+      !['INR', 'USD'].includes(route.currency) || (isRegionalMetaQaOnly(process.env) && route.currency !== 'INR') ||
+      typeof route.contractRequestId !== 'string' ||
       !uuid.test(route.contractRequestId)) throw unavailable();
     return route;
   } catch {
@@ -165,5 +182,5 @@ function claimRegionalMetaSend(claim) {
   });
 }
 
-module.exports = { isRegionalMetaStaging, isReadyRegionalMetaTarget, runRegionalMetaGroq, readRegionalMetaRoute,
+module.exports = { regionalIndiaMetaQaWorkspace, isRegionalMetaStaging, isRegionalMetaQaOnly, isReadyRegionalMetaTarget, runRegionalMetaGroq, readRegionalMetaRoute,
   beginRegionalMetaCall, finalizeRegionalMetaCall, getWorkerMetaClaim, publishRegionalMetaReply, claimRegionalMetaSend };
