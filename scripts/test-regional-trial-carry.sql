@@ -82,6 +82,7 @@ declare
   grant_row teviq_billing_private.regional_trial_carry_grants%rowtype;
   cycle teviq_billing_private.regional_paid_cycles%rowtype;
   billing jsonb;
+  safety jsonb;
   first_reservation uuid;
   second_reservation uuid;
 begin
@@ -104,6 +105,20 @@ begin
   billing := teviq_billing_private.resolve_signed_regional_paid_included_allowance(brand,'INR','widget');
   if (billing->>'includedAllowanceTokens')::bigint is distinct from 1350000
   then raise exception 'verified carry was invisible to paid admission: %',billing; end if;
+  safety := teviq_billing_private.resolve_regional_paid_daily_safety(
+    brand,'INR',(billing->>'contractRequestId')::uuid,payment);
+  if (safety->>'maxTokensPerDay',safety->>'maxCallsPerDay') is distinct from ('100000','30')
+    or (safety->>'maxTokensPerDay')::bigint * 28 < 2500000
+    or teviq_billing_private.resolve_regional_paid_daily_safety(brand,'USD',(billing->>'contractRequestId')::uuid,payment) is not null
+  then raise exception 'Active paid headroom, call limit or currency guard did not match: %', safety; end if;
+  insert into public.ai_trial_limits
+    (brand_id,enabled,access_mode,no_cap,starts_at,ends_at,max_calls_per_day,max_tokens_per_day)
+    values (brand,true,'paid',false,cycle.period_start,cycle.period_end,12,45000);
+  safety := teviq_billing_private.resolve_regional_paid_daily_safety(
+    brand,'INR',(billing->>'contractRequestId')::uuid,payment);
+  if (safety->>'maxTokensPerDay',safety->>'maxCallsPerDay') is distinct from ('45000','12')
+  then raise exception 'Explicit stricter workspace limits were lost: %', safety; end if;
+  delete from public.ai_trial_limits where brand_id=brand;
   first_reservation := pg_temp.settle_regional_trial_carry_fixture(
     brand,payment,(billing->>'contractRequestId')::uuid,390001,300000);
   second_reservation := pg_temp.settle_regional_trial_carry_fixture(

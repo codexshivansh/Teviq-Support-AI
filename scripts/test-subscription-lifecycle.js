@@ -2230,6 +2230,7 @@ const {btree_gist}=require('@electric-sql/pglite/contrib/btree_gist');
    '20261226171000_workspace_notification_center.sql',
    '20261226183000_notify_regional_trial_lifecycle.sql',
    '20261226185000_carry_verified_regional_trial_credits.sql',
+   '20261226192000_expand_signed_regional_paid_headroom.sql',
  ]) await db.exec(fs.readFileSync('supabase/migrations/'+name,'utf8'));
  for (const trialState of ['active','suspended','withdrawn']) {
    await db.exec('savepoint regional_trial_carry_fixture');
