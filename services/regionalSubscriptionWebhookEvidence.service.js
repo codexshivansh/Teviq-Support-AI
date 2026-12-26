@@ -1,18 +1,19 @@
 const { createHash } = require('node:crypto');
 const { isRegionalRenewalLifecycleEvent, readRegionalRenewalLifecycleEvent } = require('./regionalRenewalEvidence.service');
-const { creditOfferEnabled } = require('./creditBillingCatalog.service');
+const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
 
 function regionalSubscriptionWebhookConfig(env = process.env) {
   const brand = env.REGIONAL_PAID_CYCLE_TEST_BRAND;
   const account = env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ACCOUNT;
   const secret = env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_SECRET;
-  if (!creditOfferEnabled(env) || env.BILLING_TEST_ENABLED !== 'true' ||
+  const scopedInr = isScopedInrMandateTarget(brand, env) && account === env.REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT;
+  if (!creditOfferEnabled(env) || (env.BILLING_TEST_ENABLED !== 'true' && !scopedInr) ||
       env.REGIONAL_PAID_CYCLE_TEST_ENABLED !== 'true' || env.REGIONAL_SUBSCRIPTION_WEBHOOK_TEST_ENABLED !== 'true' ||
       typeof brand !== 'string' || brand === 'teviq' || !/^[A-Za-z0-9_-]{1,200}$/.test(brand) ||
       !/^acc_[A-Za-z0-9]{1,80}$/.test(account || '') || !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') ||
       !secret || secret === env.RAZORPAY_WEBHOOK_SECRET || secret === env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET ||
       !env.SUPABASE_SERVICE_ROLE_KEY || !env.RAZORPAY_KEY_SECRET) return null;
-  return { brand, account, secret };
+  return { brand, account, secret, scopedInr };
 }
 
 function regionalRenewalIngressEnabled(brand, env = process.env) {

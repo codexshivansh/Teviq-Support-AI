@@ -176,6 +176,12 @@ function isIndiaQaContractPreparation(env) {
     env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND === 'teviq-billing-qa-5b5960340dba';
 }
 
+function isScopedInrMandateTarget(brandId, env = process.env) {
+  return isIndiaQaContractPreparation(env) && brandId === env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND &&
+    /^acc_[A-Za-z0-9]{1,80}$/.test(env.REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT || '') &&
+    /^rzp_test_[A-Za-z0-9]{1,80}$/.test(env.RAZORPAY_KEY_ID || '') && Boolean(env.RAZORPAY_KEY_SECRET);
+}
+
 function isRegionalCreditTestEnvironment(env, gateway) {
   const keyId = env?.RAZORPAY_KEY_ID;
   return env?.NODE_ENV === 'staging' && (env.BILLING_TEST_ENABLED === 'true' || isIndiaQaContractPreparation(env)) &&
@@ -257,4 +263,4 @@ function regionalCreditOffersPreview(env) {
 module.exports = { unitsPerCredit, quoteCreditRecharge, creditOfferEnabled, creditOfferPreview,
   creditSubscriptionPlan, creditSubscriptionTargeted, creditTrialOffer, creditProviderPlanMapping, creditTestProviderPlanName,
   getRegionalCreditOffer, getRegionalCreditRechargeVersion, quoteRegionalCreditRecharge, verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot,
-  regionalCreditOffersPreview, isRegionalCreditTestEnvironment, isIndiaQaContractPreparation };
+  regionalCreditOffersPreview, isRegionalCreditTestEnvironment, isIndiaQaContractPreparation, isScopedInrMandateTarget };

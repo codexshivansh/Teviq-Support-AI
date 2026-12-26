@@ -17,16 +17,17 @@ function createRegionalSubscriptionWebhook({
   router.post('/', async (req, res) => {
     const config = regionalSubscriptionWebhookConfig(env);
     if (!config) return res.sendStatus(404);
-    const { brand, account, secret } = config;
+    const { brand, account, secret, scopedInr } = config;
     if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), secret)) return res.sendStatus(401);
     if (req.body?.entity !== 'event' || req.body.account_id !== account) return res.sendStatus(403);
     const renewal = isRegionalRenewalLifecycleEvent(req.body.event);
-    if (renewal && !regionalRenewalIngressEnabled(brand, env)) {
+    if (renewal && (scopedInr || !regionalRenewalIngressEnabled(brand, env))) {
       return res.sendStatus(404);
     }
     if (!renewal && req.body.event !== 'subscription.charged') return res.sendStatus(200);
 
     const evidence = renewal ? readRegionalRenewalLifecycleEvent(req.body) : readRegionalSubscriptionCharge(req.body);
+    if (scopedInr && evidence && evidence.p_currency !== 'INR') return res.sendStatus(403);
     const eventId = req.get('x-razorpay-event-id');
     if (!evidence || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId || '')) return res.sendStatus(400);
 

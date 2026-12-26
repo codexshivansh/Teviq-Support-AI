@@ -3,8 +3,8 @@ const { fetchRefundsForPayment } = require('./razorpayRefundEvidence.service');
 
 function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
  if (!/^rzp_test_/.test(keyId||'') || !keySecret) throw new Error('test_credentials_required');
- async function request(path, body) {
-  const response=await fetchImpl(`https://api.razorpay.com/v1/${path}`,{method:body?'POST':'GET',headers:{Authorization:`Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(12000)});
+ async function request(path, body, options = {}) {
+  const response=await fetchImpl(`https://api.razorpay.com/v1/${path}`,{method:body?'POST':'GET',headers:{Authorization:`Basic ${Buffer.from(`${keyId}:${keySecret}`).toString('base64')}`,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{}),signal:AbortSignal.timeout(12000),...options});
   if(!response.ok) {
    const error=new Error('gateway_unavailable');
    error.httpStatus=response.status;
@@ -41,6 +41,16 @@ function createSubscriptionGateway({keyId,keySecret,fetchImpl=fetch}) {
   },
   listWebhooks:()=>request('webhooks?count=100'),
   create:s=>request('subscriptions',{plan_id:s.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(s.trial_ends_at)/1000),expire_by:Math.floor(Date.parse(s.trial_ends_at)/1000)-72*3600,notes:{teviq_subscription_id:s.id,teviq_attempt_no:String(s.attempt_no||1)}}),
+  createInrMandateSetup({providerPlanId, brandId, requestId, startAt, expireBy}) {
+   if (!/^plan_[A-Za-z0-9]+$/.test(providerPlanId||'') ||
+       !Number.isSafeInteger(startAt) || !Number.isSafeInteger(expireBy) || startAt-expireBy!==66*3600 ||
+       expireBy<=Math.floor(Date.now()/1000)) throw new Error('regional_mandate_setup_terms_invalid');
+   return request('subscriptions',{
+    plan_id:providerPlanId,quantity:1,total_count:12,customer_notify:false,
+    start_at:startAt,expire_by:expireBy,
+    notes:{teviq_workspace_id:brandId,teviq_mandate_setup_request_id:requestId}
+   },{redirect:'error'});
+  },
   createRenewal:r=>request('subscriptions',{plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,start_at:Math.floor(Date.parse(r.scheduled_start_at)/1000),expire_by:Math.floor(Date.parse(r.scheduled_start_at)/1000)-72*3600,notes:{teviq_replacement_id:r.id,teviq_subscription_id:r.subscription_id}}),
   createReactivation:r=>request('subscriptions',{
    plan_id:r.provider_plan_id,quantity:1,total_count:12,customer_notify:true,

@@ -1,7 +1,7 @@
 const { createHash } = require('node:crypto');
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
-const { creditOfferEnabled } = require('../services/creditBillingCatalog.service');
+const { matchesScopedInrAmount, regionalPrepaidCaptureWebhookConfig } = require('../services/regionalPrepaidScope.service');
 const { verifyWebhookSignature } = require('../services/billingVerification.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
 const { DISPUTE_EVENTS } = require('../services/paidUpgradeFinancialReview.service');
@@ -14,7 +14,7 @@ function positiveMinor(amount) {
   return Number.isSafeInteger(amount) && amount > 0;
 }
 
-async function recordAdjustment(event, kind, { db, gateway, evidence }) {
+async function recordAdjustment(event, kind, { db, gateway, evidence, scopedInr }) {
   const claim = event.payload?.[kind]?.entity;
   const idPattern = kind === 'refund' ? /^rfnd_[A-Za-z0-9]{1,80}$/ : /^disp_[A-Za-z0-9]{1,80}$/;
   if (claim?.entity !== kind || !idPattern.test(claim.id || '') ||
@@ -29,6 +29,7 @@ async function recordAdjustment(event, kind, { db, gateway, evidence }) {
     throw new Error('regional_adjustment_payment_mismatch');
   }
   if (payment.order_id === null || !['INR', 'USD'].includes(payment.currency)) return { data: 'unmatched' };
+  if (scopedInr && !matchesScopedInrAmount(payment.currency, payment.amount)) return { data: 'unmatched' };
   if (!orderId.test(payment.order_id || '')) throw new Error('regional_adjustment_payment_mismatch');
 
   return db.rpc('record_signed_regional_prepaid_adjustment', {
@@ -42,15 +43,9 @@ function createRegionalCaptureWebhook({ env = process.env, connect = createClien
   const router = express.Router();
 
   router.post('/', async (req, res) => {
-    const brand = env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_BRAND;
-    const account = env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ACCOUNT;
-    const secret = env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_SECRET;
-    if (!creditOfferEnabled(env) || env.BILLING_TEST_ENABLED !== 'true' ||
-        env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ENABLED !== 'true' ||
-        typeof brand !== 'string' || brand === 'teviq' || !/^[A-Za-z0-9_-]{1,200}$/.test(brand) ||
-        !/^acc_[A-Za-z0-9]{1,80}$/.test(account || '') ||
-        !/^rzp_test_[A-Za-z0-9]+$/.test(env.RAZORPAY_KEY_ID || '') ||
-        !secret || secret === env.RAZORPAY_WEBHOOK_SECRET || !env.SUPABASE_SERVICE_ROLE_KEY) return res.sendStatus(404);
+    const config = regionalPrepaidCaptureWebhookConfig(env);
+    if (!config) return res.sendStatus(404);
+    const { brand, account, secret, scopedInr } = config;
     if (!verifyWebhookSignature(req.rawBody, req.get('x-razorpay-signature'), secret)) return res.sendStatus(401);
     if (req.body?.entity !== 'event' || req.body.account_id !== account) return res.sendStatus(403);
     const event = req.body;
@@ -64,6 +59,7 @@ function createRegionalCaptureWebhook({ env = process.env, connect = createClien
     if (capture && (payment?.entity !== 'payment' || payment.status !== 'captured' || payment.captured !== true ||
         !paymentId.test(payment.id || '') || !orderId.test(payment.order_id || '') ||
         !['INR', 'USD'].includes(payment.currency) || !positiveMinor(payment.amount))) return res.sendStatus(400);
+    if (capture && scopedInr && !matchesScopedInrAmount(payment.currency, payment.amount)) return res.sendStatus(200);
 
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);
@@ -75,7 +71,7 @@ function createRegionalCaptureWebhook({ env = process.env, connect = createClien
         p_payment_created_epoch: positiveMinor(payment.created_at) ? payment.created_at : null,
         p_event_created_epoch: positiveMinor(event.created_at) ? event.created_at : null
       }) : await recordAdjustment(event, kind, {
-        db, evidence, gateway: () => createGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET })
+        db, evidence, scopedInr, gateway: () => createGateway({ keyId: env.RAZORPAY_KEY_ID, keySecret: env.RAZORPAY_KEY_SECRET })
       });
       if (!result.error && ['recorded', 'already_recorded', 'unmatched'].includes(result.data)) return res.sendStatus(200);
       if (!result.error && result.data === 'invalid_event') return res.sendStatus(400);
