@@ -40,7 +40,7 @@ async function setupInrMandate({ brandId, userId, requestId, reviewId }, { db, g
       !(Date.parse(setup.dispatchBefore) > now())) return { status: 'setup_unconfirmed' };
 
   const matchesSchedule = remote => remote?.entity === 'subscription' && subscriptionId.test(remote.id || '') &&
-    remote.plan_id === providerPlanId && remote.quantity === 1 && remote.paid_count === 0 &&
+    remote.plan_id === providerPlanId && remote.quantity === 1 && remote.total_count === 12 && remote.paid_count === 0 &&
     remote.status === 'created' && remote.has_scheduled_changes === false &&
     remote.notes?.teviq_workspace_id === brandId && remote.notes?.teviq_mandate_setup_request_id === requestId &&
     remote.created_at === setupAt && remote.start_at === startAt && remote.expire_by === expireBy;
@@ -51,9 +51,10 @@ async function setupInrMandate({ brandId, userId, requestId, reviewId }, { db, g
     // A transport failure leaves this claim recover-only. Never send another create.
     remote = await gateway.createInrMandateSetup({ providerPlanId, brandId, requestId, startAt, expireBy });
   } else {
-    if (!subscriptionId.test(setup.providerSubscriptionId || '')) return { status: 'setup_unconfirmed' };
-    remote = await gateway.get(setup.providerSubscriptionId);
-    if (remote?.id !== setup.providerSubscriptionId) return { status: 'setup_unconfirmed' };
+    const existingId = setup.providerSubscriptionId ?? await gateway.recoverInrMandateSetupId({ providerPlanId, brandId, requestId });
+    if (!subscriptionId.test(existingId || '')) return { status: 'setup_unconfirmed' };
+    remote = await gateway.get(existingId);
+    if (remote?.id !== existingId) return { status: 'setup_unconfirmed' };
   }
   if (!matchesSchedule(remote)) return { status: 'setup_unconfirmed' };
 
