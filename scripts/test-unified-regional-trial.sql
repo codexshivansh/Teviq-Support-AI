@@ -174,6 +174,14 @@ begin
     )->>'receiptState' is distinct from 'receipt_conflict'
   then raise exception 'Same provider receipt settled a second operation'; end if;
 
+  update teviq_billing_private.regional_paid_mandate_reviews set withdrawn_at=clock_timestamp() where id=review_id;
+  if teviq_billing_private.begin_regional_website_funded_call(
+      brand,ops[3],decode(repeat('03',32),'hex'),model,100,1000000
+    )->>'status' is distinct from 'trial_unavailable'
+    or teviq_billing_private.read_regional_website_cached_reply(brand,ops[1],first_fp)->>'state' is distinct from 'unavailable'
+  then raise exception 'Withdrawn mandate review admitted work or delivered cached content'; end if;
+  update teviq_billing_private.regional_paid_mandate_reviews set withdrawn_at=null where id=review_id;
+
   update teviq_billing_private.regional_trials set suspended_at=clock_timestamp() where id=trial.id;
   if teviq_billing_private.begin_regional_website_funded_call(
       brand,ops[3],decode(repeat('03',32),'hex'),model,100,1000000

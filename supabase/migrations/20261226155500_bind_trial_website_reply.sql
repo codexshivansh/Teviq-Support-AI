@@ -141,8 +141,10 @@ begin
   if not found or trial.suspended_at is not null or clock_timestamp() not between trial.starts_at and trial.expires_at
     or public.resolve_reviewed_workspace_billing_market(p_brand,trial.owner_id) is null
     or (trial.source='mandate' and not exists (
-      select from teviq_billing_private.regional_paid_mandates mandate where mandate.provider_subscription_id=trial.provider_subscription_id
-        and not mandate.review_required and mandate.revoked_at is null
+      select from teviq_billing_private.regional_paid_mandates mandate
+      join teviq_billing_private.regional_paid_mandate_reviews review on review.id=mandate.reviewed_setup_id
+      where mandate.provider_subscription_id=trial.provider_subscription_id and review.id=trial.reviewed_setup_id
+        and not mandate.review_required and mandate.revoked_at is null and review.withdrawn_at is null
     ))
     or exists (select from teviq_billing_private.regional_paid_cycles where provider_subscription_id=trial.provider_subscription_id)
   then return null; end if;
