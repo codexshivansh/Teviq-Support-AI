@@ -8,7 +8,8 @@ create table teviq_billing_private.qa_trial_delegations (
   review_reference text not null check (length(btrim(review_reference)) between 3 and 200),
   granted_at timestamptz not null,
   expires_at timestamptz not null check (expires_at>granted_at and expires_at<=granted_at+interval '2 hours'),
-  revoked_at timestamptz
+  revoked_at timestamptz,
+  unique (brand_id,review_reference)
 );
 
 create table teviq_billing_private.qa_trial_delegation_audit (
@@ -48,6 +49,14 @@ begin
     for share of owner,contract;
   if not found then return null; end if;
   issued_at:=clock_timestamp();
+  -- An ambiguous response can recover the same grant but never extend it.
+  select id into delegation from teviq_billing_private.qa_trial_delegations
+    where brand_id=workspace and review_reference=btrim(p_reference);
+  if found then
+    return (select id from teviq_billing_private.qa_trial_delegations
+      where id=delegation and grantor_id=p_grantor and delegate_id=p_delegate
+        and revoked_at is null and expires_at>issued_at);
+  end if;
   if exists(select from teviq_billing_private.qa_trial_delegations
       where brand_id=workspace and revoked_at is null and expires_at>issued_at)
   then return null; end if;

@@ -113,7 +113,8 @@ async function main() {
     assert.equal(await issue("admin","verified-owner"),null);
     const qaScope=await issue("admin","qa-owner");
     assert.match(qaScope,/^[0-9a-f-]{36}$/);
-    assert.equal(await issue("admin","qa-owner"),null);
+    assert.equal(await issue("admin","qa-owner"),qaScope);
+    assert.equal(await scalar("select public.issue_qa_trial_delegation('admin','qa-owner','Second concurrent review') result"),null);
     assert.equal(await scalar(`select extract(epoch from expires_at-granted_at)=5400 result
       from teviq_billing_private.qa_trial_delegations where id=$1`,[qaScope]),true);
     const qaAction=(actor,action,{trial=null,end=null,tokens=null,cost=null,oldTokens=null,oldCost=null}={})=>scalar(
@@ -137,6 +138,7 @@ async function main() {
     assert.equal(await scalar("select count(*)::int result from public.platform_team_workspace_scopes where user_id='qa-owner'"),0);
     assert.equal(await scalar("select public.revoke_qa_trial_delegation('admin',$1) result",[qaScope]),true);
     assert.equal(await qaAction("qa-owner","read"),null);
+    assert.equal(await issue("admin","qa-owner"),null);
     await db.exec(`insert into teviq_billing_private.qa_trial_delegations
       (id,brand_id,grantor_id,delegate_id,review_reference,granted_at,expires_at)
       values (gen_random_uuid(), 'teviq-billing-qa-5b5960340dba','admin','qa-owner','Expiry fixture',
