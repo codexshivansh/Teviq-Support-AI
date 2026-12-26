@@ -1,5 +1,5 @@
--- Give verified active Point 7 cycles room for paid, carried and prepaid credits.
--- Replaces only the private safety lookup. No stored terms or limits change.
+-- New Point 7 contracts use funded and provider-wide limits.
+-- Preserve any explicitly configured workspace safety row and historical terms.
 create or replace function teviq_billing_private.resolve_regional_paid_daily_safety(
   p_brand text,p_currency text,p_contract uuid,p_paid_payment text
 ) returns jsonb language plpgsql volatile set search_path='' as $$
@@ -8,8 +8,8 @@ declare
   mandate teviq_billing_private.regional_paid_mandates%rowtype;
   cycle teviq_billing_private.regional_paid_cycles%rowtype;
   safety public.ai_trial_limits%rowtype;
-  max_calls integer := 30;
-  max_tokens integer := 30000;
+  max_calls integer;
+  max_tokens integer;
   plan_expires_at timestamptz;
   observed_at timestamptz;
 begin
@@ -71,17 +71,13 @@ begin
   if cycle.period_start>observed_at or cycle.provider_paid_at>observed_at
     or observed_at>=least(plan_expires_at,cycle.period_end+interval '48 hours')
   then return null; end if;
-  -- Only an active signed cycle receives paid headroom. Preserve the
-  -- smaller grace ceiling and all independently configured stricter limits.
-  -- Provider-wide capacity, wallet caps, and funded admission stay separate.
-  if observed_at < cycle.period_end then
-    max_tokens := 100000;
-  end if;
+  -- Null means no fixed customer daily quota. Funded admission callers
+  -- still enforce shared provider capacity and the workspace funding policy.
   if safety.brand_id is not null then
     if safety.starts_at is null or safety.starts_at>cycle.period_start or safety.ends_at is distinct from cycle.period_end
     then return null; end if;
-    max_calls := least(max_calls,safety.max_calls_per_day);
-    max_tokens := least(max_tokens,safety.max_tokens_per_day);
+    max_calls := safety.max_calls_per_day;
+    max_tokens := safety.max_tokens_per_day;
   end if;
 
   return jsonb_build_object(

@@ -107,10 +107,9 @@ begin
   then raise exception 'verified carry was invisible to paid admission: %',billing; end if;
   safety := teviq_billing_private.resolve_regional_paid_daily_safety(
     brand,'INR',(billing->>'contractRequestId')::uuid,payment);
-  if (safety->>'maxTokensPerDay',safety->>'maxCallsPerDay') is distinct from ('100000','30')
-    or (safety->>'maxTokensPerDay')::bigint * 28 < 2500000
+  if safety is null or (safety->>'maxTokensPerDay') is not null or (safety->>'maxCallsPerDay') is not null
     or teviq_billing_private.resolve_regional_paid_daily_safety(brand,'USD',(billing->>'contractRequestId')::uuid,payment) is not null
-  then raise exception 'Active paid headroom, call limit or currency guard did not match: %', safety; end if;
+  then raise exception 'A fixed quota was applied to signed paid access or currency isolation failed: %', safety; end if;
   insert into public.ai_trial_limits
     (brand_id,enabled,access_mode,no_cap,starts_at,ends_at,max_calls_per_day,max_tokens_per_day)
     values (brand,true,'paid',false,cycle.period_start,cycle.period_end,12,45000);
