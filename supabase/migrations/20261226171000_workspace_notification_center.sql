@@ -49,7 +49,7 @@ begin
   if public.workspace_team_role(p_actor, p_brand) is distinct from 'owner' then return null; end if;
   if p_before is not null then
     select occurred_at into anchor_at from teviq_billing_private.workspace_notifications
-      where brand_id = p_brand and id = p_before;
+      where brand_id = p_brand and id = p_before and occurred_at <= statement_timestamp();
     if not found then return null; end if;
   end if;
 
@@ -59,7 +59,7 @@ begin
         exists (select from teviq_billing_private.workspace_notification_reads r
           where r.notification_id = n.id and r.actor_id = p_actor) as was_read
       from teviq_billing_private.workspace_notifications n
-      where n.brand_id = p_brand and (p_before is null or (n.occurred_at, n.id) < (anchor_at, p_before))
+      where n.brand_id = p_brand and n.occurred_at <= statement_timestamp() and (p_before is null or (n.occurred_at, n.id) < (anchor_at, p_before))
       order by n.occurred_at desc, n.id desc
       limit 21
     ), visible as (
@@ -71,7 +71,7 @@ begin
         'creditTokens', credit_tokens, 'totalTokens', total_tokens
       ) order by occurred_at desc, id desc) from visible), '[]'::jsonb),
       'unread', (select count(*) from teviq_billing_private.workspace_notifications n
-        where n.brand_id = p_brand and not exists (
+        where n.brand_id = p_brand and n.occurred_at <= statement_timestamp() and not exists (
           select from teviq_billing_private.workspace_notification_reads r
           where r.notification_id = n.id and r.actor_id = p_actor)),
       'next', case when (select count(*) from page) = 21
@@ -89,13 +89,13 @@ begin
   if not found or public.workspace_team_role(p_actor, p_brand) is distinct from 'owner' then return false; end if;
   if p_read is null or (p_id is null and not p_read) then return false; end if;
   if p_id is not null and not exists (
-    select from teviq_billing_private.workspace_notifications where brand_id = p_brand and id = p_id
+    select from teviq_billing_private.workspace_notifications where brand_id = p_brand and id = p_id and occurred_at <= statement_timestamp()
   ) then return false; end if;
 
   if p_read then
     insert into teviq_billing_private.workspace_notification_reads (notification_id, actor_id)
       select id, p_actor from teviq_billing_private.workspace_notifications
-      where brand_id = p_brand and (p_id is null or id = p_id)
+      where brand_id = p_brand and occurred_at <= statement_timestamp() and (p_id is null or id = p_id)
     on conflict do nothing;
   else
     delete from teviq_billing_private.workspace_notification_reads

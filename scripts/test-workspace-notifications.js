@@ -47,6 +47,7 @@ const { PGlite } = require('@electric-sql/pglite');
       select teviq_billing_private.emit_workspace_notification('alpha','trial_credits_carried','charge-a',now(),312345,1312345);
       select teviq_billing_private.emit_workspace_notification('alpha','trial_credits_carried','charge-a',now(),1,1000001);
       select teviq_billing_private.emit_workspace_notification('beta','trial_activated','trial-b',now());
+      select teviq_billing_private.emit_workspace_notification('alpha','trial_expired','trial-a',now()+interval '1 hour');
     `);
     const query = async (sql, args = []) => (await db.query(sql, args)).rows[0].result;
     const read = (brand, actor, before = null) => query('select public.read_workspace_notification_center($1,$2,$3) as result', [brand, actor, before]);
@@ -66,6 +67,12 @@ const { PGlite } = require('@electric-sql/pglite');
     assert.equal(await mark('alpha', 'owner-a', carried.id, false), true);
     assert.equal((await read('alpha', 'owner-a')).unread, 9);
     assert.equal(await mark('alpha', 'owner-a', null), true);
+    const scheduledUnread = await query(`select not exists (
+      select from teviq_billing_private.workspace_notification_reads r
+      join teviq_billing_private.workspace_notifications n on n.id=r.notification_id
+      where n.kind='trial_expired'
+    ) as result`);
+    assert.equal(scheduledUnread, true);
     assert.equal((await read('alpha', 'owner-a')).unread, 0);
     assert.equal((await read('beta', 'owner-b')).unread, 1);
     await db.exec(`
