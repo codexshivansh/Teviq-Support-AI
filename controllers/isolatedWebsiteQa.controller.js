@@ -8,7 +8,7 @@ const isoDay = /^\d{4}-\d{2}-\d{2}$/;
 const dayValue = value => typeof value === 'string' && isoDay.test(value) &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString().startsWith(value) ? Date.parse(value) : null;
 
-function createIsolatedWebsiteQaRouter({ env = process.env, process = processMessage, connect = websiteQaRpc,
+function createIsolatedWebsiteQaRouter({ env = process.env, handleMessage = processMessage, connect = websiteQaRpc,
   authenticate = requireClerkAuth } = {}) {
   const router = require('express').Router();
   const defineScope = (req, res, next) => {
@@ -37,7 +37,7 @@ function createIsolatedWebsiteQaRouter({ env = process.env, process = processMes
       if (!['started', 'recover_only'].includes(claim?.state) || !uuid.test(claim.id ?? '')) return res.sendStatus(403);
       const operationId = claim.id;
       if (claim.state === 'started') {
-        const result = await process({ brandId: proof.brandId, message: proof.message, customerId: lane.customerId,
+        const result = await handleMessage({ brandId: proof.brandId, message: proof.message, customerId: lane.customerId,
           channel: 'widget', replyOperationId: operationId, regionalWebsiteQa: lane });
         if (result?.source !== 'groq' || !lane.proof || result.reply !== lane.proof.reply) return res.sendStatus(503);
         const published = await lane.call('publish_isolated_website_qa_reply', operationId, {

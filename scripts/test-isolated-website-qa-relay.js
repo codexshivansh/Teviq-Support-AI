@@ -22,6 +22,7 @@ function sign(raw) {
 }
 
 async function main() {
+  assert.doesNotThrow(() => createIsolatedWebsiteQaRouter());
   process.env.WIDGET_SESSION_SECRET = 'test widget key only and not the issuer key';
   const request = { version: 1, issuerId: 'teviq-website-qa-issuer', keyId: 'key-qa', brandId,
     installationId: env.QA_WEBSITE_RELAY_INSTALLATION_ID, revision: 1, origin,
@@ -76,7 +77,7 @@ async function main() {
       assert.equal(name, 'read_isolated_website_qa_reply');
       return cache;
     },
-    process: async ({ regionalWebsiteQa }) => {
+    handleMessage: async ({ regionalWebsiteQa }) => {
       const proof = await runWebsiteQaGroq({ lane: regionalWebsiteQa, operation: { id: operationId }, model,
         reservedTokens: 1400, globalDailyMax: 100000, completionLimit: 1024, isIncompleteReply: () => false }, async () => {
         modelCalls += 1;
