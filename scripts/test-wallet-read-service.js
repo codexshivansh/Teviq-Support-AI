@@ -3,7 +3,8 @@ const wallet=require('../services/walletRead.service');
 
 const snapshot={
  mode:'active',graceEndsAt:null,prepaidUsageEligible:true,
- cycle:{includedRemaining:'750'},
+ cycle:{id:'cycle',kind:'paid',startAt:'2026-12-01',endAt:'2027-01-01',includedAllowance:'1000',
+  includedUsed:'200',includedReserved:'50',includedRemaining:'750'},
  balance:{availableSubpaise:'9007199254740993',reservedSubpaise:'1000'},
  spendingCaps:{dailyCapSubpaise:'0',cycleCapSubpaise:null,businessTimezone:'Asia/Kolkata'},
  spendingCapacity:{dailyRemainingSubpaise:'0',cycleRemainingSubpaise:null,dailyResetAt:'2026-12-20T18:30:00+00:00'},
@@ -39,7 +40,9 @@ function fixture({scope=owner,team=false,payload=snapshot,failure=null,role='own
  delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
  const legacy=fixture();
  const state=await wallet.summary(owner,legacy);
- assert.deepEqual(state,{...snapshot,manualRechargeAvailable:true,prepaidRateSubpaisePerMillion:'199000000'});
+ assert.deepEqual(state,{...snapshot,cycle:{id:'cycle',kind:'paid',startAt:'2026-12-01',endAt:'2027-01-01',
+   allowanceCredits:'1',consumedCredits:'0.2',reservedCredits:'0.05',availableCredits:'0.75'},
+   manualRechargeAvailable:true,prepaidRateSubpaisePerThousandCredits:'199000000'});
  assert.deepEqual(legacy.calls,['read_wallet_summary_snapshot']);
  const missing=fixture({payload:null});
  await assert.rejects(wallet.summary(owner,missing),/subscription_not_found/);

@@ -255,6 +255,11 @@ function regionalCreditOffersPreview(env) {
     const { version, name, amountMinor, currency, interval, monthlyCredits, channels } = subscription;
     return {
       market, version, name, amountMinor, currency, interval, monthlyCredits, channels,
+      trial: {
+        requiresAutopay: true, authorizationWindowHours: 6, maximumAccessHours: 72,
+        minimumAccessHours: market === 'india' ? 66 : 72,
+        firstChargeAfterSetupHours: market === 'india' ? 72 : 78
+      },
       recharge: { version: recharge.version, priceQuantity: recharge.priceQuantity, amountMinor: recharge.amountMinor }
     };
   });

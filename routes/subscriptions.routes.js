@@ -1,3 +1,4 @@
+const {formatCustomerCredits}=require('../services/customerCreditPresentation');
 const router=require('express').Router();
 const {createClient}=require('@supabase/supabase-js');
 const rateLimit=require('express-rate-limit');
@@ -332,7 +333,9 @@ router.get('/:brandId/regional-prepaid-balance', regionalPrepaidOwner, async (re
     regionalPrepaidTokenFields.slice(1).reduce((sum,field)=>sum+BigInt(data[field]),0n)!==BigInt(data.postedTokens)){
    throw new Error('invalid_regional_prepaid_balance');
   }
-  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[field,data[field]]));
+  const amounts=Object.fromEntries(regionalPrepaidTokenFields.map(field=>[
+   field.replace(/Tokens$/, 'Credits'),formatCustomerCredits(data[field])
+  ]));
   const checkout=currency==='INR'?scopedInrPrepaidCheckoutCapability(owner.brandId,env):null;
   return res.json({balance:{contractRequestId,currency,commercialVersion,usagePriceVersion,...amounts},...(checkout?{checkout}:{})});
  }catch(error){
@@ -342,13 +345,13 @@ router.get('/:brandId/regional-prepaid-balance', regionalPrepaidOwner, async (re
 });
 router.use((req,res,next)=>{if(!service.enabled())return res.status(503).json({message:'Subscription checkout is not available.'});if(!req.auth?.userId||req.auth.sessionType==='demo')return res.sendStatus(403);next();});
 router.use(rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false}));
-router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT}));
+router.get('/plans',(req,res)=>res.json({plans:require('../services/billingCatalog.service').customerPlans,consentVersion:service.CONSENT}));
 router.use('/:brandId',requireWorkspacePermission('billing.owner'));
 router.get('/:brandId/plans',ownerBillingRead(async({db},owner)=>{
  const targeted=creditSubscriptionTargeted(owner.brandId);
  const existing=targeted?await service.result(readOwnerSubscription(db,owner,'*')):null;
  if(!targeted||(existing&&existing.plan_version!==creditSubscriptionPlan.id)){
-  return {plans:require('../services/billingCatalog.service').plans,consentVersion:service.CONSENT};
+  return {plans:require('../services/billingCatalog.service').customerPlans,consentVersion:service.CONSENT};
  }
  const offer=creditTrialOffer(owner.brandId);
  if(!offer)return {plans:[],consentVersion:null,checkoutAvailability:'unavailable'};

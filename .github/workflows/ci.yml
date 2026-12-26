@@ -21,6 +21,7 @@ jobs:
       - run: npm run test:team
       - run: node scripts/test-workspace-notifications.js
       - run: node scripts/test-platform-trial-controls-sql.js
+      - run: node scripts/test-qa-trial-delegation-route.js
       - run: npm run test:chat-resource-bounds
       - run: npm run test:response-integrity
       - run: npm run test:whatsapp-webhook-security
@@ -36,6 +37,7 @@ jobs:
       - run: npm run test:channel-review-access
       - run: npm run test:retrieval-regression
       - run: npm run test:widget-session-security
+      - run: node scripts/test-isolated-website-qa-relay.js
       - run: npm run test:brand-sales-scope
       - run: npm run test:groq-only
       - run: npm run test:ai-trial

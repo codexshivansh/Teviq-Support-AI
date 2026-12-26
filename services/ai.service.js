@@ -1,4 +1,5 @@
 const { REPLY_TONES } = require("./assistantSettings");
+const { runWebsiteQaGroq } = require("./regionalWebsiteQa.service");
 const GROQ_MODEL = process.env.GROQ_MODEL || "openai/gpt-oss-20b";
 const { getEscalationContact } = require("./escalation.service");
 const { reserveAiCall, finishAiCall, getAiCallBudget } = require("./aiUsage.service");
@@ -225,6 +226,13 @@ async function callGroq(prompt, { brandId, channel = "widget", operation } = {})
         }
       }
     );
+  }
+
+  if (operation?.regionalWebsiteQa) {
+    const completionLimit = 1024;
+    const { reservedTokens, globalMaxTokens } = getAiCallBudget(prompt, completionLimit);
+    return runWebsiteQaGroq({ operation, lane: operation.regionalWebsiteQa, model: GROQ_MODEL,
+      reservedTokens, globalDailyMax: globalMaxTokens, completionLimit, isIncompleteReply }, sendCompletion);
   }
 
   const route = await readRegionalMetaRoute(brandId);

@@ -3,10 +3,17 @@ const { analytics, dates } = require('../services/walletAnalytics.service');
 
 const query = { brandId: 'wallet-a', userId: 'owner-a', from: '2026-12-06', to: '2026-12-07' };
 const report = {
+  estimatedProviderCost: 'private',
   from: query.from, to: query.to, totalTokens: '120', completedRequests: 1, pendingRequests: 0,
   funding: { includedTokens: '50', prepaidTokens: '70', unclassifiedTokens: '0', creditSpentSubpaise: '9007199254740993' },
   channels: { widget: '0', whatsapp: '120', instagram: '0', unattributed: '0' },
   daily: [{ day: query.from, tokens: '120' }]
+};
+const customerReport = {
+  from: query.from, to: query.to, consumedCredits: '0.12',
+  funding: { includedCredits: '0.05', prepaidCredits: '0.07', unclassifiedCredits: '0', creditSpentSubpaise: '9007199254740993' },
+  channels: { widget: '0', whatsapp: '0.12', instagram: '0', unattributed: '0' },
+  daily: [{ day: query.from, credits: '0.12' }]
 };
 
 function fixture({ teamScope = false, payload = report, failure = null } = {}) {
@@ -35,7 +42,7 @@ function fixture({ teamScope = false, payload = report, failure = null } = {}) {
   assert.throws(() => dates('2026-01-01', '2026-05-01'), /invalid_date_range/);
   await assert.rejects(analytics({ ...query, to: '2026-12-05' }, legacy), /invalid_date_range/);
   assert.deepEqual(legacy.calls, []);
-  assert.deepEqual(await analytics(query, legacy), report);
+  assert.deepEqual(await analytics(query, legacy), customerReport);
   assert.deepEqual(legacy.calls, ['read_wallet_usage_analytics']);
   await assert.rejects(analytics(query, fixture({ payload: null })), /subscription_not_found/);
   const error = new Error('inconsistent_funded_usage');
@@ -43,7 +50,7 @@ function fixture({ teamScope = false, payload = report, failure = null } = {}) {
 
   process.env.WORKSPACE_TEAM_STAGING_ENABLED = 'true';
   const team = fixture({ teamScope: true });
-  assert.deepEqual(await analytics(query, team), report);
+  assert.deepEqual(await analytics(query, team), customerReport);
   assert.deepEqual(team.calls, ['read_wallet_usage_analytics', 'workspace_team_role']);
   console.log('PASS wallet analytics RPC parameters, legacy and Team scope, exact amounts, range and failure propagation');
 })().catch(error => { console.error(error); process.exitCode = 1; });

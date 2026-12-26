@@ -3,7 +3,7 @@ const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
 const { isWorkspaceTeamMode, requireWorkspacePermission } = require('../middleware/workspacePermission.middleware');
 const { requireClerkAuth } = require('../middleware/clerkAuth.middleware');
-const { plans } = require('../services/billingCatalog.service');
+const { plans, customerPlans } = require('../services/billingCatalog.service');
 const { creditSubscriptionPlan, creditTrialOffer, regionalCreditOffersPreview } = require('../services/creditBillingCatalog.service');
 const { FULL_TRIAL_MS, AUTHORIZATION_WINDOW_MS } = require('../services/subscriptionBilling.service');
 const { verifyCapturedPayment } = require('../services/billingVerification.service');
@@ -36,7 +36,7 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
       if (req.query.offer === regionalOfferPreviewId) {
         const offers = regionalCreditOffersPreview(process.env);
         if (!offers) return res.status(503).json({ error: 'credit_offer_unavailable' });
-        return res.json({ preview: regionalOfferPreviewId, checkoutAvailable: false, offers, trial });
+        return res.json({ preview: regionalOfferPreviewId, checkoutAvailable: false, offers });
       }
       if (req.query.offer !== creditSubscriptionPlan.id) return res.sendStatus(404);
       const offer = creditTrialOffer(process.env.CREDIT_SUBSCRIPTION_TEST_BRAND);
@@ -46,7 +46,7 @@ function createCheckoutRouter({ getDb, getGateway, authenticate = requireClerkAu
         version, name, amountMinor, currency, interval, monthlyCredits, channels, trialDays, trial
       } });
     }
-    res.json({ plans });
+    res.json({ plans: customerPlans });
   });
 
   router.post('/create-order', authenticate, requireCheckoutOwner, async (req, res) => {

@@ -5,29 +5,27 @@ const { asyncHandler } = require('../middleware/asyncHandler');
 const { getUserPublicMetadata } = require('../services/clerkMetadata.service');
 const { getAiUsageSummary, getSharedAiUsageSummary, saveTrialLimit, meteringEnabled } = require('../services/aiUsage.service');
 
+const { customerAiUsage, formatCustomerCredits } = require('../services/customerCreditPresentation');
+
 const router = express.Router();
 
 router.get('/:brandId', requireWorkspacePermission('analytics.read'), asyncHandler(async (req, res) => {
+  res.set('Cache-Control', 'private, no-store');
   if (req.auth?.sessionType === 'demo') return res.status(403).json({ error: 'brand_access_denied' });
-  if (!meteringEnabled()) return res.json({ meteringEnabled: false, trial: null });
+  if (!meteringEnabled()) return res.json({ meteringEnabled: false });
   const { brandId } = req.params;
   const teamMode = isWorkspaceTeamMode();
   const usage = teamMode
     ? await getSharedAiUsageSummary(brandId, req.auth.userId)
     : await getAiUsageSummary(brandId);
   if (usage === null) return res.status(403).json({ error: 'workspace_access_denied' });
-  if (!teamMode) {
-    res.set('Cache-Control', 'private, no-store');
-    if (res.locals.isTeviqAdmin) return res.json(usage);
-  }
-  const { day, calls, tokens, remainingCalls, remainingTokens, trial } = usage;
-  return res.json({
-    day, meteringEnabled: true, calls, tokens, remainingCalls, remainingTokens,
-    trial: trial ? {
-      enabled: trial.enabled, no_cap: trial.no_cap, access_mode: trial.access_mode,
-      max_calls_per_day: trial.max_calls_per_day, max_tokens_per_day: trial.max_tokens_per_day
-    } : null
-  });
+  if (teamMode) return res.json(customerAiUsage(usage));
+  if (res.locals.isTeviqAdmin) return res.json(usage);
+  return res.json(customerAiUsage({
+    day: usage.day,
+    creditsConsumed: formatCustomerCredits(usage.settledTokens),
+    trial: usage.trial
+  }));
 }));
 
 router.put('/:brandId', (req, res, next) => {
