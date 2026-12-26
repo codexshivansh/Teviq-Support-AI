@@ -955,6 +955,22 @@ test('regional mandate consent is scoped to the current owner and cannot open pr
     body: JSON.stringify({ requestId: terms.reviewId, reviewId: terms.reviewId })
   });
   assert.equal(setupDisabled.status, 404);
+
+  // Selecting the fresh, verified synthetic fixture does not give both QA
+  // workspaces or a similarly named unreviewed fixture checkout access.
+  const priorQa = scopedBrand;
+  const nextQa = 'teviq-billing-qa-7c1dd417ec11';
+  scopedBrand = nextQa;
+  process.env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND = nextQa;
+  const nextAccessUrl = accessUrl.replace(priorQa, nextQa);
+  assert.equal((await fetch(nextAccessUrl, { headers: { 'x-test-user': owner } })).status, 200);
+  assert.equal((await fetch(accessUrl, { headers: { 'x-test-user': owner } })).status, 503);
+  const unreviewed = 'teviq-billing-qa-000000000001';
+  process.env.REGIONAL_CREDIT_CONTRACT_TEST_BRAND = unreviewed;
+  assert.equal((await fetch(nextAccessUrl.replace(nextQa, unreviewed), {
+    headers: { 'x-test-user': owner }
+  })).status, 503);
+
 });
 
 test('INR setup is default-off, binds exact provider timestamps, and never recreates an uncertain attempt', async t => {
