@@ -196,7 +196,11 @@ const gateway = {
       trial: { requiresAutopay: true, accessHours: 72, authorizationWindowHours: 6, firstChargeAfterSetupHours: 78 }
     } });
     assert.equal((await fetch(`${offerUrl}&offer=${offerId}`)).status, 404);
-    assert.deepEqual(await (await fetch(`${base}/checkout-plans`)).json(), { plans });
+    const publicCatalog = await (await fetch(`${base}/checkout-plans`)).json();
+    assert.deepEqual(publicCatalog.plans, plans.map(({ id, name, amount_paise, currency, duration_days, features, included_tokens_per_paid_cycle }) => ({
+      id, name, amount_paise, currency, duration_days, features, includedCredits: included_tokens_per_paid_cycle / 1000
+    })));
+    assert.ok(publicCatalog.plans.every(plan => !('max_calls_per_day' in plan) && !('max_tokens_per_day' in plan)));
     const regionalPreview = 'regional-credit-preview-v1';
     const regionalUrl = `${base}/checkout-plans?offer=${regionalPreview}`;
     delete process.env.REGIONAL_CREDIT_OFFER_PREVIEW_TEST_ENABLED;
@@ -206,16 +210,18 @@ const gateway = {
     response = await fetch(`${regionalUrl}&currency=XXX&workspace=unknown`);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('cache-control'), 'no-store');
+    const trial = { requiresAutopay: true, authorizationWindowHours: 6, maximumAccessHours: 72 };
     const common = { name: 'Teviq', interval: 'month', monthlyCredits: 1000, channels: ['widget', 'whatsapp', 'instagram'] };
     assert.deepEqual(await response.json(), {
       preview: regionalPreview, checkoutAvailable: false,
       offers: [
         { ...common, market: 'india', version: 'credit-subscription-inr-v2', amountMinor: 99900, currency: 'INR',
+          trial: { ...trial, minimumAccessHours: 66, firstChargeAfterSetupHours: 72 },
           recharge: { version: 'credit-recharge-inr-v2', priceQuantity: 1000, amountMinor: 20000 } },
         { ...common, market: 'international', version: 'credit-subscription-usd-v1', amountMinor: 1999, currency: 'USD',
+          trial: { ...trial, minimumAccessHours: 72, firstChargeAfterSetupHours: 78 },
           recharge: { version: 'credit-recharge-usd-v1', priceQuantity: 1000, amountMinor: 399 } }
-      ],
-      trial: { requiresAutopay: true, accessHours: 72, authorizationWindowHours: 6, firstChargeAfterSetupHours: 78 }
+      ]
     });
     assert.equal((await fetch(offerUrl)).status, 503);
     assert.equal((await fetch(`${regionalUrl}&offer=${regionalPreview}`)).status, 404);
