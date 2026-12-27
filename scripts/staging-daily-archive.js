@@ -4,7 +4,7 @@ const { spawn, spawnSync } = require('node:child_process');
 const {
   constants, createCipheriv, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID
 } = require('node:crypto');
-const { createReadStream, createWriteStream } = require('node:fs');
+const { constants: fileFlags, createReadStream, createWriteStream } = require('node:fs');
 const { access, mkdtemp, open, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
@@ -43,6 +43,7 @@ function settings(env) {
   const byteLimit = Number(env.TEVIQ_BACKUP_MAX_BYTES);
   if (!/^[a-f0-9]{32}$/.test(account) || !/^teviq-staging-backups(?:-[a-z0-9-]{1,35})?$/.test(targetBucket)
     || !['default', 'eu', 'fedramp'].includes(jurisdiction) || !env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY
+    || !env.AWS_SESSION_TOKEN
     || !Number.isSafeInteger(byteLimit) || byteLimit < 1024 || byteLimit > 5_000_000_000) {
     throw new Error('Missing or invalid scoped R2 destination or reviewed backup byte ceiling.');
   }
@@ -59,12 +60,12 @@ function settings(env) {
     storageApiKey: env.TEVIQ_BACKUP_STORAGE_API_KEY, storageToken: env.TEVIQ_BACKUP_STORAGE_TOKEN,
     awsEnv: {
       PATH: env.PATH, AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
-      ...(env.AWS_SESSION_TOKEN ? { AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN } : {}),
+      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
       AWS_EC2_METADATA_DISABLED: 'true', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
       AWS_REQUEST_CHECKSUM_CALCULATION: 'WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION: 'WHEN_REQUIRED'
     },
     endpoint: `https://${account}${jurisdiction === 'default' ? '' : '.' + jurisdiction}.r2.cloudflarestorage.com`,
-    targetBucket, publicKey, byteLimit
+    targetBucket, publicKey, byteLimit, receiptPath: env.TEVIQ_BACKUP_EXISTING_RECEIPT_PATH
   };
 }
 
@@ -172,15 +173,50 @@ function existingArchive(config, key) {
   return { size: ContentLength, digest: Metadata.sha256 };
 }
 
+async function requireMatchingReceipt(path, scope, previous) {
+  if (!path) throw new Error('An archive already exists without an independent completion receipt.');
+  if (!previous) throw new Error('The recorded archive is missing from the approved destination.');
+
+  let receipt;
+  try {
+    const file = await open(path, fileFlags.O_RDONLY | fileFlags.O_NOFOLLOW | fileFlags.O_NONBLOCK);
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || (info.mode & 0o077) !== 0 || info.size > 4096) {
+        throw new Error('Receipt is not a protected regular file.');
+      }
+      const data = Buffer.alloc(4097);
+      const { bytesRead } = await file.read(data, 0, data.length, 0);
+      if (bytesRead !== info.size) throw new Error('Receipt size changed during read.');
+      receipt = JSON.parse(data.subarray(0, bytesRead));
+    } finally {
+      await file.close();
+    }
+  } catch {
+    throw new Error('Could not read a protected independent completion receipt.');
+  }
+
+  if (receipt?.status !== 'archived' || receipt.date !== scope.date || receipt.key !== scope.key ||
+    receipt.bucket !== scope.bucket || receipt.endpoint !== scope.endpoint ||
+    receipt.bytes !== previous.size || receipt.sha256 !== previous.digest) {
+    throw new Error('Existing archive does not match the independent completion receipt.');
+  }
+}
+
 async function archive(env = process.env, { request = fetch } = {}) {
   const config = settings(env);
   if (!config) return { status: 'disabled' };
   await access(config.db.PGSSLROOTCERT);
   const capturedAt = new Date().toISOString();
-  const runId = randomUUID();
-  const remoteKey = prefix + capturedAt.slice(0, 10) + '.tar';
+  const date = capturedAt.slice(0, 10);
+  const remoteKey = prefix + date + '.tar';
+  const scope = { date, key: remoteKey, bucket: config.targetBucket, endpoint: config.endpoint };
   const previous = existingArchive(config, remoteKey);
-  if (previous) return { status: 'already_archived', date: capturedAt.slice(0, 10), bytes: previous.size };
+  if (previous || config.receiptPath) {
+    await requireMatchingReceipt(config.receiptPath, scope, previous);
+    return { status: 'already_archived', ...scope, bytes: previous.size, sha256: previous.digest };
+  }
+  const runId = randomUUID();
   const directory = await mkdtemp(join(tmpdir(), 'teviq-staging-archive-'));
   const key = randomBytes(32);
 
@@ -226,7 +262,7 @@ async function archive(env = process.env, { request = fetch } = {}) {
       if (result.status !== 0) throw new Error('Archive upload did not complete. Verify destination before retrying.');
       throw new Error('Uploaded archive readback did not match.');
     }
-    return { status: 'archived', date: capturedAt.slice(0, 10), bytes: size, uploadCount: originals.length,
+    return { status: 'archived', ...scope, bytes: size, uploadCount: originals.length,
       migrations: before.migrations, sha256: digest };
   } finally {
     key.fill(0);
