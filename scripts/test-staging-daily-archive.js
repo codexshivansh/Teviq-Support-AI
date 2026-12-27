@@ -27,6 +27,7 @@ function decode(bytes, key, runId, name) {
     const pem = publicKey.export({ format: 'pem', type: 'spki' }).toString();
     const testArchive = join(dir, 'remote.tar');
     const testInfo = join(dir, 'remote.json');
+    const completionReceipt = join(dir, 'independent-receipt.json');
     const putResponse = join(dir, 'put-response');
     const privateKeyPath = join(dir, 'offline-private.pem');
     await writeFile(privateKeyPath, privateKey.export({ format: 'pem', type: 'pkcs8' }), { mode: 0o600 });
@@ -59,6 +60,7 @@ function decode(bytes, key, runId, name) {
       const arg = name => process.argv[process.argv.indexOf(name) + 1];
       assert.match(arg('--key'), /^isolated-staging\\/\\d{4}-\\d{2}-\\d{2}\\.tar$/);
       assert.equal(process.env.PGPASSWORD, undefined);
+      assert.equal(process.env.AWS_SESSION_TOKEN, 'fixture-exact-key-session');
       if (process.argv.includes('head-object')) {
         if (!fs.existsSync(info)) {
           console.error('HeadObject failed (404)');
@@ -92,7 +94,8 @@ function decode(bytes, key, runId, name) {
       TEVIQ_BACKUP_SUPABASE_CA: ca, TEVIQ_BACKUP_STORAGE_API_KEY: 'fixture-api-key',
       TEVIQ_BACKUP_STORAGE_TOKEN: 'fixture-read-only-token', TEVIQ_BACKUP_PUBLIC_KEY_PEM: pem,
       TEVIQ_BACKUP_R2_ACCOUNT: 'a'.repeat(32), TEVIQ_BACKUP_R2_BUCKET: 'teviq-staging-backups-fixture',
-      TEVIQ_BACKUP_MAX_BYTES: '100000', AWS_ACCESS_KEY_ID: 'fixture-key', AWS_SECRET_ACCESS_KEY: 'fixture-secret'
+      TEVIQ_BACKUP_MAX_BYTES: '100000', AWS_ACCESS_KEY_ID: 'fixture-key', AWS_SECRET_ACCESS_KEY: 'fixture-secret',
+      AWS_SESSION_TOKEN: 'fixture-exact-key-session'
     };
 
     assert.deepEqual(await archive({}), { status: 'disabled' });
@@ -100,6 +103,7 @@ function decode(bytes, key, runId, name) {
     assert.throws(() => settings({ ...env, TEVIQ_ARCHIVE_DESTINATION_REVIEWED: 'false' }), /approved archive destination/);
     assert.throws(() => settings({ ...env, DATABASE_URL: 'postgresql://postgres:x@production.example.test/postgres' }), /isolated staging project/);
     assert.throws(() => settings({ ...env, TEVIQ_BACKUP_R2_BUCKET: 'teviq-production-backups' }), /scoped R2 destination/);
+    assert.throws(() => settings({ ...env, AWS_SESSION_TOKEN: '' }), /scoped R2 destination/);
     assert.throws(() => settings({ ...env, TEVIQ_BACKUP_MAX_BYTES: '0' }), /reviewed backup byte ceiling/);
 
     let gets = 0;
@@ -115,7 +119,29 @@ function decode(bytes, key, runId, name) {
     assert.equal(result.status, 'archived');
     assert.equal(result.uploadCount, 1);
     assert.equal(result.migrations, 292);
-    assert.equal((await archive(env, { request })).status, 'already_archived');
+    await assert.rejects(archive(env, { request }), /without an independent completion receipt/);
+    const withReceipt = { ...env, TEVIQ_BACKUP_EXISTING_RECEIPT_PATH: completionReceipt };
+    for (const change of [
+      { sha256: '0'.repeat(64) }, { bytes: result.bytes + 1 }, { date: '2026-01-01' },
+      { bucket: 'different-staging-bucket' }, { endpoint: 'https://different-account.example' },
+      { key: 'isolated-staging/2000-01-01.tar' }, { status: 'already_archived' }
+    ]) {
+      await writeFile(completionReceipt, JSON.stringify({ ...result, ...change }), { mode: 0o600 });
+      await assert.rejects(archive(withReceipt, { request }), /does not match the independent completion receipt/);
+    }
+    await writeFile(completionReceipt, JSON.stringify(result), { mode: 0o600 });
+    const receiptLink = join(dir, 'receipt-link.json');
+    await symlink(completionReceipt, receiptLink);
+    await assert.rejects(archive({ ...env, TEVIQ_BACKUP_EXISTING_RECEIPT_PATH: receiptLink }, { request }),
+      /Could not read a protected independent completion receipt/);
+    const publicReceipt = join(dir, 'public-receipt.json');
+    await writeFile(publicReceipt, JSON.stringify(result), { mode: 0o644 });
+    await assert.rejects(archive({ ...env, TEVIQ_BACKUP_EXISTING_RECEIPT_PATH: publicReceipt }, { request }),
+      /Could not read a protected independent completion receipt/);
+    assert.deepEqual(await archive(withReceipt, { request }), {
+      status: 'already_archived', date: result.date, key: result.key, bucket: result.bucket,
+      endpoint: result.endpoint, bytes: result.bytes, sha256: result.sha256
+    });
     assert.equal(gets, 1);
     const keyOnUpload = JSON.parse(await readFile(testInfo, 'utf8')).Key;
     const { rules } = require('../docs/INDIA_STAGING_R2_LIFECYCLE.json');
@@ -187,6 +213,7 @@ function decode(bytes, key, runId, name) {
 
     await rm(testArchive);
     await rm(testInfo);
+    await assert.rejects(archive(withReceipt, { request }), /recorded archive is missing/);
     await writeFile(putResponse, 'stored');
     const recovered = await archive(env, { request });
     const stored = await readFile(testArchive);
