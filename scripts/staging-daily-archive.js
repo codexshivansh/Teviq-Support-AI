@@ -5,7 +5,7 @@ const {
   constants, createCipheriv, createHash, createPublicKey, publicEncrypt, randomBytes, randomUUID
 } = require('node:crypto');
 const { constants: fileFlags, createReadStream, createWriteStream } = require('node:fs');
-const { access, mkdtemp, open, rm, stat, writeFile } = require('node:fs/promises');
+const { access, chmod, constants: fsFlags, copyFile, mkdtemp, open, rm, stat, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { Readable, Transform } = require('node:stream');
@@ -27,25 +27,42 @@ select json_build_object(
     from storage.objects where bucket_id='knowledge-documents')
 );`;
 
-function settings(env) {
+function destination(env, stage) {
   if (env.TEVIQ_STAGING_ARCHIVE_ENABLED !== 'true') return null;
   if (env.NODE_ENV !== 'staging' || env.TEVIQ_ARCHIVE_DESTINATION_REVIEWED !== 'true') {
     throw new Error('The isolated source and approved archive destination are required.');
-  }
-  const db = stagingConnection(env);
-  if (!env.TEVIQ_BACKUP_SUPABASE_CA || !env.TEVIQ_BACKUP_STORAGE_API_KEY
-    || !env.TEVIQ_BACKUP_STORAGE_TOKEN || !env.TEVIQ_BACKUP_PUBLIC_KEY_PEM) {
-    throw new Error('Missing scoped source credentials, certificate or archive public key.');
   }
   const account = env.TEVIQ_BACKUP_R2_ACCOUNT || '';
   const targetBucket = env.TEVIQ_BACKUP_R2_BUCKET || '';
   const jurisdiction = env.TEVIQ_BACKUP_R2_JURISDICTION || 'default';
   const byteLimit = Number(env.TEVIQ_BACKUP_MAX_BYTES);
+  const deadline = env.TEVIQ_BACKUP_DEADLINE_MS ? Number(env.TEVIQ_BACKUP_DEADLINE_MS) : null;
   if (!/^[a-f0-9]{32}$/.test(account) || !/^teviq-staging-backups(?:-[a-z0-9-]{1,35})?$/.test(targetBucket)
-    || !['default', 'eu', 'fedramp'].includes(jurisdiction) || !env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY
-    || !env.AWS_SESSION_TOKEN
-    || !Number.isSafeInteger(byteLimit) || byteLimit < 1024 || byteLimit > 5_000_000_000) {
+    || !['default', 'eu', 'fedramp'].includes(jurisdiction) || (stage !== 'prepare' &&
+      (!env.AWS_ACCESS_KEY_ID || !env.AWS_SECRET_ACCESS_KEY || !env.AWS_SESSION_TOKEN))
+    || !Number.isSafeInteger(byteLimit) || byteLimit < 1024 || byteLimit > 5_000_000_000
+    || (deadline !== null && !Number.isSafeInteger(deadline))) {
     throw new Error('Missing or invalid scoped R2 destination or reviewed backup byte ceiling.');
+  }
+  return {
+    awsEnv: stage === 'prepare' ? undefined : {
+      PATH: env.PATH, AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
+      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN, AWS_MAX_ATTEMPTS: '1',
+      AWS_EC2_METADATA_DISABLED: 'true', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
+      AWS_REQUEST_CHECKSUM_CALCULATION: 'WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION: 'WHEN_REQUIRED'
+    },
+    endpoint: `https://${account}${jurisdiction === 'default' ? '' : '.' + jurisdiction}.r2.cloudflarestorage.com`,
+    targetBucket, byteLimit, deadline, receiptPath: env.TEVIQ_BACKUP_EXISTING_RECEIPT_PATH
+  };
+}
+
+function settings(env, stage) {
+  const target = destination(env, stage);
+  if (!target) return null;
+  const db = stagingConnection(env);
+  if (!env.TEVIQ_BACKUP_SUPABASE_CA || !env.TEVIQ_BACKUP_STORAGE_API_KEY
+    || !env.TEVIQ_BACKUP_STORAGE_TOKEN || !env.TEVIQ_BACKUP_PUBLIC_KEY_PEM) {
+    throw new Error('Missing scoped source credentials, certificate or archive public key.');
   }
   const publicKey = createPublicKey(env.TEVIQ_BACKUP_PUBLIC_KEY_PEM);
   if (publicKey.asymmetricKeyType !== 'rsa' || publicKey.asymmetricKeyDetails.modulusLength < 3072
@@ -54,18 +71,12 @@ function settings(env) {
   }
 
   return {
+    ...target,
     db: { ...db, PATH: env.PATH, PGSSLMODE: 'verify-full', PGSSLROOTCERT: env.TEVIQ_BACKUP_SUPABASE_CA,
       PGOPTIONS: '-c default_transaction_read_only=on' },
     origin: new URL(env.SUPABASE_URL).origin,
     storageApiKey: env.TEVIQ_BACKUP_STORAGE_API_KEY, storageToken: env.TEVIQ_BACKUP_STORAGE_TOKEN,
-    awsEnv: {
-      PATH: env.PATH, AWS_ACCESS_KEY_ID: env.AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY: env.AWS_SECRET_ACCESS_KEY,
-      AWS_SESSION_TOKEN: env.AWS_SESSION_TOKEN,
-      AWS_EC2_METADATA_DISABLED: 'true', AWS_CONFIG_FILE: '/dev/null', AWS_SHARED_CREDENTIALS_FILE: '/dev/null',
-      AWS_REQUEST_CHECKSUM_CALCULATION: 'WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION: 'WHEN_REQUIRED'
-    },
-    endpoint: `https://${account}${jurisdiction === 'default' ? '' : '.' + jurisdiction}.r2.cloudflarestorage.com`,
-    targetBucket, publicKey, byteLimit, receiptPath: env.TEVIQ_BACKUP_EXISTING_RECEIPT_PATH
+    publicKey
   };
 }
 
@@ -73,8 +84,15 @@ function cli(command, args, options) {
   return spawnSync(command, args, { encoding: 'utf8', timeout: 45_000, maxBuffer: 16 * 1024 * 1024, ...options });
 }
 
+function timeLeft(config, cap) {
+  const remaining = config.deadline === null ? cap : Math.min(cap, config.deadline - Date.now());
+  if (remaining <= 0) throw new Error('The approved backup access window expired.');
+  return remaining;
+}
+
 function inventory(config) {
-  const result = cli('psql', ['-XqwAt', '-v', 'ON_ERROR_STOP=1', '-c', inventoryQuery], { env: config.db });
+  const result = cli('psql', ['-XqwAt', '-v', 'ON_ERROR_STOP=1', '-c', inventoryQuery],
+    { env: config.db, timeout: timeLeft(config, 45_000) });
   if (result.status !== 0) throw new Error('Could not verify the isolated Storage inventory.');
   let inv;
   try { inv = JSON.parse(result.stdout); }
@@ -122,7 +140,7 @@ async function encryptStream(source, destination, key, runId, name, byteLimit) {
 async function dumpDatabase(config, dest, key, runId, byteLimit) {
   const child = spawn('pg_dump', ['--format=custom', '--no-owner', '--no-acl', '--lock-wait-timeout=5s',
     '--schema=public', '--schema=teviq_billing_private', '--schema=supabase_migrations'], {
-    env: config.db, timeout: 900_000, stdio: ['ignore', 'pipe', 'ignore']
+    env: config.db, timeout: timeLeft(config, 900_000), killSignal: 'SIGKILL', stdio: ['ignore', 'pipe', 'ignore']
   });
   const finished = new Promise((resolve) => {
     child.once('error', () => resolve(false));
@@ -143,7 +161,7 @@ async function captureObject(config, obj, target, key, runId, name, request) {
   const path = obj.name.split('/').map(encodeURIComponent).join('/');
   const response = await request(`${config.origin}/storage/v1/object/authenticated/${bucket}/${path}`, {
     headers: { Authorization: 'Bearer ' + config.storageToken, apikey: config.storageApiKey },
-    signal: AbortSignal.timeout(120_000), redirect: 'error'
+    signal: AbortSignal.timeout(timeLeft(config, 120_000)), redirect: 'error'
   });
   if (!response.ok || !response.body) throw new Error('An original upload could not be read.');
   const etag = response.headers.get('etag');
@@ -158,7 +176,7 @@ async function captureObject(config, obj, target, key, runId, name, request) {
 function r2(config, command, key, args = []) {
   return cli('aws', ['--no-cli-pager', '--output', 'json', '--region', 'auto', '--endpoint-url', config.endpoint,
     's3api', command, '--bucket', config.targetBucket, '--key', key, ...args],
-  { env: config.awsEnv, timeout: 180_000 });
+  { env: config.awsEnv, timeout: timeLeft(config, 180_000) });
 }
 
 function existingArchive(config, key) {
@@ -203,15 +221,15 @@ async function requireMatchingReceipt(path, scope, previous) {
   }
 }
 
-async function archive(env = process.env, { request = fetch } = {}) {
-  const config = settings(env);
+async function archive(env = process.env, { request = fetch, prepareDirectory } = {}) {
+  const config = settings(env, prepareDirectory ? 'prepare' : undefined);
   if (!config) return { status: 'disabled' };
   await access(config.db.PGSSLROOTCERT);
   const capturedAt = new Date().toISOString();
   const date = capturedAt.slice(0, 10);
   const remoteKey = prefix + date + '.tar';
   const scope = { date, key: remoteKey, bucket: config.targetBucket, endpoint: config.endpoint };
-  const previous = existingArchive(config, remoteKey);
+  const previous = prepareDirectory ? null : existingArchive(config, remoteKey);
   if (previous || config.receiptPath) {
     await requireMatchingReceipt(config.receiptPath, scope, previous);
     return { status: 'already_archived', ...scope, bytes: previous.size, sha256: previous.digest };
@@ -254,19 +272,98 @@ async function archive(env = process.env, { request = fetch } = {}) {
     const md5 = createHash('md5'); // R2 verifies the transport checksum. Entries use authenticated AES-GCM.
     for await (const chunk of createReadStream(bundle)) { sha.update(chunk); md5.update(chunk); }
     const digest = sha.digest('hex');
-    const result = r2(config, 'put-object', remoteKey, ['--if-none-match', '*', '--storage-class', 'STANDARD',
-      '--body', bundle, '--content-type', 'application/x-tar', '--content-md5', md5.digest('base64'),
-      '--metadata', `format=${format},sha256=${digest}`]);
-    const uploaded = existingArchive(config, remoteKey);
-    if (uploaded?.size !== size || uploaded.digest !== digest) {
-      if (result.status !== 0) throw new Error('Archive upload did not complete. Verify destination before retrying.');
-      throw new Error('Uploaded archive readback did not match.');
+    const evidence = { ...scope, bytes: size, uploadCount: originals.length, migrations: before.migrations, sha256: digest };
+    if (prepareDirectory) {
+      await copyFile(bundle, join(prepareDirectory, 'archive.tar'), fsFlags.COPYFILE_EXCL);
+      await chmod(join(prepareDirectory, 'archive.tar'), 0o600);
+      await writeFile(join(prepareDirectory, 'prepared.json'), JSON.stringify(evidence), { mode: 0o600, flag: 'wx' });
+      return { status: 'prepared_locally', ...evidence };
     }
-    return { status: 'archived', ...scope, bytes: size, uploadCount: originals.length,
-      migrations: before.migrations, sha256: digest };
+    return upload(config, bundle, evidence, md5.digest('base64'));
   } finally {
     key.fill(0);
     await rm(directory, { recursive: true, force: true });
+  }
+}
+
+function upload(config, bundle, evidence, md5) {
+  const result = r2(config, 'put-object', evidence.key, ['--if-none-match', '*', '--storage-class', 'STANDARD',
+    '--body', bundle, '--content-type', 'application/x-tar', '--content-md5', md5,
+    '--metadata', `format=${format},sha256=${evidence.sha256}`]);
+  const uploaded = existingArchive(config, evidence.key);
+  if (uploaded?.size !== evidence.bytes || uploaded.digest !== evidence.sha256) {
+    if (result.status !== 0) throw new Error('Archive upload did not complete. Verify destination before retrying.');
+    throw new Error('Uploaded archive readback did not match.');
+  }
+  return { date: evidence.date, key: evidence.key, bucket: evidence.bucket, endpoint: evidence.endpoint,
+    bytes: evidence.bytes, sha256: evidence.sha256, uploadCount: evidence.uploadCount,
+    migrations: evidence.migrations, status: 'archived' };
+}
+
+async function uploadPrepared(env, directory, evidence) {
+  const config = destination(env, 'upload');
+  const date = new Date().toISOString().slice(0, 10);
+  if (!config || evidence.date !== date || evidence.key !== prefix + date + '.tar'
+    || evidence.bucket !== config.targetBucket || evidence.endpoint !== config.endpoint
+    || !Number.isSafeInteger(evidence.bytes) || evidence.bytes < 1 || evidence.bytes > config.byteLimit
+    || !/^[a-f0-9]{64}$/.test(evidence.sha256)) throw new Error('Prepared archive approval does not match the run.');
+  const pinned = await mkdtemp(join(tmpdir(), 'teviq-staging-upload-'));
+  try {
+    const bytes = await readPrivateFile(join(directory, 'archive.tar'), config.byteLimit);
+    if (bytes.length !== evidence.bytes || createHash('sha256').update(bytes).digest('hex') !== evidence.sha256) {
+      throw new Error('Prepared archive changed since review.');
+    }
+    const file = join(pinned, 'archive.tar');
+    await writeFile(file, bytes, { mode: 0o600, flag: 'wx' });
+    if (existingArchive(config, evidence.key)) throw new Error('Archive key already exists. Reconcile without retrying.');
+    return upload(config, file, evidence, createHash('md5').update(bytes).digest('base64'));
+  } finally {
+    await rm(pinned, { recursive: true, force: true });
+  }
+}
+
+async function downloadArchive(env, directory, evidence) {
+  const config = destination(env, 'download');
+  if (!config || evidence.bucket !== config.targetBucket || evidence.endpoint !== config.endpoint
+    || !/^\d{4}-\d{2}-\d{2}$/.test(evidence.date) || evidence.key !== prefix + evidence.date + '.tar'
+    || !Number.isSafeInteger(evidence.bytes) || evidence.bytes < 1 || evidence.bytes > config.byteLimit
+    || !/^[a-f0-9]{64}$/.test(evidence.sha256)) throw new Error('Unreviewed restore receipt.');
+  const local = join(directory, 'downloaded.tar');
+  const handle = await open(local, 'wx', 0o600);
+  await handle.close();
+  try {
+    const object = existingArchive(config, evidence.key);
+    if (object?.size !== evidence.bytes || object.digest !== evidence.sha256) throw new Error('Remote receipt mismatch.');
+    if (r2(config, 'get-object', evidence.key, [local]).status !== 0) throw new Error('Could not download the archive.');
+    const bytes = await readPrivateFile(local, config.byteLimit);
+    if (bytes.length !== evidence.bytes || createHash('sha256').update(bytes).digest('hex') !== evidence.sha256) {
+      throw new Error('Downloaded archive differs from the independent receipt.');
+    }
+    return { status: 'downloaded_verified', archive: local, bytes: evidence.bytes, sha256: evidence.sha256 };
+  } catch (error) {
+    await rm(local);
+    throw error;
+  }
+}
+
+async function readPrivateFile(path, maxBytes) {
+  const handle = await open(path, fileFlags.O_RDONLY | fileFlags.O_NOFOLLOW | fileFlags.O_NONBLOCK);
+  try {
+    const info = await handle.stat();
+    if (!info.isFile() || info.uid !== process.getuid() || (info.mode & 0o077) || info.size > maxBytes) {
+      throw new Error('Unsafe local archive input.');
+    }
+    const bytes = Buffer.alloc(info.size);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error('Local archive input changed.');
+      offset += bytesRead;
+    }
+    if ((await handle.stat()).size !== bytes.length) throw new Error('Local archive input changed.');
+    return bytes;
+  } finally {
+    await handle.close();
   }
 }
 
@@ -277,4 +374,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { archive, authenticatedData, encryptStream, settings };
+module.exports = { archive, authenticatedData, encryptStream, settings, uploadPrepared, downloadArchive, readPrivateFile };

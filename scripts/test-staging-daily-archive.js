@@ -6,7 +6,7 @@ const { constants, createDecipheriv, createHash, generateKeyPairSync, privateDec
 const { mkdtemp, readFile, rm, symlink, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
-const { archive, authenticatedData, settings } = require('./staging-daily-archive');
+const { archive, authenticatedData, settings, uploadPrepared, downloadArchive } = require('./staging-daily-archive');
 const { verifyArchive } = require('./verify-staging-daily-archive');
 
 const fixtureOrigin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
@@ -67,6 +67,8 @@ function decode(bytes, key, runId, name) {
           process.exit(1);
         }
         process.stdout.write(fs.readFileSync(info));
+      } else if (process.argv.includes('get-object')) {
+        fs.copyFileSync(path, process.argv.at(-1));
       } else {
         assert(process.argv.includes('put-object'));
         assert.equal(arg('--if-none-match'), '*');
@@ -239,6 +241,24 @@ function decode(bytes, key, runId, name) {
     await assert.rejects(() => archive({ ...env, TEVIQ_BACKUP_MAX_BYTES: '1024' }, { request }),
       /Encrypted archive exceeds/);
     await assert.rejects(() => readFile(testArchive), (error) => error.code === 'ENOENT');
+    const staged = await mkdtemp(join(dir, 'supervised-'));
+    const prepared = await archive({ ...env, AWS_ACCESS_KEY_ID: '', AWS_SECRET_ACCESS_KEY: '', AWS_SESSION_TOKEN: '' },
+      { prepareDirectory: staged, request });
+    assert.equal(prepared.status, 'prepared_locally');
+    await assert.rejects(() => readFile(testArchive), { code: 'ENOENT' });
+    await assert.rejects(uploadPrepared(env, staged, { ...prepared, sha256: '0'.repeat(64) }), /changed since review/);
+    const approvedUpload = await uploadPrepared(env, staged, prepared);
+    assert.equal(approvedUpload.status, 'archived');
+    const restoreDir = await mkdtemp(join(dir, 'restore-'));
+    const restored = await downloadArchive(env, restoreDir, approvedUpload);
+    assert.equal(restored.status, 'downloaded_verified');
+    const extracted = join(restoreDir, 'authenticated');
+    assert.equal((await verifyArchive({ ...approvedUpload, archive: restored.archive, privateKey: privateKeyPath,
+      restoreDirectory: extracted })).status,
+      'verified');
+    assert.equal(await readFile(join(extracted, 'database.dump'), 'utf8'), dump);
+    assert.equal(await readFile(join(extracted, 'original-0'), 'utf8'), original);
+    await assert.rejects(uploadPrepared(env, staged, prepared), /already exists/);
     console.log('Staging archive verified for scoped capture, immutable upload recovery, retention, and offline integrity.');
   } finally {
     await rm(dir, { recursive: true, force: true });
