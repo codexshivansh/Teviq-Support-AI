@@ -93,7 +93,7 @@ async function beginOauth({ brandId, clerkUserId, returnPath }) {
 async function parseProviderResponse(response, operation) {
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = new Error(body?.error_message || body?.error?.message || `Instagram ${operation} failed.`);
+    const error = new Error(`Instagram ${operation} failed.`);
     error.statusCode = response.status >= 500 ? 502 : 400;
     error.code = `instagram_${operation.replace(/\s+/g, "_")}_failed`;
     throw error;

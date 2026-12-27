@@ -47,6 +47,7 @@ require.cache[credentialsPath] = {
 };
 
 let requestCount = 0;
+let refreshFailure = false;
 global.fetch = async (input) => {
   requestCount += 1;
   const url = new URL(String(input));
@@ -54,6 +55,7 @@ global.fetch = async (input) => {
   assert.equal(url.pathname, "/refresh_access_token");
   assert.equal(url.searchParams.get("grant_type"), "ig_refresh_token");
   assert.equal(url.searchParams.get("access_token"), "plain:cipher-old");
+  if (refreshFailure) return new Response(JSON.stringify({ error: { message: "synthetic private refresh detail" } }), { status: 400 });
   return new Response(JSON.stringify({ access_token: "refreshed-token", expires_in: 5184000 }), { status: 200 });
 };
 
@@ -66,6 +68,18 @@ async function run() {
   assert.equal(updates.get("refresh-me").status, "active");
   assert.equal(updates.get("expired").status, "error");
   assert.equal(updates.has("too-new"), false);
+  const originalError = console.error;
+  const logs = [];
+  refreshFailure = true;
+  console.error = (...fields) => logs.push(fields);
+  try {
+    const failed = await refreshExpiringTokens({ now, withinDays: 7 });
+    assert.deepEqual(failed, { checked: 3, refreshed: 0, skippedTooNew: 1, expired: 1, failed: 1 });
+    assert.deepEqual(updates.get("refresh-me"), { last_token_refresh_error: "Instagram token refresh failed." });
+    assert.deepEqual(logs, [["[instagram-token-refresh] Refresh failed."]]);
+  } finally {
+    console.error = originalError;
+  }
   console.log("Instagram token refresh tests passed: refresh, 24-hour minimum age, and expired-token reconnect status.");
 }
 

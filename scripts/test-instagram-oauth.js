@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const { beginOauth, completeOauth, isInstagramOauthConfigured, REQUIRED_SCOPES } =
   require("../integrations/instagram/instagramOAuth.service");
 const { oauthCallback } = require("../controllers/instagram.controller");
+const { getConnectionByBrandId } = require("../integrations/instagram/instagramConnection.store");
 
 process.env.INSTAGRAM_APP_ID = "test-app-id";
 process.env.INSTAGRAM_APP_SECRET = "test-app-secret";
@@ -15,6 +16,8 @@ const originalFetch = global.fetch;
 let savedState;
 let savedConnection;
 let exchanges = 0;
+let rejectedExchange = false;
+let storageFailure = false;
 const responses = [
   { access_token: "short-lived-token", user_id: "ig-user-789" },
   { access_token: "long-lived-token", expires_in: 5184000 },
@@ -41,6 +44,9 @@ global.fetch = async (input, options = {}) => {
     exchanges += 1;
     assert.equal(options.method, "POST");
     assert.equal(new URLSearchParams(options.body).get("code"), "test-code");
+    if (rejectedExchange) {
+      return Response.json({ error: { message: "synthetic private OAuth detail" } }, { status: 400 });
+    }
     return new Response(JSON.stringify(responses.shift()), { status: 200 });
   }
   if (url.hostname === "graph.instagram.com" && url.pathname === "/access_token") {
@@ -52,6 +58,9 @@ global.fetch = async (input, options = {}) => {
     return new Response(JSON.stringify(responses.shift()), { status: 200 });
   }
   if (url.hostname === "supabase.example.test" && url.pathname.endsWith("/instagram_connections")) {
+    if (storageFailure) {
+      return Response.json({ message: "synthetic private storage detail", code: "synthetic private storage code" }, { status: 400 });
+    }
     savedConnection = JSON.parse(options.body);
     return new Response(JSON.stringify([savedConnection]), { status: 201 });
   }
@@ -133,6 +142,35 @@ async function run() {
     assert.notEqual(savedConnection.access_token_encrypted, "long-lived-token");
     assert.ok(savedConnection.token_expires_at);
     assert.deepEqual(savedConnection.scopes, REQUIRED_SCOPES);
+    storageFailure = true;
+    await assert.rejects(getConnectionByBrandId("teviq"), {
+      message: "The Instagram connection could not be accessed.", code: "instagram_storage_error", statusCode: 400
+    });
+    storageFailure = false;
+
+    const nextQuery = async () => {
+      const started = await beginOauth({ brandId: "teviq", clerkUserId: "user-1" });
+      return { state: new URL(started.authorizationUrl).searchParams.get("state"), code: "test-code" };
+    };
+    rejectedExchange = true;
+    const expectedProviderError = { message: "Instagram code exchange failed.", code: "instagram_code_exchange_failed" };
+    await assert.rejects(completeOauth(await nextQuery()), expectedProviderError);
+    const originalError = console.error;
+    const logs = [];
+    console.error = (...fields) => logs.push(fields);
+    try {
+      await oauthCallback({ query: await nextQuery() }, {
+        redirect(status, location) {
+          assert.equal(status, 303);
+          assert.equal(new URL(location).searchParams.get("code"), expectedProviderError.code);
+        }
+      });
+      assert.deepEqual(logs, [["[instagram-oauth] Callback failed."]]);
+    } finally {
+      console.error = originalError;
+      rejectedExchange = false;
+    }
+    const exchangesBeforeOwnerCheck = exchanges;
     process.env.NODE_ENV = "test";
     process.env.WORKSPACE_TEAM_STAGING_ENABLED = "true";
     process.env.SUPABASE_URL = "http://127.0.0.1:54321";
@@ -140,7 +178,7 @@ async function run() {
     await assert.rejects(completeOauth({
       state: new URL(restarted.authorizationUrl).searchParams.get("state"), code: "other-code"
     }), error => error.code === "workspace_access_denied");
-    assert.equal(exchanges, 1, "A former owner must be denied before exchange.");
+    assert.equal(exchanges, exchangesBeforeOwnerCheck, "A former owner must be denied before exchange.");
     console.log("Instagram OAuth state, exchange, account identity, and encrypted persistence tests passed.");
     await verifyStagingIsolation();
   } finally {

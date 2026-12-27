@@ -21,15 +21,16 @@ async function requestTable(table, query = "", options = {}) {
       ...(options.headers || {})
     }
   });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const error = new Error("The Instagram connection could not be accessed.");
+    error.statusCode = response.status >= 500 ? 503 : response.status;
+    error.code = data?.code === "23505" ? "23505" : "instagram_storage_error";
+    throw error;
+  }
   const text = await response.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = text || null; }
-  if (!response.ok) {
-    const error = new Error(data?.message || `Instagram storage request failed with ${response.status}.`);
-    error.statusCode = response.status >= 500 ? 503 : response.status;
-    error.code = data?.code || "instagram_storage_error";
-    throw error;
-  }
   return data;
 }
 
