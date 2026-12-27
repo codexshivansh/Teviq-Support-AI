@@ -2,10 +2,10 @@
 
 const { spawn, execFileSync } = require('node:child_process');
 const { constants: fsConstants, createWriteStream } = require('node:fs');
-const { open, mkdtemp, rm } = require('node:fs/promises');
+const { open, mkdtemp, mkdir, rm, writeFile } = require('node:fs/promises');
 const { constants, createDecipheriv, createHash, privateDecrypt } = require('node:crypto');
 const { tmpdir } = require('node:os');
-const { join } = require('node:path');
+const { isAbsolute, join } = require('node:path');
 const { Transform } = require('node:stream');
 const { pipeline } = require('node:stream/promises');
 const { parseArgs } = require('node:util');
@@ -131,7 +131,8 @@ async function decryptEntry(file, name, key, runId, limit, capture = false) {
       catch { throw new Error('Could not authenticate encrypted archive entry.'); }
       measure(final);
       const result = { bytes, sha256: hash.digest('hex') };
-      if (capture) result.value = parseObject(chunks, 'manifest');
+      if (capture === 'bytes') result.value = Buffer.concat(chunks);
+      else if (capture) result.value = parseObject(chunks, 'manifest');
       return result;
     } finally {
       for (const chunk of chunks) chunk.fill(0);
@@ -173,7 +174,7 @@ function expectedEntries(manifest, header, names, bytes, date, now) {
   return entries;
 }
 
-async function verifyArchive({ archive, privateKey, sha256, bytes, date }, now = Date.now()) {
+async function verifyArchive({ archive, privateKey, sha256, bytes, date, restoreDirectory }, now = Date.now()) {
   const day = Date.parse(date);
   if (!archive || !privateKey || !hashPattern.test(sha256 || '') || !Number.isSafeInteger(bytes) || bytes < 1
     || bytes > 5_000_000_000 || !/^\d{4}-\d{2}-\d{2}$/.test(date || '') || !Number.isFinite(day)
@@ -183,7 +184,13 @@ async function verifyArchive({ archive, privateKey, sha256, bytes, date }, now =
   const directory = await mkdtemp(join(tmpdir(), 'teviq-offline-verify-'));
   const file = join(directory, 'pinned.tar');
   let key;
+  const plain = [];
+  let restoreCreated = false;
+  let restoreComplete = false;
   try {
+    if (restoreDirectory && (!isAbsolute(restoreDirectory) || bytes > 16 * 1024 * 1024)) {
+      throw new Error('A supervised restore needs an absolute disposable path and an archive at most 16 MiB.');
+    }
     await pinArchive(archive, file, bytes, sha256);
     const names = listArchive(file);
     const header = await consumeEntry(file, 'format.json', readHeader);
@@ -211,11 +218,27 @@ async function verifyArchive({ archive, privateKey, sha256, bytes, date }, now =
     const { value: manifest } = await decryptEntry(file, 'manifest.enc', key, header.runId, 32 * 1024 * 1024, true);
     const entries = expectedEntries(manifest, header, names, bytes, date, now);
     for (const entry of entries) {
-      const actual = await decryptEntry(file, entry.name, key, header.runId, entry.bytes);
+      const actual = await decryptEntry(file, entry.name, key, header.runId, entry.bytes,
+        restoreDirectory ? 'bytes' : false);
+      if (restoreDirectory) plain.push(actual.value);
       if (actual.bytes !== entry.bytes || actual.sha256 !== entry.hash) throw new Error('An authenticated entry did not match its manifest.');
+    }
+    if (restoreDirectory) {
+      await mkdir(restoreDirectory, { mode: 0o700 });
+      restoreCreated = true;
+      for (const [index, contents] of plain.entries()) {
+        await writeFile(join(restoreDirectory, index === 0 ? 'database.dump' : `original-${index - 1}`),
+          contents, { mode: 0o600, flag: 'wx' });
+      }
+      await writeFile(join(restoreDirectory, 'inventory.json'), JSON.stringify({
+        migrations: manifest.migrations, originals: manifest.originals
+      }), { mode: 0o600, flag: 'wx' });
+      restoreComplete = true;
     }
     return { status: 'verified', date, bytes, sha256, migrations: manifest.migrations, uploadCount: manifest.originals.length };
   } finally {
+    for (const contents of plain) contents.fill(0);
+    if (restoreCreated && !restoreComplete) await rm(restoreDirectory, { recursive: true, force: true });
     key?.fill(0);
     await rm(directory, { recursive: true, force: true });
   }
@@ -225,10 +248,11 @@ if (require.main === module) {
   (async () => {
     const { values } = parseArgs({ options: {
       archive: { type: 'string' }, 'private-key': { type: 'string' }, sha256: { type: 'string' },
-      bytes: { type: 'string' }, date: { type: 'string' }
+      bytes: { type: 'string' }, date: { type: 'string' }, 'restore-directory': { type: 'string' }
     } });
     console.log(JSON.stringify(await verifyArchive({
-      ...values, privateKey: values['private-key'], bytes: /^\d+$/.test(values.bytes || '') ? Number(values.bytes) : NaN
+      ...values, privateKey: values['private-key'], bytes: /^\d+$/.test(values.bytes || '') ? Number(values.bytes) : NaN,
+      restoreDirectory: values['restore-directory']
     })));
   })().catch(error => {
     console.error('Offline staging archive verification failed:', error.message);
