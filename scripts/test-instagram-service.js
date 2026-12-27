@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const crypto = require("node:crypto");
-const { parseInboundWebhook, parseInstagramSeenWebhook, verifyWebhookSignature } = require("../services/instagram.service");
+const { parseInboundWebhook, parseInstagramSeenWebhook, sendInstagramMessage, verifyWebhookSignature } = require("../services/instagram.service");
 
 const events = parseInboundWebhook({
   object: "instagram",
@@ -50,4 +50,25 @@ assert.equal(verifyWebhookSignature(rawBody, signature, appSecret), true);
 assert.equal(verifyWebhookSignature(rawBody, signature, "wrong-secret"), false);
 assert.equal(verifyWebhookSignature(null, signature, appSecret), false);
 
-console.log("Instagram service parser and signature tests passed.");
+async function verifySendPrivacy() {
+  const originalFetch = global.fetch;
+  const privateDetail = "synthetic private provider details";
+  const send = () => sendInstagramMessage({ instagramAccountId: "business-account-1",
+    to: "customer-1", text: "Example reply", accessToken: "synthetic-token" });
+  try {
+    global.fetch = async () => new Response(JSON.stringify({ error: { message: privateDetail, code: 10 } }), { status: 400 });
+    await assert.rejects(send, { message: "Instagram rejected the reply.", statusCode: 400, providerCode: 10 });
+    global.fetch = async () => new Response(JSON.stringify({ error: { message: privateDetail, code: privateDetail } }), { status: 502 });
+    await assert.rejects(send, { message: "Instagram rejected the reply.", statusCode: 502, providerCode: null });
+    global.fetch = async () => { throw new Error(privateDetail); };
+    await assert.rejects(send, { message: "Could not contact Instagram to send the reply." });
+    global.fetch = async () => Response.json({ message_id: "provider-receipt" });
+    assert.deepEqual(await send(), { message_id: "provider-receipt" });
+  } finally {
+    global.fetch = originalFetch;
+  }
+}
+
+verifySendPrivacy().then(() => {
+  console.log("Instagram service parser, signature and send privacy tests passed.");
+}).catch((error) => { console.error(error); process.exitCode = 1; });

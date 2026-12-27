@@ -11,10 +11,7 @@ async function refreshToken(accessToken) {
   const response = await fetch(url);
   const body = await response.json().catch(() => null);
   if (!response.ok || !body?.access_token || !Number.isFinite(Number(body.expires_in))) {
-    const error = new Error(body?.error?.message || "Instagram token refresh failed.");
-    error.statusCode = response.status >= 500 ? 502 : 400;
-    error.code = "instagram_token_refresh_failed";
-    throw error;
+    throw new Error("Instagram token refresh failed.");
   }
   return body;
 }
@@ -53,16 +50,12 @@ async function refreshExpiringTokens({ now = new Date(), withinDays = REFRESH_WI
         status: "active"
       });
       results.refreshed += 1;
-    } catch (error) {
+    } catch {
       results.failed += 1;
       await connectionStore.updateConnection(connection.brand_id, {
-        last_token_refresh_error: String(error.message || "Instagram token refresh failed.").slice(0, 500)
+        last_token_refresh_error: "Instagram token refresh failed."
       }).catch(() => {});
-      console.error("[instagram-token-refresh] Refresh failed", {
-        brandId: connection.brand_id,
-        code: error.code,
-        message: error.message
-      });
+      console.error("[instagram-token-refresh] Refresh failed.");
     }
   }
 

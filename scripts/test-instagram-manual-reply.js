@@ -8,6 +8,7 @@ let loggedRows = [];
 let lastInboundAt = new Date(Date.now() - 60 * 60 * 1000).toISOString();
 let handoffs = [];
 let handoffAllowed = true;
+let transcriptFailure = false;
 const handoffPath = require.resolve('../services/conversationHandoff.service');
 require.cache[handoffPath] = { id: handoffPath, filename: handoffPath, loaded: true,
   exports: { setConversationHandoff: async (value, options) => {
@@ -59,7 +60,10 @@ require.cache[analyticsPath] = {
   id: analyticsPath,
   filename: analyticsPath,
   loaded: true,
-  exports: { appendChatLog: async (row) => loggedRows.push(row) }
+  exports: { appendChatLog: async (row) => {
+    if (transcriptFailure) throw new Error("synthetic private transcript detail");
+    loggedRows.push(row);
+  } }
 };
 
 global.fetch = async () => new Response(JSON.stringify([{ message: "Hi, is this available?", created_at: lastInboundAt }]), { status: 200 });
@@ -103,6 +107,18 @@ async function run() {
   assert.equal((await invoke()).statusCode, 403);
   assert.equal(sentMessages.length, sentBeforeDenial);
   delete process.env.WORKSPACE_TEAM_STAGING_ENABLED;
+
+  const originalError = console.error;
+  const logs = [];
+  transcriptFailure = true;
+  console.error = (...fields) => logs.push(fields);
+  try {
+    assert.deepEqual((await invoke()).body, { ok: true, messageId: "outbound-1" });
+    assert.deepEqual(logs, [["[instagram] Manual reply sent but transcript logging failed."]]);
+  } finally {
+    console.error = originalError;
+    transcriptFailure = false;
+  }
 
   const sendsBeforeWindowCheck = sentMessages.length;
   lastInboundAt = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
