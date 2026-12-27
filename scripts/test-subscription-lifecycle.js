@@ -2246,6 +2246,12 @@ const {btree_gist}=require('@electric-sql/pglite/contrib/btree_gist');
    await db.exec('release savepoint regional_trial_carry_fixture');
  }
  console.log('PASS verified trial carry-forward, conservative holds, expiry and separate paid funding attribution');
+ await db.exec(fs.readFileSync('supabase/migrations/20261227160855_fence_inr_funded_trial_activation_window.sql','utf8'));
+ await db.exec('savepoint funded_trial_activation_window_fixture');
+ await db.exec(inrWorkspace);
+ await db.exec('do $india_timing$'+inrTimingAssertions);
+ await db.exec('rollback to savepoint funded_trial_activation_window_fixture');
+ console.log('PASS the funded INR trial starts on activation, rolls back late access and retains its approved caps and debit');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');
