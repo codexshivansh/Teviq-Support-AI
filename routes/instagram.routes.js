@@ -28,7 +28,7 @@ router.get("/webhook", (req, res) => {
   const challenge = req.query["hub.challenge"];
   const expectedToken = process.env.INSTAGRAM_WEBHOOK_VERIFY_TOKEN;
 
-  if (!expectedToken) return res.sendStatus(503);
+  if (!expectedToken?.trim()) return res.sendStatus(503);
   if (mode === "subscribe" && token === expectedToken && challenge) {
     return res.status(200).send(String(challenge));
   }
@@ -38,7 +38,7 @@ router.get("/webhook", (req, res) => {
 router.post("/webhook", async (req, res) => {
   const appSecret = process.env.INSTAGRAM_APP_SECRET;
   const signature = req.get("x-hub-signature-256");
-  if (!appSecret) return res.sendStatus(503);
+  if (!appSecret?.trim()) return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, signature, appSecret)) return res.sendStatus(401);
 
   try {

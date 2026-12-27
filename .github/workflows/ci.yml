@@ -25,6 +25,7 @@ jobs:
       - run: npm run test:chat-resource-bounds
       - run: npm run test:response-integrity
       - run: npm run test:whatsapp-webhook-security
+      - run: node --test scripts/test-instagram-webhook-intake.js
       - run: npm run test:channel-inbox
       - run: npm run test:provider-delivery-status
       - run: npm run test:conversation-delivery-status
