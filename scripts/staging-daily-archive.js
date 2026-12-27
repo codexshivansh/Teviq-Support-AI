@@ -65,7 +65,8 @@ function settings(env) {
       AWS_REQUEST_CHECKSUM_CALCULATION: 'WHEN_REQUIRED', AWS_RESPONSE_CHECKSUM_VALIDATION: 'WHEN_REQUIRED'
     },
     endpoint: `https://${account}${jurisdiction === 'default' ? '' : '.' + jurisdiction}.r2.cloudflarestorage.com`,
-    targetBucket, publicKey, byteLimit, receiptPath: env.TEVIQ_BACKUP_EXISTING_RECEIPT_PATH
+    targetBucket, publicKey, byteLimit, receiptPath: env.TEVIQ_BACKUP_EXISTING_RECEIPT_PATH,
+    sourceRevision: env.TEVIQ_BACKUP_SOURCE_REVISION
   };
 }
 
@@ -173,7 +174,7 @@ function existingArchive(config, key) {
   return { size: ContentLength, digest: Metadata.sha256 };
 }
 
-async function requireMatchingReceipt(path, scope, previous) {
+async function requireMatchingReceipt(path, scope, previous, sourceRevision) {
   if (!path) throw new Error('An archive already exists without an independent completion receipt.');
   if (!previous) throw new Error('The recorded archive is missing from the approved destination.');
 
@@ -198,6 +199,7 @@ async function requireMatchingReceipt(path, scope, previous) {
 
   if (receipt?.status !== 'archived' || receipt.date !== scope.date || receipt.key !== scope.key ||
     receipt.bucket !== scope.bucket || receipt.endpoint !== scope.endpoint ||
+    (sourceRevision && receipt.sourceRevision !== sourceRevision) ||
     receipt.bytes !== previous.size || receipt.sha256 !== previous.digest) {
     throw new Error('Existing archive does not match the independent completion receipt.');
   }
@@ -213,7 +215,7 @@ async function archive(env = process.env, { request = fetch } = {}) {
   const scope = { date, key: remoteKey, bucket: config.targetBucket, endpoint: config.endpoint };
   const previous = existingArchive(config, remoteKey);
   if (previous || config.receiptPath) {
-    await requireMatchingReceipt(config.receiptPath, scope, previous);
+    await requireMatchingReceipt(config.receiptPath, scope, previous, config.sourceRevision);
     return { status: 'already_archived', ...scope, bytes: previous.size, sha256: previous.digest };
   }
   const runId = randomUUID();

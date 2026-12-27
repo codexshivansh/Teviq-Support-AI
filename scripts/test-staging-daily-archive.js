@@ -142,6 +142,11 @@ function decode(bytes, key, runId, name) {
       status: 'already_archived', date: result.date, key: result.key, bucket: result.bucket,
       endpoint: result.endpoint, bytes: result.bytes, sha256: result.sha256
     });
+    const sourceRevision = 'e'.repeat(40);
+    const scheduledReplay = { ...withReceipt, TEVIQ_BACKUP_SOURCE_REVISION: sourceRevision };
+    await assert.rejects(archive(scheduledReplay, { request }), /does not match the independent completion receipt/);
+    await writeFile(completionReceipt, JSON.stringify({ ...result, sourceRevision }), { mode: 0o600 });
+    assert.equal((await archive(scheduledReplay, { request })).status, 'already_archived');
     assert.equal(gets, 1);
     const keyOnUpload = JSON.parse(await readFile(testInfo, 'utf8')).Key;
     const { rules } = require('../docs/INDIA_STAGING_R2_LIFECYCLE.json');
