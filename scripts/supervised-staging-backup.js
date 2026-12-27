@@ -6,18 +6,18 @@ const { lstat, mkdir, writeFile } = require('node:fs/promises');
 const { join, isAbsolute } = require('node:path');
 const { createInterface } = require('node:readline/promises');
 const { archive, uploadPrepared, downloadArchive, readPrivateFile } = require('./staging-daily-archive');
+const { verifyArchive } = require('./verify-staging-daily-archive');
 const { stagingConnection } = require('./test-staging-team-sql');
 
 const project = 'eqhuiejxacgjmgrbubgw';
 const origin = `https://${project}.supabase.co`;
 const bucket = 'teviq-staging-backups';
 const maxBytes = 16 * 1024 * 1024;
-const account = 'teviq-supervised-backup';
 
 function keychain(service) {
-  return JSON.parse(execFileSync('/usr/bin/security',
-    ['find-generic-password', '-a', account, '-s', service, '-w'],
-    { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, timeout: 30000 }));
+  return JSON.parse(execFileSync('/usr/bin/python3',
+    [join(__dirname, 'save-staging-backup-source.py'), '--read-keychain', service],
+    { env: { PATH: '/usr/bin:/bin' }, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 65536, timeout: 30000 }));
 }
 
 function validateLifetime(issued, expires, now, day) {
@@ -97,26 +97,53 @@ function archiveEnvironment(stage, config, readSecret, now = Math.floor(Date.now
     AWS_SESSION_TOKEN: lease.sessionToken, TEVIQ_BACKUP_DEADLINE_MS: String(1000 * claims.exp) };
 }
 
+async function confirm(message, expected) {
+  const terminal = createInterface({ input: process.stdin, output: process.stdout });
+  try {
+    if (await terminal.question(message) !== expected) throw new Error('Operator did not confirm.');
+  } finally {
+    terminal.close();
+  }
+}
+
 async function main() {
-  const [stage, configPath, directory] = process.argv.slice(2);
-  if (!['prepare', 'upload', 'download'].includes(stage) || !configPath || !isAbsolute(directory)
-    || !process.stdin.isTTY || !process.stdout.isTTY) throw new Error('Use a supervised terminal and a private run directory.');
+  const [stage, configPath, directory, privateKey, restoreDirectory] = process.argv.slice(2);
+  if (!['prepare', 'verify', 'upload', 'download', 'restore'].includes(stage)
+    || !configPath || !isAbsolute(directory) || !process.stdin.isTTY || !process.stdout.isTTY) {
+    throw new Error('Use a supervised terminal and a private run directory.');
+  }
   const config = JSON.parse(await readPrivateFile(configPath, 32768));
   if (stage === 'prepare') await mkdir(directory, { mode: 0o700 });
   const info = await lstat(directory);
   if (!info.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o077)) throw new Error('Unsafe run directory.');
+  const readback = ['download', 'restore'].includes(stage);
   const receipt = stage === 'prepare' ? null : JSON.parse(await readPrivateFile(
-    join(directory, stage === 'upload' ? 'prepared.json' : 'uploaded.json'), 4096));
-  if (receipt && (!Number.isSafeInteger(receipt.bytes) || !/^[a-f0-9]{64}$/.test(receipt.sha256))) {
+    join(directory, readback ? 'uploaded.json' : 'prepared.json'), 4096));
+  if (receipt && (!Number.isSafeInteger(receipt.bytes) || receipt.bytes < 1 || receipt.bytes > maxBytes
+    || !/^[a-f0-9]{64}$/.test(receipt.sha256) || receipt.date !== config.date
+    || receipt.bucket !== bucket || receipt.key !== `isolated-staging/${config.date}.tar`)) {
     throw new Error('Invalid local receipt.');
   }
   if (receipt) console.log(JSON.stringify({ bytes: receipt.bytes, sha256: receipt.sha256 }));
-  const terminal = createInterface({ input: process.stdin, output: process.stdout });
-  try {
-    const confirmed = await terminal.question(`Type ${stage.toUpperCase()} to start ${stage} for ${bucket}/isolated-staging/${config.date}.tar: `);
-    if (confirmed !== stage.toUpperCase()) throw new Error('Operator did not confirm.');
-  } finally {
-    terminal.close();
+  const target = `${bucket}/isolated-staging/${config.date}.tar`;
+  if (stage === 'verify' || stage === 'restore') {
+    if (!privateKey || !isAbsolute(privateKey) ||
+      (stage === 'restore' ? !restoreDirectory || !isAbsolute(restoreDirectory) : restoreDirectory)) {
+      throw new Error('Supply an absolute recovery key path and, for restore, a new private output directory.');
+    }
+    await confirm(`Type ${stage.toUpperCase()} to ${stage} ${target} offline: `, stage.toUpperCase());
+    const result = await verifyArchive({
+      archive: join(directory, stage === 'verify' ? 'archive.tar' : 'downloaded.tar'),
+      privateKey, sha256: receipt.sha256, bytes: receipt.bytes, date: config.date, restoreDirectory
+    });
+    console.log(JSON.stringify(result));
+    return;
+  }
+  if (stage === 'upload') {
+    await confirm(`Type UPLOAD followed by a space and the SHA-256 from the offline verification for ${target}: `,
+      `UPLOAD ${receipt.sha256}`);
+  } else {
+    await confirm(`Type ${stage.toUpperCase()} to start ${stage} for ${target}: `, stage.toUpperCase());
   }
   const env = archiveEnvironment(stage, config, keychain);
   if (stage === 'upload') await writeFile(join(directory, 'upload-attempted'), '', { mode: 0o600, flag: 'wx' });
@@ -134,4 +161,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { archiveEnvironment };
+module.exports = { archiveEnvironment, keychain };

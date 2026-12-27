@@ -59,6 +59,9 @@ deny psql -XAt -U "$role" -c 'select 1'
 psql -Xq -v ON_ERROR_STOP=1 -c "grant update on public.backup_fixture to public"
 deny access enable
 psql -Xq -v ON_ERROR_STOP=1 -c "revoke update on public.backup_fixture from public"
+psql -Xq -v ON_ERROR_STOP=1 -c "grant select (secret_fixture) on storage.objects to public"
+deny access enable
+psql -Xq -v ON_ERROR_STOP=1 -c "revoke select (secret_fixture) on storage.objects from public"
 access enable >/dev/null
 [[ $(psql -XAt -U "$role" -c 'select count(*) from public.backup_fixture') == 1 ]]
 deny psql -XAt -v ON_ERROR_STOP=1 -U "$role" -c 'select secret_fixture from storage.objects'
@@ -84,9 +87,20 @@ pg_restore --exit-on-error --single-transaction --no-owner --no-acl -d restore_f
 [[ $(psql -XAt -d restore_fixture -c 'select balance from teviq_billing_private.billing_fixture') == 1234 ]]
 [[ $(psql -XAt -d restore_fixture -c 'select version from supabase_migrations.schema_migrations') == fixture ]]
 
-psql -Xq -v ON_ERROR_STOP=1 -c "alter policy $policy on storage.objects using (false)"
+psql -Xq -v ON_ERROR_STOP=1 -c "alter policy $policy on storage.objects using (
+  bucket_id='knowledge-documents' and auth.uid()='$qa' and statement_timestamp() < now()-interval '1 second')"
 [[ $(as_storage "$qa" 'select count(*) from storage.objects') == 0 ]]
+PGAPPNAME=backup_fixture_active psql -Xq -U "$role" -c 'select pg_sleep(30)' >/dev/null 2>&1 &
+active_pid=$!
+for attempt in {1..30}; do
+  if [[ $(psql -XAt -c "select count(*) from pg_stat_activity where application_name='backup_fixture_active' and state='active'") == 1 ]]; then
+    break
+  fi
+  sleep .1
+done
+[[ $(psql -XAt -c "select count(*) from pg_stat_activity where application_name='backup_fixture_active' and state='active'") == 1 ]]
 access revoke >/dev/null
+deny wait "$active_pid"
 deny psql -XAt -U "$role" -c 'select 1'
 [[ $(as_storage "$qa" 'select count(*) from storage.objects') == 0 ]]
 [[ $(psql -XAt -c "select to_regrole('$role') is null") == t ]]

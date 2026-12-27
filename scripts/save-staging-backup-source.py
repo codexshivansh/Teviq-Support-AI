@@ -28,7 +28,10 @@ def read_config(path):
         info = os.fstat(file.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
             raise ValueError("Unsafe configuration file")
-        return json.loads(file.read(32769))
+        raw = file.read(32769)
+        if len(raw) > 32768:
+            raise ValueError("Configuration is too large")
+        return json.loads(raw)
 
 
 def get_bearer(publishable_key, email, password):
@@ -84,6 +87,34 @@ def store_record(service, record):
         raise RuntimeError("Keychain declined the run entry")
 
 
+def read_record(service):
+    if sys.stdout.isatty() or not re.fullmatch(
+        rb"teviq-staging-(backup-source|r2-lease-(reader|writer))-\d{4}-\d{2}-\d{2}", service
+    ):
+        raise ValueError("Read access requires a runner pipe and run-specific entry")
+    framework = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+    find = framework.SecKeychainFindGenericPassword
+    find.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_char_p, ctypes.c_uint32,
+                     ctypes.c_char_p, ctypes.POINTER(ctypes.c_uint32),
+                     ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p]
+    find.restype = ctypes.c_int32
+    free = framework.SecKeychainItemFreeContent
+    free.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    free.restype = ctypes.c_int32
+    size, data = ctypes.c_uint32(), ctypes.c_void_p()
+    status = find(None, len(service), service, len(ACCOUNT), ACCOUNT,
+                  ctypes.byref(size), ctypes.byref(data), None)
+    if status != 0 or not data:
+        raise RuntimeError("Keychain declined read access")
+    try:
+        mode = os.fstat(sys.stdout.fileno()).st_mode
+        if not 1 <= size.value <= 65536 or not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+            raise ValueError("Keychain output requires private child-process IPC")
+        sys.stdout.buffer.write(ctypes.string_at(data, size.value))
+    finally:
+        free(None, data)
+
+
 def main():
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ValueError("Requires an interactive custodian terminal")
@@ -111,6 +142,9 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        if len(sys.argv) == 3 and sys.argv[1] == "--read-keychain":
+            read_record(sys.argv[2].encode())
+        else:
+            main()
     except (Exception, KeyboardInterrupt):
         sys.exit("Source staging stopped. Reconcile or revoke any temporary Storage session before retrying.")

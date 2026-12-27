@@ -43,6 +43,7 @@ jobs:
       - run: npm run test:analytics
       - run: npm run test:knowledge-storage
       - run: node scripts/test-staging-daily-archive.js
+      - run: node scripts/test-supervised-staging-backup.js
       - run: npm run test:memory
       - run: npm run test:brain
       - run: npm run test:order-security
