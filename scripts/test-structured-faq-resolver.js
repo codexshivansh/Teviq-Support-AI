@@ -50,11 +50,12 @@ async function run() {
   };
   const question = { brandId: 'teviq', message: 'What is the regional credit pricing?', language: 'english', env };
   const preview = await resolveStructuredFaq(question);
-  assert.match(preview.answer, /India: ₹999\/month with 1,000 monthly credits\. ₹200 per extra 1,000 credits\./);
+  assert.match(preview.answer, /India: ₹999\/month with 1,000 monthly credits\. ₹199 per extra 1,000 credits\./);
   assert.match(preview.answer, /Supported international markets: \$19\.99\/month with 1,000 monthly credits\. \$3\.99 per extra 1,000 credits\./);
   assert.match(preview.answer, /1,000 tokens\. Includes Website, WhatsApp and Instagram/);
   assert.match(preview.answer, /Taxes and external messaging fees may apply/);
-  assert.match(preview.answer, /within 6 hours for at least 72 hours.*78 hours after setup/);
+  assert.match(preview.answer, /India:.*within 6 hours\. Trial: 66–72 hours\. First debit 72 hours after setup\./);
+  assert.match(preview.answer, /Supported international markets:.*within 6 hours\. Trial: 72 hours\. First debit 78 hours after setup\./);
   assert.match(preview.answer, /Regional checkout and recharge are unavailable here.*Existing subscriptions retain their terms/);
   assert.equal(calls.length, 0, 'The approved preview should not select a historical pricing row');
 

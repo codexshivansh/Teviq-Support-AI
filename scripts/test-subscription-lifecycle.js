@@ -2252,6 +2252,13 @@ const {btree_gist}=require('@electric-sql/pglite/contrib/btree_gist');
  await db.exec('do $india_timing$'+inrTimingAssertions);
  await db.exec('rollback to savepoint funded_trial_activation_window_fixture');
  console.log('PASS the funded INR trial starts on activation, rolls back late access and retains its approved caps and debit');
+ const [prepaidPricingSetup,prepaidPricingAcceptance]=fs.readFileSync('scripts/test-inr-prepaid-recharge-199.sql','utf8')
+  .split('-- After installing the new tariff');
+ await db.exec(fs.readFileSync('supabase/migrations/20261221173218_expose_staged_owner_regional_prepaid_balance.sql','utf8'));
+ await db.exec(prepaidPricingSetup);
+ await db.exec(fs.readFileSync('supabase/migrations/20261227170610_version_inr_prepaid_recharge_199.sql','utf8'));
+ await db.exec(prepaidPricingAcceptance);
+ console.log('PASS ₹199 INR recharge quote, signed capture and replay with original ₹200 terms and spendable mixed lots');
  await db.exec('rollback');
  console.log('PASS regional contract catalog parity, attestation, first claim, tenant replay and immutable scope');
  console.log('PASS regional prepaid posting, original currencies, same-payment exclusion and adjustment fencing');

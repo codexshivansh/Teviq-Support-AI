@@ -275,8 +275,12 @@ with tempfile.TemporaryDirectory(prefix='teviq-test-postpaid-', dir='/tmp') as d
         # paid-cycle schema in this disposable cluster, without a rollout.
         sql('alter table public.billing_subscriptions drop constraint billing_subscriptions_currency_check')
         offers = json.loads(subprocess.check_output(['node', '-e', """
-          const { getRegionalCreditOffer } = require('./services/creditBillingCatalog.service');
-          process.stdout.write(JSON.stringify(['india', 'international'].map(getRegionalCreditOffer)));
+          const { getRegionalCreditOffer, getRegionalCreditRechargeVersion } = require('./services/creditBillingCatalog.service');
+          const markets = [['india', 'credit-recharge-inr-v2'], ['international', 'credit-recharge-usd-v1']];
+          process.stdout.write(JSON.stringify(markets.map(([market, version]) => ({
+            subscription: getRegionalCreditOffer(market).subscription,
+            recharge: getRegionalCreditRechargeVersion(market, version)
+          }))));
         """], cwd=MIGRATIONS.parents[1], text=True))
         for offer, tokens, consent_digest, authorization_digest in zip(
             offers, (50, 2506), ('ac', 'ba'), ('ab', 'bc')

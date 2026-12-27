@@ -1,7 +1,7 @@
 const { createHash } = require('node:crypto');
 const express = require('express');
 const { createClient } = require('@supabase/supabase-js');
-const { matchesScopedInrAmount, regionalPrepaidCaptureWebhookConfig } = require('../services/regionalPrepaidScope.service');
+const { matchesScopedInrProviderAmount, regionalPrepaidCaptureWebhookConfig } = require('../services/regionalPrepaidScope.service');
 const { verifyWebhookSignature } = require('../services/billingVerification.service');
 const { createBillingGateway } = require('../services/billingGateway.service');
 const { DISPUTE_EVENTS } = require('../services/paidUpgradeFinancialReview.service');
@@ -29,7 +29,7 @@ async function recordAdjustment(event, kind, { db, gateway, evidence, scopedInr 
     throw new Error('regional_adjustment_payment_mismatch');
   }
   if (payment.order_id === null || !['INR', 'USD'].includes(payment.currency)) return { data: 'unmatched' };
-  if (scopedInr && !matchesScopedInrAmount(payment.currency, payment.amount)) return { data: 'unmatched' };
+  if (scopedInr && !matchesScopedInrProviderAmount(payment.currency, payment.amount)) return { data: 'unmatched' };
   if (!orderId.test(payment.order_id || '')) throw new Error('regional_adjustment_payment_mismatch');
 
   return db.rpc('record_signed_regional_prepaid_adjustment', {
@@ -59,7 +59,7 @@ function createRegionalCaptureWebhook({ env = process.env, connect = createClien
     if (capture && (payment?.entity !== 'payment' || payment.status !== 'captured' || payment.captured !== true ||
         !paymentId.test(payment.id || '') || !orderId.test(payment.order_id || '') ||
         !['INR', 'USD'].includes(payment.currency) || !positiveMinor(payment.amount))) return res.sendStatus(400);
-    if (capture && scopedInr && !matchesScopedInrAmount(payment.currency, payment.amount)) return res.sendStatus(200);
+    if (capture && scopedInr && !matchesScopedInrProviderAmount(payment.currency, payment.amount)) return res.sendStatus(200);
 
     try {
       const db = connect(env.SUPABASE_URL, env.SUPABASE_SERVICE_ROLE_KEY);

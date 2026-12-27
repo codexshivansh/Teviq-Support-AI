@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { createPostpaidValuation } = require('../services/postpaidValuation.service');
-const { getRegionalCreditOffer, quoteRegionalCreditRecharge, unitsPerCredit } = require('../services/creditBillingCatalog.service');
+const { getRegionalCreditRechargeVersion, quoteRegionalCreditRecharge, unitsPerCredit } = require('../services/creditBillingCatalog.service');
 
 const rate = { rateVersion: 'usage-test-v1', currency: 'USD', amountMinor: 7, tokenQuantity: 1_000 };
 const valuation = createPostpaidValuation(rate);
@@ -78,14 +78,17 @@ test('handles values beyond JavaScript safe integers with bounded exact intermed
   assert.deepEqual(expensive.checkExposure(largeExposure), { fitsCap: false, projectedTokens: max });
 });
 
-test('regional tariffs value a full credit bundle consistently and retain a single token below one minor unit', () => {
-  for (const [market, currency, amountMinor] of [['india', 'INR', 20_000], ['international', 'USD', 399]]) {
-    const { recharge } = getRegionalCreditOffer(market);
+test('prepaid price changes preserve exact fractional valuation of the existing postpaid tariffs', () => {
+  for (const [market, currency, version, amountMinor, prepaidMinor] of [
+    ['india', 'INR', 'credit-recharge-inr-v2', 20_000, 19_900],
+    ['international', 'USD', 'credit-recharge-usd-v1', 399, 399]
+  ]) {
+    const recharge = getRegionalCreditRechargeVersion(market, version);
     const tokenQuantity = recharge.priceQuantity * unitsPerCredit;
     const regional = createPostpaidValuation({ rateVersion: recharge.version, currency: recharge.currency,
       amountMinor: recharge.amountMinor, tokenQuantity });
     const prepaid = quoteRegionalCreditRecharge(market, 1_000, 0);
-    assert.deepEqual([prepaid.currency, prepaid.netMinor, tokenQuantity], [currency, amountMinor, 1_000_000]);
+    assert.deepEqual([prepaid.currency, prepaid.netMinor, tokenQuantity], [currency, prepaidMinor, 1_000_000]);
     assert.deepEqual(regional.valueUsage(tokenQuantity), {
       wholeMinor: BigInt(amountMinor), remainderNumerator: 0n, remainderDenominator: 1_000_000n
     });

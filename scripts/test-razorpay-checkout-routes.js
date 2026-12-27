@@ -217,7 +217,7 @@ const gateway = {
       offers: [
         { ...common, market: 'india', version: 'credit-subscription-inr-v2', amountMinor: 99900, currency: 'INR',
           trial: { ...trial, minimumAccessHours: 66, firstChargeAfterSetupHours: 72 },
-          recharge: { version: 'credit-recharge-inr-v2', priceQuantity: 1000, amountMinor: 20000 } },
+          recharge: { version: 'credit-recharge-inr-v3', priceQuantity: 1000, amountMinor: 19900 } },
         { ...common, market: 'international', version: 'credit-subscription-usd-v1', amountMinor: 1999, currency: 'USD',
           trial: { ...trial, minimumAccessHours: 72, firstChargeAfterSetupHours: 78 },
           recharge: { version: 'credit-recharge-usd-v1', priceQuantity: 1000, amountMinor: 399 } }

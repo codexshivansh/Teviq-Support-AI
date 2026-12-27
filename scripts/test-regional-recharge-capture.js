@@ -6,7 +6,8 @@ const { rehearseRegionalRechargeCapture, postReviewedRegionalRechargeCapture } =
 
 const examples = [
   { market: 'india', currency: 'INR', priceVersion: 'credit-recharge-inr-v2', totalMinor: 23_600 },
-  { market: 'international', currency: 'USD', priceVersion: 'credit-recharge-usd-v1', totalMinor: 421 }
+  { market: 'international', currency: 'USD', priceVersion: 'credit-recharge-usd-v1', totalMinor: 421 },
+  { market: 'india', currency: 'INR', priceVersion: 'credit-recharge-inr-v3', totalMinor: 19_900 }
 ];
 
 function fixture(commercial = examples[0]) {
@@ -35,7 +36,7 @@ function fixture(commercial = examples[0]) {
 }
 
 for (const example of examples) {
-  test(`verifies exact ${example.currency} order, capture and adjustment evidence`, () => {
+  test(`verifies exact ${example.priceVersion} order, capture and adjustment evidence`, () => {
     const input = fixture(example);
     const eligibility = verify(input);
     assert.deepEqual(eligibility, {
