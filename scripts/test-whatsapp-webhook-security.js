@@ -100,6 +100,9 @@ async function verifyPrivacy(sendUrl) {
       { message: 'WhatsApp connection lookup failed.', statusCode: 400 });
     await assert.rejects(send, { message: 'WhatsApp rejected the reply.' });
     assert.match(inspect(logs), /providerCode: 131047/);
+    global.fetch = async () => new Response(privateFixture, { status: 200 });
+    await assert.rejects(adapter.resolveBrandFromPhoneNumberId(privateFixture),
+      { message: 'WhatsApp connection lookup returned an invalid response.' });
     global.fetch = async (url) => {
       assert.equal(url, 'https://graph.facebook.com/v26.0/fixture-account/messages');
       return Response.json({ messages: [{ id: 'synthetic-outbound-receipt' }] });

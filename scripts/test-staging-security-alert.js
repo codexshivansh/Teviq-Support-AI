@@ -103,11 +103,9 @@ test("a failed send cannot change the Clerk 401 or expose request and provider d
     throw new TypeError("synthetic private Clerk error detail");
   } } };
   const middlewarePath = require.resolve("../middleware/clerkAuth.middleware");
-  const oldFetch = global.fetch;
   const keys = Object.keys({ ...env, CLERK_SECRET_KEY: "", BILLING_TEST_ENABLED: "" });
   const oldEnv = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
   t.after(() => {
-    global.fetch = oldFetch;
     delete require.cache[middlewarePath];
     if (oldClerkModule) require.cache[clerkPath] = oldClerkModule;
     else delete require.cache[clerkPath];

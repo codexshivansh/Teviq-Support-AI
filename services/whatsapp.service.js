@@ -85,7 +85,6 @@ async function resolveBrandFromPhoneNumberId(phoneNumberId) {
     throw new Error('WhatsApp connection lookup failed.');
   }
 
-  const text = await response.text();
   if (!response.ok) {
     console.error('[whatsapp.service] Supabase lookup failed.', { status: response.status });
     const error = new Error('WhatsApp connection lookup failed.');
@@ -93,7 +92,13 @@ async function resolveBrandFromPhoneNumberId(phoneNumberId) {
     throw error;
   }
 
-  const data = text ? JSON.parse(text) : null;
+  let data;
+  try {
+    const text = await response.text();
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    throw new Error('WhatsApp connection lookup returned an invalid response.');
+  }
   const row = Array.isArray(data) ? data[0] : null;
 
   if (!row || !row.is_active) {
