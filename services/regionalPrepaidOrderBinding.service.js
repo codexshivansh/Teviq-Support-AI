@@ -1,6 +1,6 @@
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
-const { inrRechargePriceVersion, isScopedInrPrepaidTarget, scopedInrPackageVersion, matchesScopedInrAmount,
-  matchesScopedInrQuote, regionalPrepaidCaptureWebhookConfig } = require('./regionalPrepaidScope.service');
+const { isScopedInrPrepaidTarget, scopedInrPackageVersion, matchesScopedInrOrder,
+  matchesScopedInrReviewedQuote, regionalPrepaidCaptureWebhookConfig } = require('./regionalPrepaidScope.service');
 const { isRegionalOperatorPostingTarget } = require('./regionalRechargeReconciliation.service');
 
 const orderId = /^order_[A-Za-z0-9]{1,80}$/;
@@ -32,7 +32,7 @@ async function bindRegionalPrepaidOrder({ brandId, userId, quote, providerOrderI
   }
   if (!quoteId.test(quote?.quoteId || '') || !orderId.test(providerOrderId || '') ||
       !Number.isSafeInteger(quote.totalMinor) || quote.totalMinor <= 0 ||
-      (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrQuote(quote, env)) ||
+      (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrReviewedQuote(quote, env)) ||
       !['INR', 'USD'].includes(quote.currency) || typeof quote.priceVersion !== 'string') {
     throw new Error('invalid_regional_prepaid_order_binding');
   }
@@ -77,7 +77,7 @@ async function prepareRegionalPrepaidOrder({ brandId, userId, requestId }, { db,
     throw new Error('regional_prepaid_order_claim_unconfirmed');
   }
   const quote = claim.quote;
-  if (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrQuote(quote, env)) return 'quote_unavailable';
+  if (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrReviewedQuote(quote, env)) return 'quote_unavailable';
   let observedOrder;
   try {
     if (claim.status === 'claimed') {
@@ -124,8 +124,7 @@ async function readRegionalPrepaidCheckout({ brandId, userId, requestId }, { db,
   if (current?.quoteId !== requestId || current.providerOrderId !== initial.providerOrderId ||
       !['paid','grace'].includes(current.accessMode) || !(Date.parse(current.checkoutBefore) > Date.now()) ||
       !matchesUnpaidRegionalPrepaidOrder(order, { brandId, quote: current, providerOrderId: current.providerOrderId })) return null;
-  if (isScopedInrPrepaidTarget(brandId, env) &&
-      (current.priceVersion !== inrRechargePriceVersion || !matchesScopedInrAmount(current.currency, current.totalMinor))) return null;
+  if (isScopedInrPrepaidTarget(brandId, env) && !matchesScopedInrOrder(current)) return null;
   return current;
 }
 

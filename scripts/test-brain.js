@@ -145,8 +145,9 @@ async function run() {
     assert.equal(result.intent, "general_faq");
     assert.equal(result.source, "system");
     assert.equal(result.escalated, false);
-    assert.match(result.reply, /₹999\/month.*₹200 per extra 1,000 credits.*\$19\.99\/month.*\$3\.99 per extra 1,000 credits/);
-    assert.match(result.reply, /Regional checkout and recharge are unavailable here.*78 hours after setup/);
+    assert.match(result.reply, /₹999\/month.*₹199 per extra 1,000 credits.*\$19\.99\/month.*\$3\.99 per extra 1,000 credits/);
+    assert.match(result.reply, /Regional checkout and recharge are unavailable here.*India:.*Trial: 66–72 hours\. First debit 72 hours after setup/);
+    assert.match(result.reply, /Supported international markets:.*First debit 78 hours after setup/);
     assert.match(result.reply, /Existing subscriptions retain their terms\./);
     assert.equal(aiCalls, callsBeforePreview);
     console.log("PASS official Teviq Brain answers the isolated regional catalog preview without an AI call");

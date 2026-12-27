@@ -1,7 +1,6 @@
 const structuredKnowledge = require("../knowledge/structuredKnowledge.service");
 const { isTeviqSalesBrand } = require("./teviqSalesScope.service");
 const { regionalCreditOffersPreview, unitsPerCredit } = require("./creditBillingCatalog.service");
-const { FULL_TRIAL_MS, AUTHORIZATION_WINDOW_MS } = require("./subscriptionBilling.service");
 
 const PRICING_QUERY_PATTERN =
   /\b(?:pricings?|prices?|cost|costing|plans?|charges?|rate|kitna|kitne|kya price|how much)\b/i;
@@ -49,19 +48,22 @@ function regionalPreviewFaq(message, env) {
     const format = amountMinor => new Intl.NumberFormat(india ? "en-IN" : "en-US", {
       currency: offer.currency, style: "currency", minimumFractionDigits: amountMinor % 100 === 0 ? 0 : 2
     }).format(amountMinor / 100);
-    return `${label}: ${format(offer.amountMinor)}/month with ${offer.monthlyCredits.toLocaleString("en-US")} monthly credits. ${format(offer.recharge.amountMinor)} per extra ${offer.recharge.priceQuantity.toLocaleString("en-US")} credits.`;
+    const { authorizationWindowHours, minimumAccessHours, maximumAccessHours, firstChargeAfterSetupHours } = offer.trial;
+    const trialHours = minimumAccessHours === maximumAccessHours
+      ? minimumAccessHours : `${minimumAccessHours}–${maximumAccessHours}`;
+    return [
+      `${label}: ${format(offer.amountMinor)}/month with ${offer.monthlyCredits.toLocaleString("en-US")} monthly credits. ${format(offer.recharge.amountMinor)} per extra ${offer.recharge.priceQuantity.toLocaleString("en-US")} credits.`,
+      `Authorize AutoPay within ${authorizationWindowHours} hours. Trial: ${trialHours} hours. First debit ${firstChargeAfterSetupHours} hours after setup.`
+    ].join(" ");
   });
-  const hourMs = 60 * 60 * 1000;
-  const authHours = AUTHORIZATION_WINDOW_MS / hourMs;
-  const trialHours = FULL_TRIAL_MS / hourMs;
   return {
     question: "What does the regional Teviq pricing preview show?",
     answer: [
       "Staging preview only. Regional checkout and recharge are unavailable here.",
+      "Existing subscriptions retain their terms.",
       ...offersText,
       `Each credit represents ${unitsPerCredit.toLocaleString("en-US")} tokens. Includes Website, WhatsApp and Instagram. Taxes and external messaging fees may apply.`,
-      `Verified businesses authorize AutoPay within ${authHours} hours for at least ${trialHours} hours of trial access. First debit scheduled ${authHours + trialHours} hours after setup.`,
-      "Existing subscriptions retain their terms."
+      "Trials require business verification."
     ].join(" ")
   };
 }

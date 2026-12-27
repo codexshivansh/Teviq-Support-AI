@@ -97,4 +97,27 @@ test('regional capture ingress authenticates exact raw bytes and accepts scoped 
   assert.equal((await deliver(disputeBody, sign(disputeBody), 'evt_dispute_replay')).status, 200);
   assert.equal(calls.at(-1)[1].p_body_digest, calls.at(-2)[1].p_body_digest);
   assert.deepEqual(reads, [payment.id, payment.id, payment.id, payment.id]);
+
+  Object.assign(env, {
+    BILLING_TEST_ENABLED: 'false', WORKSPACE_TEAM_STAGING_ENABLED: 'true', RAZORPAY_KEY_SECRET: 'fixture',
+    REGIONAL_CREDIT_CONTRACT_TEST_ENABLED: 'true', REGIONAL_CREDIT_CONTRACT_TEST_BRAND: 'teviq-billing-qa-7c1dd417ec11',
+    REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_BRAND: 'teviq-billing-qa-7c1dd417ec11',
+    REGIONAL_INR_MANDATE_SETUP_TEST_ACCOUNT: env.REGIONAL_PREPAID_CAPTURE_WEBHOOK_TEST_ACCOUNT,
+    REGIONAL_INR_PREPAID_TEST_ENABLED: 'true'
+  });
+  result = { data: 'recorded' };
+  const scopedCapture = (currency, amount) => JSON.stringify({ ...event,
+    payload: { payment: { entity: { ...payment, currency, amount } } }
+  });
+  for (const amount of [19900, 20000]) {
+    assert.equal((await deliver(scopedCapture('INR', amount))).status, 200);
+    assert.equal(calls.at(-1)[1].p_total_minor, amount);
+    assert.equal(calls.at(-1)[1].p_brand, 'teviq-billing-qa-7c1dd417ec11');
+  }
+  const validCalls = calls.length;
+  assert.equal((await deliver(scopedCapture('INR', 19901))).status, 200);
+  assert.equal((await deliver(scopedCapture('USD', 19900))).status, 200);
+  assert.equal(calls.length, validCalls);
+  result = { data: 'capture_mismatch' };
+  assert.equal((await deliver(scopedCapture('INR', 20000))).status, 409);
 });

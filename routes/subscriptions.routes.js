@@ -13,7 +13,7 @@ const {isRegionalPrepaidQuoteTarget,isRegionalPrepaidOrderCreationTarget,prepare
 const {createBillingGateway}=require('../services/billingGateway.service');
 const {createSubscriptionGateway}=require('../services/subscriptionGateway.service');
 const {isInrMandateSetupEnabled,setupInrMandate}=require('../services/inrMandateSetup.service');
-const {isScopedInrPrepaidTarget,scopedInrPackageVersion,matchesScopedInrQuote}=require('../services/regionalPrepaidScope.service');
+const {isScopedInrPrepaidTarget,scopedInrPackageVersion,matchesScopedInrQuote,matchesScopedInrReviewedQuote}=require('../services/regionalPrepaidScope.service');
 
 const regionalCheckoutRateLimit=rateLimit({windowMs:60000,limit:30,standardHeaders:true,legacyHeaders:false});
 
@@ -230,7 +230,7 @@ router.post('/:brandId/regional-recharge/quote/accept',regionalPrepaidOwner,asyn
     typeof quote?.quoteId!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(quote.quoteId)){
   return res.status(400).json({error:'invalid_regional_recharge_consent'});
  }
- if(isScopedInrPrepaidTarget(brandId)&&!matchesScopedInrQuote(quote)){
+ if(isScopedInrPrepaidTarget(brandId)&&!matchesScopedInrReviewedQuote(quote)){
   return res.status(409).json({error:'consent_mismatch'});
  }
  try{

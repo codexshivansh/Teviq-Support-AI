@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { test } = require('node:test');
 const { isDeepStrictEqual } = require('node:util');
 const billing = require('../services/subscriptionBilling.service');
-const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer,
+const { creditSubscriptionPlan, creditTestProviderPlanName, creditOfferPreview, getRegionalCreditOffer, getRegionalCreditRechargeVersion,
   quoteCreditRecharge, quoteRegionalCreditRecharge, unitsPerCredit,
   verifyRegionalCreditProviderPlan, buildRegionalCreditSubscriptionSnapshot } = require('../services/creditBillingCatalog.service');
 
@@ -97,7 +97,7 @@ function fixture(t, extraFlags = {}) {
 test('regional offers fix both prices and share one immutable credit product', () => {
   assert.equal(unitsPerCredit, 1_000);
   const expected = [
-    ['india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000],
+    ['india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v3', 19_900],
     ['international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399]
   ];
   for (const [market, currency, version, amountMinor, rateVersion, rateMinor] of expected) {
@@ -120,10 +120,13 @@ test('regional offers fix both prices and share one immutable credit product', (
 });
 
 test('regional recharge quotes use the exact tariff and round in original minor units', () => {
-  assert.deepEqual(quoteRegionalCreditRecharge('india', 1_000, 1_800), {
-    priceVersion: 'credit-recharge-inr-v2', currency: 'INR', credits: 1_000,
-    netMinor: 20_000, taxMinor: 3_600, totalMinor: 23_600, taxBps: 1_800
+  assert.deepEqual(quoteRegionalCreditRecharge('india', 1_000, 0), {
+    priceVersion: 'credit-recharge-inr-v3', currency: 'INR', credits: 1_000,
+    netMinor: 19_900, taxMinor: 0, totalMinor: 19_900, taxBps: 0
   });
+  assert.equal(quoteRegionalCreditRecharge('india', 1_000, 1_800).totalMinor, 23_482);
+  assert.equal(getRegionalCreditRechargeVersion('india', 'credit-recharge-inr-v2').amountMinor, 20_000);
+  assert.equal(getRegionalCreditRechargeVersion('international', 'credit-recharge-inr-v3'), null);
   assert.deepEqual(quoteRegionalCreditRecharge('international', 1_000, 0), {
     priceVersion: 'credit-recharge-usd-v1', currency: 'USD', credits: 1_000,
     netMinor: 399, taxMinor: 0, totalMinor: 399, taxBps: 0
@@ -1153,7 +1156,7 @@ test('INR setup is default-off, binds exact provider timestamps, and never recre
   assert.equal(binds, 6);
 });
 
-test('scoped INR prepaid checkout releases an exact ₹200 order only inside its approved owner window', async () => {
+test('scoped INR prepaid checkout releases an exact ₹199 order only inside its approved owner window', async () => {
   const {
     isRegionalPrepaidQuoteTarget, scopedInrPrepaidCheckoutCapability, authorizeRegionalPrepaidCheckout,
     prepareRegionalPrepaidOrder
@@ -1163,7 +1166,7 @@ test('scoped INR prepaid checkout releases an exact ₹200 order only inside its
   const qa = 'teviq-billing-qa-5b5960340dba';
   const origin = 'https://eqhuiejxacgjmgrbubgw.supabase.co';
   const quoteId = 'a864aba7-8252-443b-8a44-6f08774b9a92';
-  const packageVersion = 'qa-inr-200-v1';
+  const packageVersion = 'qa-inr-199-v1';
   const enabled = {
     NODE_ENV: 'staging', BILLING_TEST_ENABLED: 'false', SUPABASE_URL: origin, ISOLATED_TEST_SUPABASE_URL: origin,
     PRODUCTION_SUPABASE_URL: 'https://production-fixture.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'fixture',
@@ -1188,31 +1191,48 @@ test('scoped INR prepaid checkout releases an exact ₹200 order only inside its
   const input = { brandId: qa, userId: 'user_RegionalOwner', requestId: quoteId };
   const checkoutBefore = new Date(Date.now() + 60 * 1000).toISOString();
   const eligibility = {
-    quoteId, currency: 'INR', priceVersion: 'credit-recharge-inr-v2', totalMinor: 20000,
+    quoteId, currency: 'INR', priceVersion: 'credit-recharge-inr-v3', totalMinor: 19900,
     accessMode: 'paid', checkoutBefore, providerOrderId: 'order_ScopedIndia'
   };
   let authorizedWindow = { accessMode: 'paid', checkoutBefore };
   let currentEligibility = eligibility;
+  let claimedQuote = { quoteId, packageVersion, currency: 'INR', priceVersion: eligibility.priceVersion,
+    netMinor: 19900, taxBasisPoints: 5, taxMinor: 10, totalMinor: 19910, creditTokens: 1000000 };
+  let claimStatus = 'claimed';
+  let providerOrderTerms = eligibility;
   const calls = [];
+  const providerWrites = [];
   const gateway = {
     keyId: enabled.RAZORPAY_KEY_ID,
     async order(id) {
       calls.push('provider');
-      return { id, entity: 'order', receipt: quoteId, currency: 'INR', amount: 20000, amount_due: 20000,
+      return { id, entity: 'order', receipt: quoteId, currency: 'INR', amount: providerOrderTerms.totalMinor,
+        amount_due: providerOrderTerms.totalMinor,
         status: 'created', amount_paid: 0, attempts: 0, created_at: Math.floor(Date.now() / 1000),
-        notes: { teviq_workspace_id: qa, teviq_credit_price_version: eligibility.priceVersion } };
+        notes: { teviq_workspace_id: qa, teviq_credit_price_version: providerOrderTerms.priceVersion } };
     },
-    async createRegionalPrepaidOrder() { assert.fail('An unapproved quote must never create a provider order'); }
+    async createRegionalPrepaidOrder(input) {
+      providerWrites.push(input);
+      return { id: eligibility.providerOrderId };
+    },
+    async findOrdersByReceipt(id) {
+      assert.equal(id, quoteId);
+      return [{ id: eligibility.providerOrderId, receipt: quoteId }];
+    }
   };
   const db = { async rpc(name, args) {
     calls.push(name);
     assert.equal(args.p_brand, qa);
     assert.equal(args.p_actor, input.userId);
     if (name === 'read_eligible_regional_prepaid_checkout') return { data: currentEligibility };
-    if (name === 'claim_regional_prepaid_provider_order') return { data: { status: 'claimed',
-      quote: { quoteId, packageVersion, currency: 'INR', priceVersion: eligibility.priceVersion,
-        netMinor: 20000, taxBasisPoints: 5, taxMinor: 10, totalMinor: 20010, creditTokens: 1000000 },
+    if (name === 'claim_regional_prepaid_provider_order') return { data: { status: claimStatus,
+      quote: claimedQuote,
       claimedEpoch: Math.floor(Date.now() / 1000), dispatchBefore: checkoutBefore } };
+    if (name === 'bind_reviewed_regional_prepaid_order') {
+      assert.equal(args.p_total_minor, providerOrderTerms.totalMinor);
+      assert.equal(args.p_price_version, providerOrderTerms.priceVersion);
+      return { data: 'bound' };
+    }
     assert.equal(name, 'authorize_regional_prepaid_checkout');
     assert.equal(args.p_verified_order, eligibility.providerOrderId);
     return { data: authorizedWindow };
@@ -1236,14 +1256,27 @@ test('scoped INR prepaid checkout releases an exact ₹200 order only inside its
 
   const first = await run(enabled);
   assert.deepEqual(first, { checkoutAvailable: true, accessMode: 'paid', checkoutBefore,
-    orderId: 'order_ScopedIndia', amountMinor: 20000, currency: 'INR', publicKeyId: enabled.RAZORPAY_KEY_ID });
+    orderId: 'order_ScopedIndia', amountMinor: 19900, currency: 'INR', publicKeyId: enabled.RAZORPAY_KEY_ID });
   assert.deepEqual(await run(enabled), first);
   assert.deepEqual(calls.slice(0, 4), ['read_eligible_regional_prepaid_checkout', 'provider',
     'read_eligible_regional_prepaid_checkout', 'authorize_regional_prepaid_checkout']);
 
   authorizedWindow = { ...authorizedWindow, checkoutBefore: new Date(Date.parse(checkoutBefore) + 60000).toISOString() };
   assert.equal(await run(enabled), null);
-  currentEligibility = { ...eligibility, totalMinor: 20001 };
+  currentEligibility = { ...eligibility, totalMinor: 20000 };
   assert.equal(await run(enabled), null);
   assert.equal(await prepareRegionalPrepaidOrder(input, { ...deps, env: enabled }), 'quote_unavailable');
+  assert.deepEqual(providerWrites, []);
+
+  claimedQuote = { ...claimedQuote, taxBasisPoints: 0, taxMinor: 0, totalMinor: 19900 };
+  assert.equal(await prepareRegionalPrepaidOrder(input, { ...deps, env: enabled }), 'bound');
+  assert.deepEqual(providerWrites, [{ workspaceId: qa, quoteId, currency: 'INR',
+    totalMinor: 19900, priceVersion: 'credit-recharge-inr-v3' }]);
+
+  claimStatus = 'recover';
+  providerOrderTerms = { ...eligibility, totalMinor: 20000, priceVersion: 'credit-recharge-inr-v2' };
+  claimedQuote = { ...claimedQuote, packageVersion: 'qa-inr-200-v1', priceVersion: providerOrderTerms.priceVersion,
+    netMinor: 20000, totalMinor: 20000 };
+  assert.equal(await prepareRegionalPrepaidOrder(input, { ...deps, env: enabled }), 'bound');
+  assert.equal(providerWrites.length, 1);
 });

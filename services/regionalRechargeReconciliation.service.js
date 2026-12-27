@@ -1,6 +1,6 @@
 const { isDeepStrictEqual } = require('node:util');
 const { creditOfferEnabled } = require('./creditBillingCatalog.service');
-const { inrRechargePriceVersion, isScopedInrPrepaidTarget, matchesScopedInrAmount } = require('./regionalPrepaidScope.service');
+const { isScopedInrPrepaidTarget, matchesScopedInrOrder } = require('./regionalPrepaidScope.service');
 const { readRegionalPrepaidRechargeCapture } = require('./regionalRechargeCapture.service');
 
 const quoteIdPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
@@ -39,8 +39,7 @@ async function readEvidence(db, rpc, scope) {
 async function verifyEvidence(evidence, scope, gateway, env) {
   const { quote, receipt } = evidence || {};
   if (quote?.rechargeId !== scope.p_quote || quote.workspaceId !== scope.p_brand ||
-      (isScopedInrPrepaidTarget(scope.p_brand, env) &&
-        (quote.priceVersion !== inrRechargePriceVersion || !matchesScopedInrAmount(quote.currency, quote.totalMinor))) ||
+      (isScopedInrPrepaidTarget(scope.p_brand, env) && !matchesScopedInrOrder(quote)) ||
       !/^pay_[A-Za-z0-9]{1,80}$/.test(receipt?.providerPaymentId || '') ||
       !Number.isSafeInteger(receipt.paymentCreatedEpoch) || receipt.paymentCreatedEpoch <= 0) {
     throw new Error('regional_reconciliation_unavailable');

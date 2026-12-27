@@ -56,10 +56,13 @@ function regionalOffer(market, currency, subscriptionVersion, monthlyAmountMinor
 }
 
 const indiaCreditOfferV2 = regionalOffer('india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v2', 20_000);
+const indiaCreditOfferWithCurrentRecharge = regionalOffer(
+  'india', 'INR', 'credit-subscription-inr-v2', 99_900, 'credit-recharge-inr-v3', 19_900
+);
 const internationalCreditOfferV1 = regionalOffer('international', 'USD', 'credit-subscription-usd-v1', 1_999, 'credit-recharge-usd-v1', 399);
-const regionalOffers = Object.freeze({ india: indiaCreditOfferV2, international: internationalCreditOfferV1 });
+const regionalOffers = Object.freeze({ india: indiaCreditOfferWithCurrentRecharge, international: internationalCreditOfferV1 });
 // Keep issued tariffs available when the current offer changes.
-const regionalOfferHistory = Object.freeze([indiaCreditOfferV2, internationalCreditOfferV1]);
+const regionalOfferHistory = Object.freeze([indiaCreditOfferV2, ...Object.values(regionalOffers)]);
 
 function getRegionalCreditOffer(market) {
   return typeof market === 'string' && Object.hasOwn(regionalOffers, market) ? regionalOffers[market] : null;

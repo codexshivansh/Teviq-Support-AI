@@ -1,8 +1,11 @@
-const { creditOfferEnabled, isScopedInrMandateTarget } = require('./creditBillingCatalog.service');
+const {
+  creditOfferEnabled, getRegionalCreditOffer, getRegionalCreditRechargeVersion, isScopedInrMandateTarget
+} = require('./creditBillingCatalog.service');
 
 const packageVersionPattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
-const inrRechargePriceVersion = 'credit-recharge-inr-v2';
-const inrRechargeMinor = 20000;
+const currentInrRecharge = getRegionalCreditOffer('india').recharge;
+const historicalInrRecharge = getRegionalCreditRechargeVersion('india', 'credit-recharge-inr-v2');
+const scopedInrTariffs = [currentInrRecharge, historicalInrRecharge];
 
 function isScopedInrPrepaidTarget(brandId, env = process.env) {
   return isScopedInrMandateTarget(brandId, env) && env.REGIONAL_INR_PREPAID_TEST_ENABLED === 'true' &&
@@ -14,15 +17,25 @@ function scopedInrPackageVersion(env = process.env) {
   return packageVersionPattern.test(version || '') ? version : null;
 }
 
-function matchesScopedInrAmount(currency, totalMinor) {
-  return currency === 'INR' && totalMinor === inrRechargeMinor;
+function matchesScopedInrProviderAmount(currency, totalMinor) {
+  return scopedInrTariffs.some(tariff => currency === tariff.currency && totalMinor === tariff.amountMinor);
+}
+
+function matchesScopedInrOrder(terms) {
+  const price = scopedInrTariffs.find(tariff => tariff.version === terms?.priceVersion);
+  return Boolean(price && terms.currency === price.currency && terms.totalMinor === price.amountMinor);
+}
+
+function matchesScopedInrReviewedQuote(quote, env = process.env) {
+  return matchesScopedInrOrder(quote) &&
+    typeof quote.packageVersion === 'string' && packageVersionPattern.test(quote.packageVersion) &&
+    (quote.priceVersion === historicalInrRecharge.version || quote.packageVersion === scopedInrPackageVersion(env)) &&
+    quote.netMinor === quote.totalMinor && quote.taxMinor === 0 && quote.taxBasisPoints === 0 &&
+    quote.creditTokens === 1000000;
 }
 
 function matchesScopedInrQuote(quote, env = process.env) {
-  const version = scopedInrPackageVersion(env);
-  return Boolean(version && quote?.packageVersion === version && quote.priceVersion === inrRechargePriceVersion &&
-    matchesScopedInrAmount(quote.currency, quote.totalMinor) && quote.netMinor === inrRechargeMinor &&
-    quote.taxMinor === 0 && quote.taxBasisPoints === 0 && quote.creditTokens === 1000000);
+  return matchesScopedInrReviewedQuote(quote, env) && quote.priceVersion === currentInrRecharge.version;
 }
 
 function regionalPrepaidCaptureWebhookConfig(env = process.env) {
@@ -42,6 +55,6 @@ function regionalPrepaidCaptureWebhookConfig(env = process.env) {
 }
 
 module.exports = {
-  inrRechargePriceVersion, isScopedInrPrepaidTarget, scopedInrPackageVersion, matchesScopedInrAmount,
-  matchesScopedInrQuote, regionalPrepaidCaptureWebhookConfig
+  isScopedInrPrepaidTarget, scopedInrPackageVersion, matchesScopedInrProviderAmount,
+  matchesScopedInrOrder, matchesScopedInrReviewedQuote, matchesScopedInrQuote, regionalPrepaidCaptureWebhookConfig
 };
