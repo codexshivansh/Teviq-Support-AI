@@ -50,3 +50,4 @@ jobs:
       - run: npm run test:shopify-oauth
       - run: npm run test:shopify-webhooks
       - run: npm run test:production-hardening
+      - run: node --test scripts/test-staging-security-alert.js
