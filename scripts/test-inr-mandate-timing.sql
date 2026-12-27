@@ -40,8 +40,13 @@ declare
   provisioned text;
   first_debit timestamptz;
   paid_end timestamptz;
+  late_setup timestamptz;
+  late_review jsonb;
+  activation_floor timestamptz;
+  window_fence constant boolean := to_regprocedure('teviq_billing_private.fence_inr_funded_trial_activation_window()') is not null;
   carry_fixture constant boolean := to_regprocedure('pg_temp.seed_regional_trial_carry_fixture(text,text,timestamptz)') is not null;
-  signed_digest constant text := case when carry_fixture then repeat('e0',32) else repeat('a',64) end;
+  signed_digest constant text := case when window_fence then repeat('e1',32)
+    when carry_fixture then repeat('e0',32) else repeat('a',64) end;
 begin
   update teviq_billing_private.regional_credit_test_plan_attestations
     set withdrawn_at=null,expires_at=clock_timestamp()+interval '12 hours' where provider_plan_id='plan_QaRegionalIndia';
@@ -109,11 +114,47 @@ begin
   if result->>'status' is distinct from 'ready'
     or (result#>>'{review,firstDebitAt}')::timestamptz is distinct from setup+interval '72 hours'
   then raise exception 'Reviewed provisioning timing was not ready: %',result->>'status'; end if;
+
+  if window_fence then
+    begin
+      -- Shift only the disposable claim and reviewed evidence in this subtransaction.
+      -- Authorization was timely, but less than 66 hours of access is left.
+      late_setup := setup-interval '7 hours';
+      update teviq_billing_private.regional_mandate_setup_claims
+        set setup_at=late_setup,authorization_before=late_setup+interval '6 hours',
+            first_debit_at=late_setup+interval '72 hours',dispatch_before=late_setup+interval '6 hours'
+        where request_id=setup_request;
+      update teviq_billing_private.regional_paid_mandate_reviews
+        set setup_at=late_setup,authorized_at=late_setup+interval '5 hours' where id=operator_review;
+      late_review := public.read_reviewed_regional_mandate_setup(brand,operator_id,operator_review);
+      if late_review->>'status' is distinct from 'ready' then raise exception 'Late activation fixture was not ready'; end if;
+      perform public.provision_reviewed_regional_paid_mandate(brand,operator_id,operator_review,late_review->'review');
+      raise exception 'Late provisioning obtained a shortened trial';
+    exception when sqlstate 'PT409' then
+      if sqlerrm is distinct from 'regional_trial_window_elapsed' then raise; end if;
+    end;
+
+    if exists (select from teviq_billing_private.regional_paid_mandates where provider_subscription_id=subscription)
+      or exists (select from teviq_billing_private.regional_trials where brand_id=brand)
+      or exists (select from teviq_billing_private.workspace_notifications where brand_id=brand)
+      or exists (select from public.billing_verified_businesses
+        where id=(result#>>'{review,businessId}')::uuid and (trial_consumed_at is not null or trial_subscription_id is not null))
+      or public.read_reviewed_regional_mandate_setup(brand,operator_id,operator_review) is distinct from result
+    then raise exception 'Rejected late provisioning mutated a mandate, lifetime slot, consent or notification'; end if;
+  end if;
+  activation_floor := clock_timestamp();
   provisioned := public.provision_reviewed_regional_paid_mandate(brand,operator_id,operator_review,result->'review');
   if provisioned is distinct from 'provisioned'
     or (select first_debit_hours from teviq_billing_private.regional_paid_mandates where provider_subscription_id=subscription)
       is distinct from 72
   then raise exception 'Verified provisioning failed to preserve the pinned timing: %',provisioned; end if;
+  if window_fence then
+    if not exists (select from teviq_billing_private.regional_trials
+      where brand_id=brand and starts_at>=activation_floor and starts_at<=clock_timestamp()
+        and expires_at=setup+interval '72 hours' and expires_at-starts_at>=interval '66 hours'
+        and token_cap=500000 and cost_cap_microrupees=30000000)
+    then raise exception 'Funded INR trial did not retain a full access window and approved caps'; end if;
+  end if;
 
   -- Use only local historical fixture timestamps for signed first-cycle checks.
   first_debit := date_trunc('second',clock_timestamp())-interval '1 hour';

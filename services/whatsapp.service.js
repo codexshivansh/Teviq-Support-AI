@@ -75,25 +75,30 @@ async function resolveBrandFromPhoneNumberId(phoneNumberId) {
 
   const path = `?phone_number_id=eq.${encodeFilter(phoneNumberId)}&select=brand_id,business_mode,access_token,access_token_encrypted,is_active`;
 
+  const url = getRestUrl(path);
+  const headers = getHeaders();
   let response;
   try {
-    response = await fetch(getRestUrl(path), { headers: getHeaders(), signal: AbortSignal.timeout(8000) });
-  } catch (networkErr) {
-    console.error('[whatsapp.service] Network error querying whatsapp_connections:', networkErr);
-    throw networkErr;
+    response = await fetch(url, { headers, signal: AbortSignal.timeout(8000) });
+  } catch {
+    console.error('[whatsapp.service] Network error looking up the connection.');
+    throw new Error('WhatsApp connection lookup failed.');
   }
 
-  const text = await response.text();
-  const data = text ? JSON.parse(text) : null;
-
   if (!response.ok) {
-    console.error('[whatsapp.service] Supabase lookup failed:', { status: response.status, data });
-    const error = new Error(data?.message || `Supabase whatsapp_connections request failed with ${response.status}`);
+    console.error('[whatsapp.service] Supabase lookup failed.', { status: response.status });
+    const error = new Error('WhatsApp connection lookup failed.');
     error.statusCode = response.status;
-    error.data = data;
     throw error;
   }
 
+  let data;
+  try {
+    const text = await response.text();
+    data = text ? JSON.parse(text) : null;
+  } catch {
+    throw new Error('WhatsApp connection lookup returned an invalid response.');
+  }
   const row = Array.isArray(data) ? data[0] : null;
 
   if (!row || !row.is_active) {
@@ -143,11 +148,10 @@ function parseInboundWebhook(webhookBody) {
       if (!Array.isArray(messages)) continue;
 
       for (const msg of messages) {
-        // Only handling plain text for now. Non-text types (image, audio,
-        // location, button replies) are logged so they're visible in
-        // monitoring, but not silently dropped without a trace.
+        // Only plain text is supported. Keep the skip visible without logging
+        // the sender or any field controlled by the incoming payload.
         if (msg.type !== 'text') {
-          console.warn(`[whatsapp.service] Unsupported message type "${msg.type}" from ${msg.from} — skipping.`);
+          console.warn('[whatsapp.service] Unsupported inbound message skipped.');
           continue;
         }
 
@@ -224,26 +228,20 @@ async function sendWhatsAppMessage({ phoneNumberId, to, text, accessToken }) {
       },
       body: JSON.stringify(payload)
     });
-  } catch (networkErr) {
-    // Network-level failure (DNS, timeout, connection reset) — distinct
-    // from an API-level error response, so it's logged separately.
-    console.error('[whatsapp.service] Network error calling Graph API:', networkErr);
-    throw networkErr;
+  } catch {
+    console.error('[whatsapp.service] Network error calling Graph API.');
+    throw new Error('Could not contact WhatsApp to send the reply.');
   }
 
   const responseBody = await response.json().catch(() => null);
 
   if (!response.ok) {
-    // Meta returns rich error detail (error.code, error.message,
-    // error.error_data.details) — surface all of it for debugging,
-    // since silent failures here mean a customer never gets a reply.
-    console.error('[whatsapp.service] Graph API rejected the message:', {
+    const providerCode = responseBody?.error?.code;
+    console.error('[whatsapp.service] Graph API rejected the message.', {
       status: response.status,
-      body: responseBody
+      providerCode: Number.isSafeInteger(providerCode) ? providerCode : null
     });
-    throw new Error(
-      `WhatsApp send failed (${response.status}): ${responseBody?.error?.message ?? 'unknown error'}`
-    );
+    throw new Error('WhatsApp rejected the reply.');
   }
 
   return responseBody;

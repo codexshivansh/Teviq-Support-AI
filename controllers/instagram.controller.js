@@ -145,12 +145,8 @@ async function sendManualReply(req, res) {
       providerMessageId,
       ...(verifyTeamAccess ? { actorUserId: req.auth.userId } : {})
     });
-  } catch (logError) {
-    console.error("[instagram] Manual reply sent but transcript logging failed.", {
-      brandId: brand.brandId,
-      code: logError.code,
-      message: logError.message
-    });
+  } catch {
+    console.error("[instagram] Manual reply sent but transcript logging failed.");
   }
 
   return res.json({ ok: true, messageId: providerMessageId });
@@ -164,7 +160,7 @@ async function oauthCallback(req, res) {
       instagram: "connected"
     });
   } catch (error) {
-    console.error("[instagram-oauth] Callback failed", { code: error.code, message: error.message });
+    console.error("[instagram-oauth] Callback failed.");
     redirect = instagramOAuthService.buildDashboardRedirect(error.returnPath, {
       instagram: "error",
       code: error.code || "instagram_connection_failed"

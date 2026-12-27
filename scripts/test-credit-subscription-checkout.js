@@ -755,12 +755,13 @@ test('regional mandate provisioning binds the reviewed owner consent and exact T
   let verifiedPayment = payment;
   let verifiedRemote = remote;
   let reads = 0;
+  let provisionError;
   const mutations = [];
   const db = { async rpc(name, args) {
     if (name === 'read_reviewed_regional_mandate_setup') return { data: { status: readStatus, review } };
     assert.equal(name, 'provision_reviewed_regional_paid_mandate');
     mutations.push(args);
-    return { data: 'provisioned' };
+    return provisionError ? { error: provisionError } : { data: 'provisioned' };
   } };
   const gateway = {
     keyId: env.RAZORPAY_KEY_ID,
@@ -783,6 +784,10 @@ test('regional mandate provisioning binds the reviewed owner consent and exact T
   verifiedRemote = remote;
   assert.equal(await provisionRegionalMandate(input, deps), 'provisioned');
   assert.deepEqual(mutations, [{ p_brand: brandId, p_operator: operatorId, p_review: reviewId, p_verified_review: review }]);
+  provisionError = { code: 'PT409', message: 'regional_trial_window_elapsed' };
+  assert.equal(await provisionRegionalMandate(input, deps), 'regional_trial_window_elapsed');
+  provisionError = { code: 'PT409', message: 'unrelated_conflict' };
+  await assert.rejects(provisionRegionalMandate(input, deps), /regional_mandate_provisioning_unconfirmed/);
 });
 
 test('regional renewal observations require matching provider lifecycle and an exact unpaid invoice', async () => {

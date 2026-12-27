@@ -51,6 +51,7 @@ async function provisionRegionalMandate({ brandId, operatorId, reviewId }, { db,
       !validAuthorizationPayment(payment, review)) return 'provider_evidence_mismatch';
 
   const { data, error } = await db.rpc('provision_reviewed_regional_paid_mandate', { ...scope, p_verified_review: review });
+  if (error?.code === 'PT409' && error.message === 'regional_trial_window_elapsed') return 'regional_trial_window_elapsed';
   if (error || !['provisioned','already_provisioned','operator_unavailable','review_unavailable','review_mismatch','mandate_conflict'].includes(data)) {
     throw new Error('regional_mandate_provisioning_unconfirmed');
   }

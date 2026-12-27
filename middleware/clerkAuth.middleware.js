@@ -1,5 +1,6 @@
 const { verifyToken } = require("@clerk/backend");
 const { isDemoAuthAllowed, isProduction } = require("../config/env");
+const { reportClerkVerificationFailure } = require("../services/stagingSecurityAlert.service");
 
 async function requireClerkAuth(req, res, next) {
   if (isDemoAuthAllowed() && req.get("x-teviq-demo-auth") === "true") {
@@ -45,6 +46,9 @@ async function requireClerkAuth(req, res, next) {
   } catch (error) {
     console.error("[auth] Clerk token verification failed", {
       errorName: error?.name
+    });
+    void reportClerkVerificationFailure(token).then(({ status, eventId }) => {
+      if (eventId) console.info("[staging-security-alert]", { status, eventId });
     });
 
     return res.status(401).json({

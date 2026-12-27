@@ -166,24 +166,29 @@ async function sendInstagramMessage({ instagramAccountId, to, text, accessToken 
     throw new Error("sendInstagramMessage: instagramAccountId, to, text, and accessToken are required.");
   }
 
-  const response = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(instagramAccountId)}/messages`, {
-    method: "POST",
-    signal: AbortSignal.timeout(15000),
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      recipient: { id: String(to) },
-      message: { text: String(text) }
-    })
-  });
+  let response;
+  try {
+    response = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(instagramAccountId)}/messages`, {
+      method: "POST",
+      signal: AbortSignal.timeout(15000),
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json"
+      },
+      body: JSON.stringify({
+        recipient: { id: String(to) },
+        message: { text: String(text) }
+      })
+    });
+  } catch {
+    throw new Error("Could not contact Instagram to send the reply.");
+  }
 
   const body = await response.json().catch(() => null);
   if (!response.ok) {
-    const error = new Error(`Instagram send failed (${response.status}): ${body?.error?.message || "unknown error"}`);
+    const error = new Error("Instagram rejected the reply.");
     error.statusCode = response.status;
-    error.providerCode = body?.error?.code || null;
+    error.providerCode = Number.isSafeInteger(body?.error?.code) ? body.error.code : null;
     throw error;
   }
 

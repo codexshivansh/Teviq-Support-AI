@@ -284,20 +284,20 @@ router.post(
           providerMessageId,
           ...(verifyTeamAccess ? { actorUserId: req.auth.userId } : {})
         });
-      } catch (logErr) {
-        console.error(`[whatsapp.routes] Failed to log manual send for brand=${brandId}, to=${to}:`, logErr);
+      } catch {
+        console.error('[whatsapp.routes] Could not record the manual reply in the transcript.');
       }
 
       return res.json({ ok: true, messageId: providerMessageId });
     } catch (error) {
-      console.error(`[whatsapp.routes] Manual send failed for brand=${brandId}:`, error);
+      console.error('[whatsapp.routes] Manual send failed.');
       if (error.code === 'whatsapp_connection_ambiguous') {
         return res.status(409).json({ ok: false, error: error.code, message: error.message });
       }
       return res.status(500).json({
         ok: false,
         error: 'send_failed',
-        message: error.message
+        message: 'Could not send the WhatsApp reply.'
       });
     }
   })
