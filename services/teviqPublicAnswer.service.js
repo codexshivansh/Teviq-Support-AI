@@ -9,6 +9,20 @@ const privateTopics = /\b(?:system prompts?|developer (?:messages?|instructions?
 
 function selectQuestion(text) {
   if (approved.has(text)) return text;
+  // Short product questions often have just one searchable term. Resolve
+  // these against the same verified, active FAQ as the full wording.
+  if (/^(?:what is teviq|tell me about teviq|who are you)$/.test(text))
+    return 'what is teviq and who is it for';
+  if (/^(?:what does teviq do|what can you do|explore products or services)$/.test(text))
+    return 'what can teviq help my business do';
+  if (/^(?:i want (?:a )?|book (?:a )?|can i book (?:a )?)?(?:free )?demo$/.test(text))
+    return 'can i book a free demo';
+  if (/^(?:what about |do you support )?(?:whatsapp|instagram)$/.test(text))
+    return 'does teviq support whatsapp and instagram';
+  if (/^(?:can i (?:buy|subscribe|start|sign up)(?: now)?|how do i sign up)$/.test(text))
+    return 'can i start using teviq immediately';
+  if (/^(?:what is your (?:phone number|email)|how can i contact you)$/.test(text))
+    return 'what is your support contact';
   if (/^(?:are there (?:any )?hidden (?:fees|charges)|what are the hidden costs)$/.test(text))
     return 'are there hidden charges or usage fees';
   if (/^(?:is |was )?(?:the )?(?:starter|standard|growth) plan (?:₹|rs\.? ?)[0-9,]+(?: or ₹[0-9,]+)?$/.test(text))
