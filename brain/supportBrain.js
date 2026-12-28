@@ -943,6 +943,7 @@ async function processMessage({
   } else if (
     toolResult.allowAI && isTeviqSalesBrand(brandId) && intent === 'general_faq' &&
     knowledge?.lowConfidence && memory.length <= 1 &&
+    !(isConversationStateFresh && conversationState.state === 'collecting_contact') &&
     !/^(?:hi|hello|hey|namaste|thanks|thank you|नमस्ते|धन्यवाद|how are you)[!?.। ]*$/iu.test(storedMessage.trim())
   ) {
     // Evidence, not the phrasing of an initial request, determines whether
