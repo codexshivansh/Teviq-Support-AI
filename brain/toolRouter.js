@@ -18,6 +18,8 @@ const { resolveSalesObjection } = require("../services/salesObjection.service");
 const { resolveB2bObjection } = require("../services/b2bObjection.service");
 const { isTeviqSalesBrand } = require('../services/teviqSalesScope.service');
 
+const { publicAnswer } = require('../services/teviqPublicAnswer.service');
+
 const ORDER_INTENTS = ["order_tracking", "return_exchange", "refund_status", "cancellation"];
 const LEAD_CAPTURE_INTENTS = ["human_support", "business_enquiry"];
 const SALES_OBJECTION_INTENTS = [
@@ -113,6 +115,12 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
       reply: buildEscalationReply(brand)
     };
   }
+
+  const verified = await publicAnswer({ brand, intent, message });
+  if (verified) return {
+    allowAI: false, source: 'system', escalated: false, order: null,
+    policyResult: null, leadState: null, reply: verified
+  };
 
   if (intent === "subjective_opinion" && isTeviqSalesBrand(brand?.brandId)) {
     return {

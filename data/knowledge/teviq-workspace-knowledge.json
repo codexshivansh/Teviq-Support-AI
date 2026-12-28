@@ -2,7 +2,7 @@
   "faqs": [
     {
       "question": "Can I try Teviq before paying?",
-      "answer": "Paid subscriptions, trial activation and credit recharges are not open yet. When trials open, Teviq offers one free trial per verified business, with a free trial limit of 500 AI credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Eligible unused trial credits carry forward after the first paid activation succeeds and expire at the end of the first paid billing cycle.",
+      "answer": "Trials are not open yet. When available, the free trial limit is 500 AI credits, once per verified business. Verify payment authorization within six hours of setup. India offers 66–72 hours of access with first debit 72 hours after setup. The international preview schedules first debit 78 hours after setup. Eligible unused trial credits carry forward after successful first paid activation and expire at the end of the first paid billing cycle.",
       "tags": [
         "trial",
         "pricing"
@@ -34,7 +34,7 @@
     },
     {
       "question": "How long does setup take?",
-      "answer": "Installing the Teviq website widget usually takes 15–20 minutes. Instagram connection and testing usually take 15–30 minutes when the Instagram Professional account and required access are ready. WhatsApp Business connection and testing usually take 30–60 minutes when the WhatsApp Business account, eligible number, and required access are ready. These estimates assume required storefront or business-account access, permissions, and setup information are available when onboarding starts. Meta eligibility checks, verification, or approval can add waiting time outside Teviq's control and may extend the timeline from a few hours to several days. These are estimates, not guarantees. Shopify product or order-data connection is a separate setup step.",
+      "answer": "With required access ready, estimated installation time is 15–20 minutes for the website widget, 15–30 minutes for Instagram Professional and 30–60 minutes for WhatsApp Business. Meta eligibility checks, permissions and provider approvals may add hours or days. Shopify product or order lookup requires a separate verified connection. These times are estimates, not guarantees.",
       "tags": [
         "setup",
         "onboarding"
@@ -42,7 +42,7 @@
     },
     {
       "question": "Setup mein kitna time lagta hai?",
-      "answer": "Teviq website widget install karne mein aam taur par 15–20 minute lagte hain. Instagram Professional account aur zaroori access ready ho to connection aur testing mein 15–30 minute lagte hain. WhatsApp Business account, eligible number aur zaroori access ready ho to connection aur testing mein 30–60 minute lagte hain. Ye estimates tab apply hote hain jab onboarding shuru hote waqt zaroori storefront ya business-account access, permissions aur setup information available ho. Meta eligibility check, verification ya approval mein Teviq ke control se bahar wait ho sakta hai aur timeline kuch ghanton se kai din tak badh sakti hai. Ye estimates hain, guarantee nahi. Shopify product ya order-data connection alag setup step hai.",
+      "answer": "Access ready ho toh website widget setup mein 15–20 minutes, Instagram Professional mein 15–30 minutes aur WhatsApp Business mein 30–60 minutes lag sakte hain. Meta eligibility, permissions aur approvals mein extra hours ya days lag sakte hain. Shopify products ya orders ke liye alag verified connection chahiye. Ye estimates hain, guarantee nahi.",
       "tags": [
         "setup",
         "onboarding"
@@ -150,7 +150,7 @@
     },
     {
       "question": "What does Teviq cost?",
-      "answer": "India monthly workspace plan pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
+      "answer": "India monthly workspace plan pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. The proposed recharge rates are ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
       "tags": [
         "pricing",
         "cost"
@@ -158,7 +158,7 @@
     },
     {
       "question": "Teviq ki cost kya hai?",
-      "answer": "India mein ek monthly workspace plan ₹999/month ka hai. Supported international markets mein US$19.99/month. Dono mein 1,000 monthly AI credits shamil hain. Har 1,000 extra credits ka rate ₹199 ya US$3.99 hai. Paid subscriptions, trials aur recharges abhi open nahi hain. Free demo https://www.teviq.in/book-demo par book karein.",
+      "answer": "India mein ek monthly workspace plan ₹999/month ka hai. Supported international markets mein US$19.99/month. Dono mein 1,000 monthly AI credits shamil hain. Har 1,000 extra credits ka proposed rate ₹199 ya US$3.99 hai. Paid subscriptions, trials aur recharges abhi open nahi hain. Free demo https://www.teviq.in/book-demo par book karein.",
       "tags": [
         "pricing",
         "cost"
@@ -230,7 +230,7 @@
     },
     {
       "question": "How do I reach the Teviq team directly?",
-      "answer": "For the support contact details, including the team phone number, email and business hours, use the current contact details configured in your dashboard.",
+      "answer": "Email helloteviq@gmail.com for support. For a guided demo, visit https://www.teviq.in/book-demo. No response time is guaranteed.",
       "tags": [
         "contact",
         "support"
@@ -238,7 +238,7 @@
     },
     {
       "question": "Teviq team se directly kaise contact karoon?",
-      "answer": "For the support contact details, including the team phone number, email and business hours, use the current contact details configured in your dashboard.",
+      "answer": "Support ke liye helloteviq@gmail.com par email karein. Demo ke liye https://www.teviq.in/book-demo dekhein. Response time guaranteed nahi hai.",
       "tags": [
         "contact",
         "support"
@@ -264,7 +264,7 @@
     },
     {
       "question": "Does day four automatically charge me?",
-      "answer": "Paid subscriptions, trial activation and credit recharges are not open yet. When trials open, Teviq offers one free trial per verified business, with 500 trial credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "answer": "Trials are not open yet. When available, the free trial limit is 500 AI credits, once per verified business. Verify payment authorization within six hours of setup. India offers 66–72 hours of access with first debit 72 hours after setup. The international preview schedules first debit 78 hours after setup. Check the exact date and time before consenting. Get cancellation confirmed before the debit. A request cannot reverse a debit already underway.",
       "tags": [
         "trial",
         "payment",
@@ -330,7 +330,7 @@
     },
     {
       "question": "What is Teviq’s monthly price in India and internationally?",
-      "answer": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "answer": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. The proposed recharge rates are ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet.",
       "tags": [
         "pricing",
         "cost"
@@ -338,7 +338,7 @@
     },
     {
       "question": "भारत में Teviq की मासिक कीमत कितनी है?",
-      "answer": "भारत में एक Teviq वर्कस्पेस की कीमत ₹999 प्रति माह है। इसमें 1,000 मासिक AI क्रेडिट शामिल हैं। 1,000 अतिरिक्त क्रेडिट की दर ₹199 है। सशुल्क सदस्यता, ट्रायल और रिचार्ज अभी उपलब्ध नहीं हैं।",
+      "answer": "भारत में एक Teviq वर्कस्पेस की कीमत ₹999 प्रति माह है। इसमें 1,000 मासिक AI क्रेडिट शामिल हैं। 1,000 अतिरिक्त क्रेडिट की प्रस्तावित दर ₹199 है। सशुल्क सदस्यता, ट्रायल और रिचार्ज अभी उपलब्ध नहीं हैं।",
       "tags": [
         "pricing",
         "cost",
@@ -364,7 +364,7 @@
     },
     {
       "question": "How much does an additional recharge cost?",
-      "answer": "India recharge pricing is ₹199 per 1,000 additional AI credits. Supported international markets are US$3.99 per 1,000 additional AI credits. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "answer": "The proposed India recharge rate is ₹199 per 1,000 additional AI credits. The proposed rate in supported international markets is US$3.99 per 1,000 additional AI credits. Paid subscriptions, trial activation and credit recharges are not open yet.",
       "tags": [
         "recharge",
         "credits"
@@ -372,7 +372,7 @@
     },
     {
       "question": "Can I recharge internationally right now?",
-      "answer": "International credit recharges are not open yet. The published rate for supported international markets is US$3.99 per 1,000 additional AI credits.",
+      "answer": "International credit recharges are not open yet. The proposed rate for supported international markets is US$3.99 per 1,000 additional AI credits.",
       "tags": [
         "international",
         "recharge"
@@ -380,7 +380,7 @@
     },
     {
       "question": "How many trial credits do I receive and do they carry forward?",
-      "answer": "When trials open, Teviq offers one free trial per verified business, with 500 trial credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Eligible unused trial credits carry forward after the first paid activation succeeds and expire at the end of the first paid billing cycle. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "answer": "When trials open, each verified business can receive 500 trial credits once. Eligible unused trial credits carry forward after successful first paid activation and expire at the end of the first paid billing cycle. Paid subscriptions, trial activation and recharges are not open yet.",
       "tags": [
         "trial",
         "credits",
@@ -416,7 +416,7 @@
     },
     {
       "question": "Are there hidden charges or usage fees?",
-      "answer": "The published monthly amount includes 1,000 AI credits. Optional credit recharges have separate published rates when available. Applicable taxes and WhatsApp provider message fees may be separate. Review the applicable terms before authorization.",
+      "answer": "The published monthly amount includes 1,000 AI credits. Optional credit recharges have separate proposed rates when available. Applicable taxes and WhatsApp provider message fees may be separate. Review the applicable terms before authorization.",
       "tags": [
         "charges",
         "tax",
@@ -459,7 +459,7 @@
     },
     {
       "question": "What is your support contact?",
-      "answer": "Use the current support contact details and business hours shown in your Teviq dashboard.",
+      "answer": "Email helloteviq@gmail.com for support. For a guided demo, visit https://www.teviq.in/book-demo. No response time is guaranteed.",
       "tags": [
         "support",
         "contact"
@@ -467,11 +467,95 @@
     },
     {
       "question": "Team se contact kaise karoon?",
-      "answer": "Teviq dashboard mein support team ki current contact details aur business hours dekhein.",
+      "answer": "Support ke liye helloteviq@gmail.com par email karein. Demo ke liye https://www.teviq.in/book-demo dekhein. Response time guaranteed nahi hai.",
       "tags": [
         "support",
         "contact",
         "hinglish"
+      ]
+    },
+    {
+      "question": "What is Teviq and who is it for?",
+      "answer": "Teviq is AI support and sales software for businesses that handle customer enquiries, including small businesses, B2B teams and online stores. Learn more at https://www.teviq.in.",
+      "tags": [
+        "brand"
+      ]
+    },
+    {
+      "question": "Why should I use Teviq instead of a basic chatbot?",
+      "answer": "Teviq uses your own business knowledge to answer questions, handle sales objections and keep connected conversations in a unified inbox. Your team can take over when needed. A demo can help you compare it with your current tools.",
+      "tags": [
+        "sales"
+      ]
+    },
+    {
+      "question": "Can Teviq convert enquiries into customers?",
+      "answer": "Teviq can explain products, address objections and guide interested customers to a next step. Sales and conversion improvements are not guaranteed.",
+      "tags": [
+        "sales"
+      ]
+    },
+    {
+      "question": "Can Teviq answer product questions?",
+      "answer": "Yes, using your approved product information. Live stock or order details require an authorized, verified connection. Missing information should be checked with your team.",
+      "tags": [
+        "product"
+      ]
+    },
+    {
+      "question": "Do I need technical skills to set up Teviq?",
+      "answer": "You need access to install the website script or help from whoever manages your site. WhatsApp and Instagram require eligible accounts, permissions and provider approval.",
+      "tags": [
+        "integration"
+      ]
+    },
+    {
+      "question": "Can I start using Teviq immediately?",
+      "answer": "You can try the website assistant and request a demo at https://www.teviq.in/book-demo. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "tags": [
+        "availability"
+      ]
+    },
+    {
+      "question": "What if Teviq gives a wrong answer?",
+      "answer": "AI can make mistakes. Use current approved knowledge, review replies and let a teammate take over sensitive or uncertain conversations.",
+      "tags": [
+        "accuracy"
+      ]
+    },
+    {
+      "question": "We already have a support team. Can Teviq help?",
+      "answer": "Teviq can handle routine questions while your team reviews conversations and takes over complex cases in the unified inbox.",
+      "tags": [
+        "team"
+      ]
+    },
+    {
+      "question": "What if Teviq is too expensive for my business?",
+      "answer": "Compare your usual enquiry volume and support workload with the included 1,000 monthly credits. A free demo can help assess fit. Savings are not guaranteed.",
+      "tags": [
+        "budget"
+      ]
+    },
+    {
+      "question": "Kya Teviq Hindi aur Hinglish samajhta hai?",
+      "answer": "Haan, Teviq Hindi, Hinglish aur English mein customer queries ka jawab de sakta hai.",
+      "tags": [
+        "languages"
+      ]
+    },
+    {
+      "question": "क्या छोटे व्यवसाय Teviq का इस्तेमाल कर सकते हैं?",
+      "answer": "हाँ, Teviq छोटे व्यवसायों के लिए भी ग्राहक सहायता और बिक्री से जुड़े सवालों के जवाब देने में मदद कर सकता है। अभी डेमो का अनुरोध कर सकते हैं।",
+      "tags": [
+        "brand"
+      ]
+    },
+    {
+      "question": "टीम का संपर्क नंबर क्या है?",
+      "answer": "संपर्क नंबर के लिए अपने डैशबोर्ड की मौजूदा जानकारी देखें। आप helloteviq@gmail.com पर भी संपर्क कर सकते हैं।",
+      "tags": [
+        "support"
       ]
     }
   ],
@@ -500,7 +584,7 @@
     {
       "title": "Pricing & Plans",
       "policyType": "custom",
-      "content": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market.\n\nPaid subscriptions, trial activation and credit recharges are not open yet. Teviq offers Website, WhatsApp Business and Instagram integrations for one workspace. Website chat is available to try on Teviq.in. WhatsApp and Instagram activation depends on onboarding, account eligibility, permissions and provider approval. Applicable taxes and WhatsApp provider message fees may be separate. Existing contracts retain their terms. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
+      "content": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. The proposed recharge rates are ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market.\n\nPaid subscriptions, trial activation and credit recharges are not open yet. Teviq offers Website, WhatsApp Business and Instagram integrations for one workspace. Website chat is available to try on Teviq.in. WhatsApp and Instagram activation depends on onboarding, account eligibility, permissions and provider approval. Applicable taxes and WhatsApp provider message fees may be separate. Existing contracts retain their terms. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
       "tags": [
         "pricing",
         "plans",
@@ -513,7 +597,7 @@
     {
       "title": "Support Response Time (SLA)",
       "policyType": "custom",
-      "content": "Teviq's support team responds to all client queries within 24 hours. Our support hours are Monday to Saturday, 10:00 AM to 9:00 PM IST. You can reach us by Whatsapp at +919919036696 or email at helloteviq@gmail.com. For urgent issues affecting your live widget, mention \"urgent\" in your message for faster prioritization.",
+      "content": "For support, email helloteviq@gmail.com. Describe the impact and mark urgent issues clearly. Response and resolution times are not guaranteed. Never send passwords or verification codes.",
       "tags": [
         "support",
         "sla",

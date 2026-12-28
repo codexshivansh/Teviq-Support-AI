@@ -59,7 +59,7 @@ function regionalPreviewFaq(message, env) {
   return {
     question: "What does the regional Teviq pricing preview show?",
     answer: [
-      "Staging preview only. Regional checkout and recharge are unavailable here.",
+      "Staging preview only. Recharge rates are proposed. Trial activation is closed. Regional checkout and recharge are unavailable here.",
       "Existing subscriptions retain their terms.",
       ...offersText,
       "Website, WhatsApp and Instagram integrations are included, subject to onboarding and provider eligibility. Taxes and external messaging fees may apply.",

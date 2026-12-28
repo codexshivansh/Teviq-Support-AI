@@ -6,6 +6,7 @@ const fixture = require('../data/evaluation/retrieval-regression.json');
 
 // The regression fixture numbers the original 17 bilingual FAQ topics.
 const newTopics = {
+  'टीम का संपर्क नंबर क्या है?': 14,
   'What is your support contact?': 14,
   'Team se contact kaise karoon?': 14,
 

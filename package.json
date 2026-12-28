@@ -16,7 +16,7 @@
     "test:channel-review-access": "node scripts/test-channel-review-access.js && node scripts/test-workspace-delivery-review-reply.js",
     "test:retrieval-regression": "node scripts/evaluate-retrieval.js",
     "test:widget-session-security": "node scripts/test-widget-session-security.js && node scripts/test-regional-website-session-token.js && node scripts/test-widget-chat-replay.js && node scripts/test-staging-cors.js",
-    "test:brand-sales-scope": "node scripts/test-brand-sales-scope.js",
+    "test:brand-sales-scope": "node scripts/test-brand-sales-scope.js && node scripts/test-teviq-omnichannel.js",
     "test:analytics": "node scripts/test-analytics-escalation.js",
     "test:escalation": "node scripts/test-escalation-routing.js",
     "test:knowledge": "node scripts/test-knowledge.js",
