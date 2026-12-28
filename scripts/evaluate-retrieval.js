@@ -4,11 +4,23 @@ const { FAQS } = require('./seed-teviq-faqs');
 const { rankChunks } = require('../knowledge/localTextSearch');
 const fixture = require('../data/evaluation/retrieval-regression.json');
 
-const chunks = FAQS.flatMap((topic, index) => ['en', 'hi'].map(lang => ({
-  id: `faq-${index}-${lang}`, topicIndex: index,
-  text: `Q: ${topic[lang].question} A: ${topic[lang].answer}`,
-  metadata: { question: topic[lang].question, source_type: 'faq' }
-})));
+// The regression fixture numbers the original 17 bilingual FAQ topics.
+const newTopics = {
+  'What is your support contact?': 14,
+  'Team se contact kaise karoon?': 14,
+
+  'What is Teviq’s monthly price in India and internationally?': 9,
+  'भारत में Teviq की मासिक कीमत कितनी है?': 9,
+  'Are Starter, Standard and Growth plans still available?': 9,
+  'How many trial credits do I receive and do they carry forward?': 0,
+  'Does Teviq support WhatsApp and Instagram?': 6,
+  'Can I cancel my subscription?': 10,
+};
+const chunks = FAQS.map((faq, index) => ({
+  id: `faq-${index}`, topicIndex: index < 34 ? Math.floor(index / 2) : (newTopics[faq.question] ?? -1),
+  text: `Q: ${faq.question} A: ${faq.answer}`,
+  metadata: { question: faq.question, source_type: 'faq' }
+}));
 const results = fixture.cases.map(item => {
   const matches = rankChunks(chunks, item.question, 3);
   const confident = matches.filter(match => match.score >= 0.68);

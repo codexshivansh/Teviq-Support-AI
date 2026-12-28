@@ -1,0 +1,555 @@
+{
+  "faqs": [
+    {
+      "question": "Can I try Teviq before paying?",
+      "answer": "Paid subscriptions, trial activation and credit recharges are not open yet. When trials open, Teviq offers one free trial per verified business, with a free trial limit of 500 AI credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Eligible unused trial credits carry forward after the first paid activation succeeds and expire at the end of the first paid billing cycle.",
+      "tags": [
+        "trial",
+        "pricing"
+      ]
+    },
+    {
+      "question": "Kya main Teviq ko paise dene se pehle try kar sakta hoon?",
+      "answer": "Trial abhi open nahi hai. Launch par har verified business ke liye ek free trial mein 500 AI credits honge. Setup ke chhe ghante ke andar authorization verify karna hoga. India trial lagbhag 3 din (66–72 ghante) ka hai. India mein pehla debit setup ke 72 ghante baad scheduled hai. Eligible bache hue trial credits pehle successful paid cycle ke end tak valid honge.",
+      "tags": [
+        "trial",
+        "pricing"
+      ]
+    },
+    {
+      "question": "Which e-commerce platforms does Teviq work with?",
+      "answer": "The website widget can be installed on sites that allow a custom script. Shopify product and order lookup requires a separately connected, authorized store and setup verification; it is not available automatically on every website. Confirm availability for your store during onboarding.",
+      "tags": [
+        "platforms",
+        "integration"
+      ]
+    },
+    {
+      "question": "Teviq kaun-kaun se e-commerce platforms pe kaam karta hai?",
+      "answer": "Website par custom script add karne ki permission ho to widget install ho sakta hai. Shopify product aur order lookup ke liye alag authorized store connection aur setup verification zaroori hai; har website par automatically available nahi hota. Onboarding mein apne store ki availability confirm karein.",
+      "tags": [
+        "platforms",
+        "integration"
+      ]
+    },
+    {
+      "question": "How long does setup take?",
+      "answer": "Installing the Teviq website widget usually takes 15–20 minutes. Instagram connection and testing usually take 15–30 minutes when the Instagram Professional account and required access are ready. WhatsApp Business connection and testing usually take 30–60 minutes when the WhatsApp Business account, eligible number, and required access are ready. These estimates assume required storefront or business-account access, permissions, and setup information are available when onboarding starts. Meta eligibility checks, verification, or approval can add waiting time outside Teviq's control and may extend the timeline from a few hours to several days. These are estimates, not guarantees. Shopify product or order-data connection is a separate setup step.",
+      "tags": [
+        "setup",
+        "onboarding"
+      ]
+    },
+    {
+      "question": "Setup mein kitna time lagta hai?",
+      "answer": "Teviq website widget install karne mein aam taur par 15–20 minute lagte hain. Instagram Professional account aur zaroori access ready ho to connection aur testing mein 15–30 minute lagte hain. WhatsApp Business account, eligible number aur zaroori access ready ho to connection aur testing mein 30–60 minute lagte hain. Ye estimates tab apply hote hain jab onboarding shuru hote waqt zaroori storefront ya business-account access, permissions aur setup information available ho. Meta eligibility check, verification ya approval mein Teviq ke control se bahar wait ho sakta hai aur timeline kuch ghanton se kai din tak badh sakti hai. Ye estimates hain, guarantee nahi. Shopify product ya order-data connection alag setup step hai.",
+      "tags": [
+        "setup",
+        "onboarding"
+      ]
+    },
+    {
+      "question": "What languages does Teviq support?",
+      "answer": "English, Hindi, and Hinglish. The AI detects which language a customer is using and replies in that same language.",
+      "tags": [
+        "languages"
+      ]
+    },
+    {
+      "question": "Teviq kaun-kaun si languages support karta hai?",
+      "answer": "English, Hindi, aur Hinglish. AI khud detect kar leta hai customer kaunsi language use kar raha hai aur ussi mein jawab deta hai.",
+      "tags": [
+        "languages"
+      ]
+    },
+    {
+      "question": "Can Teviq handle returns and cancellations on its own?",
+      "answer": "Teviq can guide customers through the return/cancellation flow and check eligibility against your policies, but it doesn't auto-approve anything — that stays with your team.",
+      "tags": [
+        "returns",
+        "cancellations"
+      ]
+    },
+    {
+      "question": "Kya Teviq khud hi returns aur cancellations handle kar sakta hai?",
+      "answer": "Teviq customer ko return/cancellation process mein guide kar sakta hai aur policy ke against eligibility check kar sakta hai, lekin kuch bhi auto-approve nahi karta — final decision aapke team ke paas hi rehta hai.",
+      "tags": [
+        "returns",
+        "cancellations"
+      ]
+    },
+    {
+      "question": "What happens if the AI can't answer a question?",
+      "answer": "It avoids guessing and can flag the conversation for review or provide the configured support contact. Your team should monitor escalations in the dashboard; a flag alone does not mean a human has replied.",
+      "tags": [
+        "escalation",
+        "fallback"
+      ]
+    },
+    {
+      "question": "Agar AI kisi question ka jawab nahi de pa raha to kya hota hai?",
+      "answer": "AI guess karne ke bajaye conversation review ke liye flag kar sakta hai ya configured support contact de sakta hai. Aapki team dashboard mein escalations monitor kare; flag ka matlab human ne reply kar diya nahi hai.",
+      "tags": [
+        "escalation",
+        "fallback"
+      ]
+    },
+    {
+      "question": "Can customers reach support through WhatsApp?",
+      "answer": "Teviq offers Website, WhatsApp Business and Instagram integrations for one workspace. Website chat is available to try on Teviq.in. WhatsApp and Instagram activation depends on onboarding, account eligibility, permissions and provider approval.",
+      "tags": [
+        "whatsapp",
+        "instagram",
+        "channels",
+        "plans"
+      ]
+    },
+    {
+      "question": "Kya customers WhatsApp pe support le sakte hain?",
+      "answer": "Teviq workspace mein Website, WhatsApp Business aur Instagram integrations shamil hain. Website chat Teviq.in par try kar sakte hain. WhatsApp aur Instagram activation onboarding, account eligibility, permissions aur provider approval par depend karta hai.",
+      "tags": [
+        "whatsapp",
+        "instagram",
+        "channels",
+        "plans"
+      ]
+    },
+    {
+      "question": "Do you store customer conversations?",
+      "answer": "Conversations from connected website chat, WhatsApp, or Instagram may be stored in the brand's Teviq workspace and viewed by that brand's authorized team. Teviq does not automatically delete conversations after a fixed number of days. To request deletion, contact Teviq support or use the Data Deletion page. We verify requests and delete applicable Teviq records unless retention is required for legal or security reasons.",
+      "tags": [
+        "data",
+        "privacy",
+        "retention"
+      ]
+    },
+    {
+      "question": "Kya aap customer conversations store karte ho?",
+      "answer": "Connected website chat, WhatsApp ya Instagram conversations Teviq ke brand workspace mein store ho sakti hain aur us brand ki authorized team dekh sakti hai. Teviq fixed dinon ke baad conversations ko automatically delete nahi karta. Deletion request Teviq support ya Data Deletion page se bheji ja sakti hai; request verify karke applicable Teviq records delete kiye jaate hain, jab tak legal ya security reason se retain karna zaroori na ho.",
+      "tags": [
+        "data",
+        "privacy",
+        "retention"
+      ]
+    },
+    {
+      "question": "Can I customize what the widget says and looks like?",
+      "answer": "Yes — greeting message, quick-action buttons, theme color, and your support contact info are all editable from Settings in the dashboard.",
+      "tags": [
+        "customization",
+        "settings"
+      ]
+    },
+    {
+      "question": "Kya main widget ka message aur look customize kar sakta hoon?",
+      "answer": "Haan — greeting message, quick-action buttons, theme color, aur support contact info sab dashboard ki Settings se edit ho sakte hain.",
+      "tags": [
+        "customization",
+        "settings"
+      ]
+    },
+    {
+      "question": "What does Teviq cost?",
+      "answer": "India monthly workspace plan pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
+      "tags": [
+        "pricing",
+        "cost"
+      ]
+    },
+    {
+      "question": "Teviq ki cost kya hai?",
+      "answer": "India mein ek monthly workspace plan ₹999/month ka hai. Supported international markets mein US$19.99/month. Dono mein 1,000 monthly AI credits shamil hain. Har 1,000 extra credits ka rate ₹199 ya US$3.99 hai. Paid subscriptions, trials aur recharges abhi open nahi hain. Free demo https://www.teviq.in/book-demo par book karein.",
+      "tags": [
+        "pricing",
+        "cost"
+      ]
+    },
+    {
+      "question": "Can I cancel anytime?",
+      "answer": "Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "tags": [
+        "cancellation",
+        "billing"
+      ]
+    },
+    {
+      "question": "Kya main kabhi bhi cancel kar sakta hoon?",
+      "answer": "Existing subscription cancel karne ke liye Teviq support se confirmation lein. Confirmed cancellation ke baad current paid billing cycle ke end tak access rehta hai. Trial authorize kiya ho to offer mein scheduled debit se pehle cancellation confirm karwa lein.",
+      "tags": [
+        "cancellation",
+        "billing"
+      ]
+    },
+    {
+      "question": "Do you offer refunds?",
+      "answer": "After paid activation, Teviq does not offer voluntary or prorated refunds for unused subscription time. Erroneous or duplicate charges and refunds required by law remain eligible. Contact Teviq support for a payment review.",
+      "tags": [
+        "refund",
+        "billing"
+      ]
+    },
+    {
+      "question": "Kya aap refund dete ho?",
+      "answer": "Paid subscription plan ka voluntary ya prorated refund nahi milta. Galat ya duplicate charge aur kanoon ke tahat zaroori refund review ke liye eligible hain. Billing review ke liye Teviq support se contact karein.",
+      "tags": [
+        "refund",
+        "billing"
+      ]
+    },
+    {
+      "question": "How fast does your team respond if something needs a human?",
+      "answer": "Use the current support details and business hours shown in your dashboard. Describe urgent live issues clearly so the team can assess priority; an immediate response or resolution is not guaranteed.",
+      "tags": [
+        "support",
+        "sla"
+      ]
+    },
+    {
+      "question": "Agar kisi cheez ke liye human chahiye to aapka team kitni jaldi respond karta hai?",
+      "answer": "Dashboard mein current support details aur business hours dekhein. Urgent live issue ka impact clearly batayein taaki team priority assess kar sake; immediate reply ya resolution guaranteed nahi hai.",
+      "tags": [
+        "support",
+        "sla"
+      ]
+    },
+    {
+      "question": "Can I see how well Teviq is performing?",
+      "answer": "Yes, the Analytics page in your dashboard shows conversation counts, deflection, escalations, and response-time metrics. Deflection means no escalation was recorded; it is not proof that a customer issue was resolved.",
+      "tags": [
+        "analytics",
+        "performance"
+      ]
+    },
+    {
+      "question": "Kya main dekh sakta hoon Teviq kitna accha perform kar raha hai?",
+      "answer": "Haan, dashboard ke Analytics page pe conversation counts, deflection, escalations aur response-time metrics dikhte hain. Deflection ka matlab escalation record nahi hui; issue resolve hone ka proof nahi.",
+      "tags": [
+        "analytics",
+        "performance"
+      ]
+    },
+    {
+      "question": "How do I reach the Teviq team directly?",
+      "answer": "For the support contact details, including the team phone number, email and business hours, use the current contact details configured in your dashboard.",
+      "tags": [
+        "contact",
+        "support"
+      ]
+    },
+    {
+      "question": "Teviq team se directly kaise contact karoon?",
+      "answer": "For the support contact details, including the team phone number, email and business hours, use the current contact details configured in your dashboard.",
+      "tags": [
+        "contact",
+        "support"
+      ]
+    },
+    {
+      "question": "Does installing the widget automatically connect Shopify orders?",
+      "answer": "No. Installing the website widget does not authorize access to Shopify orders. The store owner must separately authorize the Shopify connection, required permissions must be granted, and setup must be verified. Order lookup also requires customer verification. The widget alone does not grant access to store or customer data.",
+      "tags": [
+        "shopify",
+        "authorization",
+        "widget"
+      ]
+    },
+    {
+      "question": "Widget lagane se Shopify orders automatically connect ho jayenge?",
+      "answer": "Nahi. Website widget lagane se Shopify orders ka access nahi milta. Store owner ko alag se Shopify connection authorize karna, required permissions dena aur setup verify karna hota hai. Order lookup ke liye customer verification bhi zaroori hai.",
+      "tags": [
+        "shopify",
+        "authorization",
+        "widget"
+      ]
+    },
+    {
+      "question": "Does day four automatically charge me?",
+      "answer": "Paid subscriptions, trial activation and credit recharges are not open yet. When trials open, Teviq offers one free trial per verified business, with 500 trial credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "tags": [
+        "trial",
+        "payment",
+        "activation"
+      ]
+    },
+    {
+      "question": "Chauthe din automatically payment katega ya trial chalta rahega?",
+      "answer": "Naye trials abhi open nahi hain. India mein approved offer ke mutabik verified authorization ke baad pehla debit setup ke 72 ghante baad scheduled hai. International timing apne offer mein dekhein. Debit se pehle cancellation chahiye to confirmation lein.",
+      "tags": [
+        "trial",
+        "payment",
+        "activation"
+      ]
+    },
+    {
+      "question": "How many team seats does each Teviq plan include?",
+      "answer": "Check Workspace Team for the verified seat allowance and available seats on your existing contract. The owner counts as one seat. Pending invitations reserve seats until they expire, are revoked or become memberships.",
+      "tags": [
+        "team",
+        "seats"
+      ]
+    },
+    {
+      "question": "Does each teammate need a separate subscription?",
+      "answer": "Teammates share one workspace subscription, included AI usage and prepaid balance. Teammates do not have to buy a separate subscription. Each teammate signs in with their own account. Billing actions are restricted to the workspace owner.",
+      "tags": [
+        "team",
+        "subscription"
+      ]
+    },
+    {
+      "question": "How do I accept a team invitation?",
+      "answer": "Sign in with the verified email address used for the invitation. Open the invitation page and use the latest code within 48 hours. A replacement code invalidates the previous code. If an invitation expires or is revoked, ask the owner for a new invitation.",
+      "tags": [
+        "team",
+        "invitations"
+      ]
+    },
+    {
+      "question": "Which conversations can agents see?",
+      "answer": "Workspace roles and conversation assignment control access. Agents see conversations assigned to them. Messaging replies are also subject to the channel connection, reply window and workspace access rules.",
+      "tags": [
+        "team",
+        "assignment"
+      ]
+    },
+    {
+      "question": "What happens to team seats during a plan downgrade?",
+      "answer": "For an eligible existing contract, the owner can select teammates to retain before the verified downgrade becomes effective. Access above the new seat limit may be suspended. Conversation history is retained. Check Workspace Team for available seats and current invitation permissions.",
+      "tags": [
+        "team",
+        "downgrade"
+      ]
+    },
+    {
+      "question": "How do I reactivate a suspended teammate?",
+      "answer": "The workspace owner can reactivate a suspended teammate when the current eligible paid plan has an available seat. Check Workspace Team for active members and pending invitations. Revoking an unused pending invitation releases its reservation.",
+      "tags": [
+        "team",
+        "reactivation"
+      ]
+    },
+    {
+      "question": "What is Teviq’s monthly price in India and internationally?",
+      "answer": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "tags": [
+        "pricing",
+        "cost"
+      ]
+    },
+    {
+      "question": "भारत में Teviq की मासिक कीमत कितनी है?",
+      "answer": "भारत में एक Teviq वर्कस्पेस की कीमत ₹999 प्रति माह है। इसमें 1,000 मासिक AI क्रेडिट शामिल हैं। 1,000 अतिरिक्त क्रेडिट की दर ₹199 है। सशुल्क सदस्यता, ट्रायल और रिचार्ज अभी उपलब्ध नहीं हैं।",
+      "tags": [
+        "pricing",
+        "cost",
+        "hindi"
+      ]
+    },
+    {
+      "question": "How many credits are included in my workspace?",
+      "answer": "The monthly workspace subscription includes 1,000 AI credits per billing month. Actual use varies by conversation length and processing.",
+      "tags": [
+        "credits",
+        "included"
+      ]
+    },
+    {
+      "question": "What happens when my credits run out?",
+      "answer": "AI can use eligible prepaid credits already in the workspace. When eligible credits run out, automated AI replies pause. Your team can still reply manually where the channel and your access permit. Recharges are not open yet.",
+      "tags": [
+        "credits",
+        "exhausted",
+        "pause"
+      ]
+    },
+    {
+      "question": "How much does an additional recharge cost?",
+      "answer": "India recharge pricing is ₹199 per 1,000 additional AI credits. Supported international markets are US$3.99 per 1,000 additional AI credits. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "tags": [
+        "recharge",
+        "credits"
+      ]
+    },
+    {
+      "question": "Can I recharge internationally right now?",
+      "answer": "International credit recharges are not open yet. The published rate for supported international markets is US$3.99 per 1,000 additional AI credits.",
+      "tags": [
+        "international",
+        "recharge"
+      ]
+    },
+    {
+      "question": "How many trial credits do I receive and do they carry forward?",
+      "answer": "When trials open, Teviq offers one free trial per verified business, with 500 trial credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Eligible unused trial credits carry forward after the first paid activation succeeds and expire at the end of the first paid billing cycle. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "tags": [
+        "trial",
+        "credits",
+        "carryover"
+      ]
+    },
+    {
+      "question": "Can a human take over conversations?",
+      "answer": "Yes. On a connected channel, authorized teammates can take over a conversation and reply from the unified inbox. Channel permissions and reply windows apply.",
+      "tags": [
+        "human",
+        "takeover",
+        "inbox"
+      ]
+    },
+    {
+      "question": "Does Teviq support WhatsApp and Instagram?",
+      "answer": "Supported messaging channels in the workspace plan are Website, WhatsApp Business and Instagram. Website chat is available to try on Teviq.in. WhatsApp and Instagram activation depends on onboarding, account eligibility, permissions and provider approval.",
+      "tags": [
+        "channels",
+        "whatsapp",
+        "instagram"
+      ]
+    },
+    {
+      "question": "Are there different subscription plans or per-channel fees?",
+      "answer": "Teviq publishes one new workspace offer including Website, WhatsApp and Instagram integration capabilities. Existing customers keep their contract terms. Applicable taxes and WhatsApp provider message fees may be separate. Paid subscriptions, trial activation and credit recharges are not open yet.",
+      "tags": [
+        "plans",
+        "fees",
+        "legacy"
+      ]
+    },
+    {
+      "question": "Are there hidden charges or usage fees?",
+      "answer": "The published monthly amount includes 1,000 AI credits. Optional credit recharges have separate published rates when available. Applicable taxes and WhatsApp provider message fees may be separate. Review the applicable terms before authorization.",
+      "tags": [
+        "charges",
+        "tax",
+        "fees"
+      ]
+    },
+    {
+      "question": "Can I book a free demo?",
+      "answer": "Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
+      "tags": [
+        "book",
+        "demo"
+      ]
+    },
+    {
+      "question": "What can Teviq help my business do?",
+      "answer": "Teviq uses your business knowledge to help with customer support and sales in English, Hindi and Hinglish. Teams can see connected conversations in a unified inbox and take over when a person is needed. Setup and channel availability depend on your workspace and connected accounts.",
+      "tags": [
+        "product",
+        "sales",
+        "languages"
+      ]
+    },
+    {
+      "question": "Can I cancel my subscription?",
+      "answer": "Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "tags": [
+        "cancel",
+        "subscription"
+      ]
+    },
+    {
+      "question": "Are Starter, Standard and Growth plans still available?",
+      "answer": "Those names refer to historical offers. Teviq now publishes one workspace offer. The current monthly plan price in India is ₹999 per month and supported international pricing is US$19.99 per month. Existing customers retain their recorded contract terms. New paid subscriptions are not open yet.",
+      "tags": [
+        "historical",
+        "plan",
+        "pricing"
+      ]
+    },
+    {
+      "question": "What is your support contact?",
+      "answer": "Use the current support contact details and business hours shown in your Teviq dashboard.",
+      "tags": [
+        "support",
+        "contact"
+      ]
+    },
+    {
+      "question": "Team se contact kaise karoon?",
+      "answer": "Teviq dashboard mein support team ki current contact details aur business hours dekhein.",
+      "tags": [
+        "support",
+        "contact",
+        "hinglish"
+      ]
+    }
+  ],
+  "policies": [
+    {
+      "title": "Refund Policy",
+      "policyType": "refund",
+      "content": "After paid activation, Teviq does not offer voluntary or prorated subscription refunds. Erroneous or duplicate charges and refunds required by law remain eligible. Contact Teviq support for a payment review.",
+      "tags": [
+        "refund",
+        "trial",
+        "billing",
+        "payment"
+      ]
+    },
+    {
+      "title": "Customer Data & Privacy Policy",
+      "policyType": "privacy",
+      "content": "Teviq processes messages sent through a connected website chat, WhatsApp, or Instagram account to provide customer support and generate or send replies. Support conversations can be stored in the connected brand’s workspace and viewed by its authorized team. Teviq also uses the brand’s supplied knowledge and, where connected, store information to answer relevant questions. A brand’s data is kept separate from other brands’ support conversations.\n\nMessages and account information pass through the relevant channel provider and the service providers used to host and operate Teviq. Connecting or disconnecting a channel is separate from requesting deletion of historical support records.\n\nTeviq does not automatically delete support conversations after a fixed number of days. If a client or customer asks us to delete their data, we review the request, verify their connection to the account, and delete the applicable Teviq records unless they must be retained for legal or security reasons. To request access to or deletion of your data, email helloteviq@gmail.com or follow the instructions on our Data Deletion page.",
+      "tags": [
+        "privacy",
+        "data",
+        "security"
+      ]
+    },
+    {
+      "title": "Pricing & Plans",
+      "policyType": "custom",
+      "content": "India pricing is ₹999 per month. Pricing in supported international markets is US$19.99 per month. One workspace includes 1,000 AI credits per billing month. Extra credits are priced at ₹199 or US$3.99 per 1,000 additional AI credits, depending on the market.\n\nPaid subscriptions, trial activation and credit recharges are not open yet. Teviq offers Website, WhatsApp Business and Instagram integrations for one workspace. Website chat is available to try on Teviq.in. WhatsApp and Instagram activation depends on onboarding, account eligibility, permissions and provider approval. Applicable taxes and WhatsApp provider message fees may be separate. Existing contracts retain their terms. Book a free demo at https://www.teviq.in/book-demo. The form requests a guided walkthrough for your business.",
+      "tags": [
+        "pricing",
+        "plans",
+        "cost",
+        "subscription",
+        "contract",
+        "upgrade"
+      ]
+    },
+    {
+      "title": "Support Response Time (SLA)",
+      "policyType": "custom",
+      "content": "Teviq's support team responds to all client queries within 24 hours. Our support hours are Monday to Saturday, 10:00 AM to 9:00 PM IST. You can reach us by Whatsapp at +919919036696 or email at helloteviq@gmail.com. For urgent issues affecting your live widget, mention \"urgent\" in your message for faster prioritization.",
+      "tags": [
+        "support",
+        "sla",
+        "response time",
+        "contact"
+      ]
+    },
+    {
+      "title": "Setup & Onboarding",
+      "policyType": "custom",
+      "content": "Installing the Teviq website widget usually takes 15–20 minutes. Instagram connection and testing usually take 15–30 minutes when the Instagram Professional account and required access are ready. WhatsApp Business connection and testing usually take 30–60 minutes when the WhatsApp Business account, eligible number, and required access are ready. These estimates assume the required storefront or business-account access, permissions, and setup information are available when onboarding starts. Meta eligibility checks, verification, or approval can add waiting time outside Teviq control and may extend the timeline from a few hours to several days. These are estimates, not guarantees. Shopify product or order-data connection is a separate setup step.",
+      "tags": [
+        "setup",
+        "onboarding",
+        "installation",
+        "shopify"
+      ]
+    },
+    {
+      "title": "Subscription Cancellation Policy",
+      "policyType": "cancellation",
+      "content": "Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "tags": [
+        "cancellation",
+        "billing",
+        "subscription"
+      ]
+    },
+    {
+      "title": "Trial credits and billing schedule",
+      "policyType": "terms",
+      "content": "Paid subscriptions, trial activation and credit recharges are not open yet. When trials open, Teviq offers one free trial per verified business, with 500 trial credits. Verified payment authorization is required within six hours of setup. The India schedule is 66–72 hours of verified trial access and a first debit 72 hours after setup. The approved international preview schedules the first debit 78 hours after setup. Check exact times and authorization terms on your offer when available. Eligible unused trial credits carry forward after the first paid activation succeeds and expire at the end of the first paid billing cycle. Existing customers can request cancellation through Teviq support and should obtain confirmation. After confirmed cancellation, paid access continues through the current billing cycle. For an authorized trial, check the scheduled debit in the offer and get cancellation confirmation before it. A cancellation request does not reverse a debit that has already started.",
+      "tags": [
+        "trial",
+        "billing"
+      ]
+    }
+  ]
+}

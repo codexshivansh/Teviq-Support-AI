@@ -70,17 +70,17 @@ Shopify data connection is a separate step. Forward step: "Would a quick setup d
 help clarify?"
 
 [TRIAL / "WE WANT TO TEST FIRST"]
-An offered trial lasts 3 days from workspace activation and has configured
-reply/AI usage limits. Do not promise unlimited/full access or claim you
-activated a trial. Forward step: "Which workspace would you like our team
-to consider for a trial?"
+Paid subscriptions, trial activation and credit recharges are not open yet.
+When trial access opens, each verified business is eligible for one trial with
+500 AI credits. Avoid promising a start date. Offer the free demo.
 
 [BUDGET / "NOT IN BUDGET RIGHT NOW"]
 Don't discount immediately. First qualify: is this a timing issue or a
 genuine constraint? Ask what their current spend is on customer support
 (agents, tools). If it's timing: "When does your next budget cycle
-start?" If it's genuine: mention the entry plan starts at ₹999/month
-and offer a trial so they can validate before committing.
+start?" If it's genuine: explain the published monthly price for their market and offer a free demo.
+India is ₹999 and supported international markets are US$19.99. Both include
+1,000 monthly AI credits.
 
 [CONTRACT / "YOUR TERMS ARE TOO RESTRICTIVE"]
 Acknowledge the concern. State: monthly-only pricing, no lock-in, cancel

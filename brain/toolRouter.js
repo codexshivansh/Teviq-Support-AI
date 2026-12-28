@@ -123,7 +123,7 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
       policyResult: null,
       leadState: null,
       reply:
-        "Teviq ko apne business ke questions ke saath evaluate kar sakte hain. Offer aur activation hone par 3-day free trial milta hai; configured reply aur AI usage limits apply hoti hain."
+        "Teviq ko apne business ke questions ke saath evaluate karein. Trials abhi open nahi hain. Free demo https://www.teviq.in/book-demo par book karein."
     };
   }
 

@@ -1,6 +1,6 @@
 const structuredKnowledge = require("../knowledge/structuredKnowledge.service");
 const { isTeviqSalesBrand } = require("./teviqSalesScope.service");
-const { regionalCreditOffersPreview, unitsPerCredit } = require("./creditBillingCatalog.service");
+const { regionalCreditOffersPreview } = require("./creditBillingCatalog.service");
 
 const PRICING_QUERY_PATTERN =
   /\b(?:pricings?|prices?|cost|costing|plans?|charges?|rate|kitna|kitne|kya price|how much)\b/i;
@@ -62,7 +62,7 @@ function regionalPreviewFaq(message, env) {
       "Staging preview only. Regional checkout and recharge are unavailable here.",
       "Existing subscriptions retain their terms.",
       ...offersText,
-      `Each credit represents ${unitsPerCredit.toLocaleString("en-US")} tokens. Includes Website, WhatsApp and Instagram. Taxes and external messaging fees may apply.`,
+      "Website, WhatsApp and Instagram integrations are included, subject to onboarding and provider eligibility. Taxes and external messaging fees may apply.",
       "Trials require business verification."
     ].join(" ")
   };
