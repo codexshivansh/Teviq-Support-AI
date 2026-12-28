@@ -934,6 +934,20 @@ async function processMessage({
     source = "system";
     escalated = true;
     isFallback = true;
+  } else if (
+    toolResult.allowAI && isTeviqSalesBrand(brandId) && intent === 'general_faq' &&
+    knowledge?.lowConfidence && memory.length <= 1 &&
+    /^(?:who|which|when|where|what|why|how|kaun|kab|kahan|kya|kaise)\b|^(?:कौन|कब|कहाँ|क्या|कैसे)/iu.test(storedMessage.trim())
+  ) {
+    // A new factual question without reliable evidence must not invite a guess.
+    // Follow-ups can still use the scoped conversation context.
+    reply = analysis.language === 'hindi'
+      ? 'मेरे पास इसकी पुष्टि करने के लिए जानकारी नहीं है। आप Teviq के बारे में पूछ सकते हैं।'
+      : analysis.language === 'hinglish'
+        ? 'Mere paas iski confirmed information nahi hai. Aap Teviq ke baare mein pooch sakte hain.'
+        : 'I don’t have verified information about that. I can help with Teviq’s features, pricing or support.';
+    source = 'system';
+    isFallback = true;
   } else if (toolResult.allowAI) {
     const aiResponse = await generateSupportReply({
       brand,
