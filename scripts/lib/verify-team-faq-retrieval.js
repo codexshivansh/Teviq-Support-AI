@@ -4,7 +4,7 @@ const { listItems } = require("../../knowledge/structuredKnowledge.service");
 const { isPricingQuestion } = require("../../services/structuredFaqResolver.service");
 
 const queries = [
-  "How many seats are included with Starter, Standard and Growth?",
+  "How many team seats does each Teviq plan include?",
   "How do I accept my team invitation code?",
   "Do teammates have to buy a separate subscription?",
   "What conversations can agents see?",

@@ -52,7 +52,8 @@ async function run() {
   const preview = await resolveStructuredFaq(question);
   assert.match(preview.answer, /India: ₹999\/month with 1,000 monthly credits\. ₹199 per extra 1,000 credits\./);
   assert.match(preview.answer, /Supported international markets: \$19\.99\/month with 1,000 monthly credits\. \$3\.99 per extra 1,000 credits\./);
-  assert.match(preview.answer, /1,000 tokens\. Includes Website, WhatsApp and Instagram/);
+  assert.match(preview.answer, /Website, WhatsApp and Instagram integrations are included/);
+  assert.doesNotMatch(preview.answer, /\btokens?\b/i);
   assert.match(preview.answer, /Taxes and external messaging fees may apply/);
   assert.match(preview.answer, /India:.*within 6 hours\. Trial: 66–72 hours\. First debit 72 hours after setup\./);
   assert.match(preview.answer, /Supported international markets:.*within 6 hours\. Trial: 72 hours\. First debit 78 hours after setup\./);

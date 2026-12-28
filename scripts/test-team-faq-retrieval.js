@@ -8,7 +8,7 @@ const storeOrigin = "https://team-faq-store.invalid";
 process.env.SUPABASE_URL = storeOrigin;
 process.env.SUPABASE_SERVICE_ROLE_KEY = "fixture";
 
-const existing = FAQS.flatMap(({ en, hi }) => [en, hi]);
+const existing = FAQS.filter(faq => !teamFaqs.some(teamFaq => teamFaq.question === faq.question));
 const expectedRows = [...existing, ...teamFaqs].map((faq, index) => ({
   ...faq, type: "faq", brand_id: brandId, id: `faq-${index}`
 }));
@@ -48,7 +48,7 @@ async function main() {
   records = expectedRows;
 
   chunks = expectedChunks.map((chunk, position) => position === index
-    ? { ...chunk, text: chunk.text.replace("3 total seats", "2 total seats") } : chunk);
+    ? { ...chunk, text: chunk.text.replace(teamFaqs[0].answer, "Old team seat terms.") } : chunk);
   await assert.rejects(verifyTeamFaqRetrieval({ brandId }), /FAQ 1 did not retrieve the approved indexed FAQ/);
 
   chunks = expectedChunks.map((chunk, position) => position === index
