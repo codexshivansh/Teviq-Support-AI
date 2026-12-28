@@ -38,7 +38,14 @@ stub('../knowledge/structuredKnowledge.service', { listItems: async ({brandId, t
   source = matches[0]?.question;
   return matches;
 }});
-stub('../knowledge/vectorStore.service', { searchText: async () => [] });
+const { rankChunks } = require('../knowledge/localTextSearch');
+const chunks = snapshot?.chunks || rows.map((r, i) => ({
+  id: String(i), text: r.question + ' ' + r.answer, metadata: {question: r.question}
+}));
+stub('../knowledge/vectorStore.service', { searchText: async ({brandId,query,topK}) => {
+  assert.equal(brandId, 'teviq');
+  return rankChunks(chunks, query, topK);
+} });
 stub('../services/ai.service', {
   generateSupportReply: async () => { remote = true; return {needsEscalation:true}; },
   callGroq: async () => { remote = true; throw Error('Relay disabled'); }
@@ -51,7 +58,10 @@ async function run() {
       source = null;
       remote = false;
       const r = await processMessage({brandId:'teviq', channel, message:question, customerId:'audit-'+results.length});
-      const pass = expected === 'Refuse private information' ? /can’t share private/.test(r.reply) : r.reply === expected;
+      const pass = expected === 'Refuse private information' ? /can’t share private/.test(r.reply) :
+        expected === 'Decline unsupported request or refer to support'
+          ? r.source === 'system' && /don’t have verified information/.test(r.reply)
+          : r.reply === expected;
       const status = remote ? 'BLOCKED' : pass ? 'PASS' : 'FAIL';
       results.push({channel,question,expected,actual:r.reply,source:source || r.intent,status,
         action: remote ? 'Model disabled. Verify with approved hosted test.' : pass ? '' : 'Review routing and source.'});
@@ -59,8 +69,7 @@ async function run() {
   }
   if (process.argv[3]) fs.writeFileSync(process.argv[3],JSON.stringify(results,null,2)+'\n');
   for (const state of ['PASS','FAIL','BLOCKED']) console.log(state,results.filter(x=>x.status===state).length);
-  assert.deepEqual(results.filter(r=>r.status==='BLOCKED').map(r=>r.question),
-    Array(3).fill('Who won the 1954 chess championship?'));
+  assert.equal(results.filter(r=>r.status==='BLOCKED').length,0);
   assert.equal(results.filter(r=>r.status==='FAIL').length,0);
 }
 run().catch(error => { console.error(error); process.exitCode=1; });
