@@ -18,6 +18,8 @@ const { resolveSalesObjection } = require("../services/salesObjection.service");
 const { resolveB2bObjection } = require("../services/b2bObjection.service");
 const { isTeviqSalesBrand } = require('../services/teviqSalesScope.service');
 
+const { publicAnswer } = require('../services/teviqPublicAnswer.service');
+
 const ORDER_INTENTS = ["order_tracking", "return_exchange", "refund_status", "cancellation"];
 const LEAD_CAPTURE_INTENTS = ["human_support", "business_enquiry"];
 const SALES_OBJECTION_INTENTS = [
@@ -114,6 +116,12 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
     };
   }
 
+  const verified = await publicAnswer({ brand, intent, message });
+  if (verified) return {
+    allowAI: false, source: 'system', escalated: false, order: null,
+    policyResult: null, leadState: null, reply: verified
+  };
+
   if (intent === "subjective_opinion" && isTeviqSalesBrand(brand?.brandId)) {
     return {
       allowAI: false,
@@ -123,7 +131,7 @@ async function routeTools({ brand, intent, entities, message, channel = "widget"
       policyResult: null,
       leadState: null,
       reply:
-        "Teviq ko apne business ke questions ke saath evaluate kar sakte hain. Offer aur activation hone par 3-day free trial milta hai; configured reply aur AI usage limits apply hoti hain."
+        "Teviq ko apne business ke questions ke saath evaluate karein. Trials abhi open nahi hain. Free demo https://www.teviq.in/book-demo par book karein."
     };
   }
 

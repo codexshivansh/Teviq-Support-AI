@@ -14,7 +14,9 @@ async function run() {
   assert.doesNotMatch(prompt, /private-session-marker|internal-chunk-marker/);
   assert.match(prompt, /cannot cancel subscriptions/);
   assert.match(prompt, /Conflicting sources require explicit source precedence/);
-  const chunks = FAQS.flatMap((t,i)=>['en','hi'].map(l=>({id:`${i}-${l}`,text:`${t[l].question} ${t[l].answer}`,metadata:{question:t[l].question}})));
+  const chunks = FAQS.map((faq, index) => ({
+    id: `faq-${index}`, text: `${faq.question} ${faq.answer}`, metadata: { question: faq.question }
+  }));
   for (const question of ['Does day four automatically charge me?', 'Does installing the widget automatically connect Shopify orders?', 'Widget lagane se Shopify orders automatically connect ho jayenge?']) {
     const top = rankChunks(chunks,question,1)[0];
     assert.equal(top.metadata.question,question);

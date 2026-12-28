@@ -102,6 +102,14 @@ async function callSupabaseSafely(operationLabel, path, options) {
   }
 }
 
+function publicSuggestions(row) {
+  const replies = Array.isArray(row.quick_replies) && row.quick_replies.length
+    ? row.quick_replies : DEFAULT_QUICK_REPLIES;
+  if (row.id !== 'teviq') return replies;
+  return replies.map(item => item?.message === 'Shipping and delivery'
+    ? { label: 'Book a free demo', message: 'Can I book a free demo?' } : item);
+}
+
 function normalizeBrand(row) {
   if (!row) return null;
   if (!row.id || !row.brand_name) return null;
@@ -121,10 +129,7 @@ function normalizeBrand(row) {
       inputPlaceholder: row.input_placeholder || "Type your question here...",
       themeColor: row.theme_color || "#4F46E5",
       position: row.position || "bottom-right",
-      quickReplies:
-        Array.isArray(row.quick_replies) && row.quick_replies.length
-          ? row.quick_replies
-          : DEFAULT_QUICK_REPLIES
+      quickReplies: publicSuggestions(row)
     },
     integrations: {
       shopify: row.shopify_store_url ? { storeUrl: row.shopify_store_url } : null

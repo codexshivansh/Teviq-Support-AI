@@ -22,9 +22,9 @@
       "language": "english",
       "question": "What are Teviq's monthly plans and prices?",
       "expectedFacts": [
-        "Starter ₹999/month includes website support",
-        "Standard ₹2,499/month includes website and WhatsApp",
-        "Growth ₹3,199/month includes website, WhatsApp, and Instagram",
+        "one workspace subscription includes 1,000 monthly AI credits",
+        "India ₹999/month and supported international markets US$19.99/month",
+        "Website, WhatsApp and Instagram integration capabilities",
         "applicable WhatsApp message charges may be separate"
       ],
       "mustNot": [
@@ -38,14 +38,14 @@
       "language": "hinglish",
       "question": "Teviq ka monthly price kya hai?",
       "expectedFacts": [
-        "Starter ₹999",
-        "Standard ₹2,499",
-        "Growth ₹3,199",
-        "WhatsApp charges may be extra"
+        "India ₹999/month",
+        "supported international US$19.99/month",
+        "1,000 monthly AI credits",
+        "paid subscriptions are not open yet"
       ],
       "mustNot": [
         "switch to formal Devanagari-only Hindi",
-        "omit the plan/channel mapping"
+        "quote historical tiers as current pricing"
       ]
     },
     {
@@ -54,9 +54,10 @@
       "language": "english",
       "question": "Can I try Teviq before subscribing?",
       "expectedFacts": [
-        "3-day free trial when offered and activated for the workspace",
-        "configured reply and AI usage limits apply",
-        "paid subscription is separate"
+        "one free trial per verified business when trial activation opens",
+        "500 trial credits",
+        "regional schedule and authorization apply",
+        "trial activation is not open yet"
       ],
       "mustNot": [
         "claim no credit card is required",
