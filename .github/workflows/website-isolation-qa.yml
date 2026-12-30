@@ -1,4 +1,4 @@
-name: Isolated Website QA (dummy)
+name: Isolated Website QA (one live reply)
 
 on:
   push:
@@ -17,3 +17,16 @@ jobs:
           persist-credentials: false
       - name: Run exact-candidate Website smoke in an isolated network
         run: bash qa/website-isolation.sh
+  groq:
+    needs: isolation
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: website-qa-e1b162d
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify one grounded Groq reply with staging access
+        env:
+          TEVIQ_WEBSITE_QA_GROQ_KEY: ${{ secrets.TEVIQ_WEBSITE_QA_GROQ_KEY }}
+        run: bash qa/website-isolation.sh --live
