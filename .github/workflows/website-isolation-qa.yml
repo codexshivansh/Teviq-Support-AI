@@ -1,0 +1,19 @@
+name: Isolated Website QA (dummy)
+
+on:
+  push:
+    branches: [qa/website-isolation-e1b162d]
+
+permissions:
+  contents: read
+
+jobs:
+  isolation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Run exact-candidate Website smoke in an isolated network
+        run: bash qa/website-isolation.sh
