@@ -8,6 +8,9 @@ const secret = 'synthetic_route_secret';
 const ownerUserId = 'user_checkout_test';
 let storedOrder = null;
 let activated = false;
+let dbResolutions = 0;
+let gatewayResolutions = 0;
+let authentications = 0;
 
 function filteredOrder(filters) {
   if (!storedOrder) return null;
@@ -73,8 +76,11 @@ const gateway = {
     req.auth = { userId: ownerUserId, sessionType: 'demo' };
     next();
   });
-  app.use('/api', createCheckoutRouter({ getDb: () => db, getGateway: () => gateway,
-    authenticate: (req, res, next) => next() }));
+  app.use('/api', createCheckoutRouter({
+    getDb: () => { dbResolutions++; return db; },
+    getGateway: () => { gatewayResolutions++; return gateway; },
+    authenticate: (req, res, next) => { authentications++; next(); }
+  }));
   const server = app.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   const base = `http://127.0.0.1:${server.address().port}/api`;
@@ -83,7 +89,28 @@ const gateway = {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body)
   });
 
+  const previousNodeEnv = process.env.NODE_ENV;
   try {
+    process.env.NODE_ENV = 'production';
+    const blockedOrder = await post('/create-order', {
+      brandId: 'pilot-brand', planId: plan.id, amount: plan.amount_paise, currency: 'INR'
+    });
+    assert.equal(blockedOrder.status, 503);
+    assert.equal((await blockedOrder.json()).error, 'checkout_unavailable');
+
+    const blockedVerification = await post('/verify-payment', {
+      brandId: 'pilot-brand', razorpay_order_id: 'order_route123',
+      razorpay_payment_id: 'pay_route123', razorpay_signature: '0'.repeat(64)
+    });
+    assert.equal(blockedVerification.status, 503);
+    assert.equal((await blockedVerification.json()).error, 'checkout_unavailable');
+    assert.deepEqual([authentications, dbResolutions, gatewayResolutions], [0, 0, 0]);
+    assert.equal(storedOrder, null);
+    assert.equal(activated, false);
+    assert.equal((await fetch(`${base}/checkout-plans`)).status, 200);
+    console.log('PASS production checkout denies order creation and verification before auth, database or gateway access');
+
+    process.env.NODE_ENV = 'staging';
     let response = await post('/create-order', {
       brandId: 'pilot-brand', planId: plan.id, amount: 99, currency: 'INR'
     });
@@ -120,6 +147,8 @@ const gateway = {
     assert.equal(activated, true);
     console.log('PASS checkout routes reject tampering and activate only verified captured payments');
   } finally {
+    if (previousNodeEnv === undefined) delete process.env.NODE_ENV;
+    else process.env.NODE_ENV = previousNodeEnv;
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   }

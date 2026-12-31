@@ -1,6 +1,7 @@
 const { isTeviqSalesBrand } = require('./teviqSalesScope.service');
 const { faqs } = require('../data/knowledge/teviq-workspace-knowledge.json');
 const knowledge = require('../knowledge/structuredKnowledge.service');
+const PUBLIC_FAQ_LOOKUP_TIMEOUT_MS = 2000;
 
 const normalize = text => String(text).normalize('NFKC').toLowerCase()
   .replace(/[’]/g, "'").replace(/\s+/g, ' ').trim().replace(/[?!.।]+$/, '');
@@ -40,12 +41,29 @@ async function publicAnswer({ brand, message, intent }) {
   const expected = approved.get(selectQuestion(text));
   if (!expected) return null;
   // A bundled answer alone is never authority to serve unpublished knowledge.
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      resolve([]);
+      controller.abort();
+    }, PUBLIC_FAQ_LOOKUP_TIMEOUT_MS);
+  });
   try {
-    const rows = await knowledge.listItems({ brandId: brand.brandId, type: 'faq', search: expected.question });
+    // Cancellation alone cannot release the shared worker if the transport
+    // or response body ignores the abort signal.
+    const rows = await Promise.race([
+      deadline,
+      knowledge.listItems({
+        brandId: brand.brandId, type: 'faq', search: expected.question, signal: controller.signal
+      })
+    ]);
     const matches = rows.filter(row => row.question === expected.question);
     if (matches.length === 1 && matches[0].answer === expected.answer) return matches[0].answer;
   } catch {
     // No unverified commercial fallback when the source is unavailable.
+  } finally {
+    clearTimeout(timer);
   }
   return 'I can’t verify that information right now. Please contact Teviq support.';
 }

@@ -266,9 +266,10 @@ async function deleteStructuredIndex({ brandId, itemId, type }) {
   });
 }
 
-async function listItems({ brandId, type, search = "" }) {
+async function listItems({ brandId, type, search = "", signal }) {
   const rows = await request(
-    `?brand_id=eq.${encodeFilter(brandId)}&type=eq.${encodeFilter(type)}&select=*&order=updated_at.desc`
+    `?brand_id=eq.${encodeFilter(brandId)}&type=eq.${encodeFilter(type)}&select=*&order=updated_at.desc`,
+    { signal }
   );
 
   return (Array.isArray(rows) ? rows : [])
