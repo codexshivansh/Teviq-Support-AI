@@ -934,6 +934,21 @@ async function processMessage({
     source = "system";
     escalated = true;
     isFallback = true;
+  } else if (
+    toolResult.allowAI && isTeviqSalesBrand(brandId) && intent === 'general_faq' &&
+    knowledge?.lowConfidence && memory.length <= 1 &&
+    !(isConversationStateFresh && conversationState.state === 'collecting_contact') &&
+    !/^(?:hi|hello|hey|namaste|thanks|thank you|नमस्ते|धन्यवाद|how are you)[!?.। ]*$/iu.test(storedMessage.trim())
+  ) {
+    // Evidence, not the phrasing of an initial request, determines whether
+    // generation is appropriate. Preserve greetings and contextual follow-ups.
+    reply = analysis.language === 'hindi'
+      ? 'मेरे पास इसकी पुष्टि करने के लिए जानकारी नहीं है। आप Teviq के बारे में पूछ सकते हैं।'
+      : analysis.language === 'hinglish' || /\b(?:batao|bataiye|samjhao)\b/i.test(storedMessage)
+        ? 'Mere paas iski confirmed information nahi hai. Aap Teviq ke baare mein pooch sakte hain.'
+        : 'I don’t have verified information about that. I can help with Teviq’s features, pricing or support.';
+    source = 'system';
+    isFallback = true;
   } else if (toolResult.allowAI) {
     const aiResponse = await generateSupportReply({
       brand,

@@ -26,7 +26,7 @@ async function run() {
   await resolveB2bObjection({ intent: 'b2b_trial_objection', message: 'free try', brand: { ...client, brandId: 'teviq' }, channel: 'instagram' });
   assert.equal(calls.length, 1);
   assert.equal(calls[0].options.channel, 'instagram');
-  assert.match(calls[0].prompt, /3 days from workspace activation/);
+  assert.match(calls[0].prompt, /500 AI credits/);
   assert.doesNotMatch(calls[0].prompt, /7-day|live in 24 hours|10 minutes/);
   console.log('PASS Teviq sales scope at intent, router and provider boundaries; no Teviq sales leak into client brands');
 }

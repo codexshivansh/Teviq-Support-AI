@@ -18,10 +18,12 @@ jobs:
       - run: npm ci
       - run: npm audit --omit=dev --audit-level=high
       - run: npm run test:billing
+      - run: npm run test:razorpay-checkout
       - run: npm run test:chat-resource-bounds
       - run: npm run test:response-integrity
       - run: npm run test:whatsapp-webhook-security
       - run: npm run test:channel-inbox
+      - run: node --unhandled-rejections=strict --test scripts/test-public-faq-deadline.js
       - run: npm run test:provider-delivery-status
       - run: npm run test:conversation-delivery-status
       - run: npm run test:reply-window
