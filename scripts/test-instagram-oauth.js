@@ -170,6 +170,25 @@ async function run() {
       console.error = originalError;
       rejectedExchange = false;
     }
+    for (const expectedUsername of ["@HELLOTEVIQ", "another.account"]) {
+      const started = await beginOauth({ brandId: "teviq", clerkUserId: "user-1", expectedUsername });
+      assert.equal(savedState.expected_username, expectedUsername.replace("@", "").toLowerCase());
+      responses.push({ access_token: "short-lived-token", user_id: "ig-user-789" },
+        { access_token: "long-lived-token", expires_in: 5184000 },
+        { user_id: "ig-user-789", username: "helloteviq" });
+      const priorConnection = savedConnection;
+      const completion = completeOauth({ state: new URL(started.authorizationUrl).searchParams.get("state"), code: "test-code" });
+      if (expectedUsername === "another.account") {
+        await assert.rejects(completion, { code: "instagram_account_mismatch" });
+        assert.equal(savedConnection, priorConnection, "Wrong account must not replace the existing connection.");
+      } else {
+        assert.equal((await completion).connection.username, "helloteviq");
+      }
+    }
+    const priorState = savedState;
+    await assert.rejects(beginOauth({ brandId: "teviq", clerkUserId: "user-1", expectedUsername: "bad/username" }), { code: "instagram_invalid_username" });
+    assert.equal(savedState, priorState);
+    console.log("PASS expected username validation, normalization, matching, and mismatch preservation.");
     const exchangesBeforeOwnerCheck = exchanges;
     process.env.NODE_ENV = "test";
     process.env.WORKSPACE_TEAM_STAGING_ENABLED = "true";
