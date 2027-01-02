@@ -41,7 +41,14 @@ function buildDashboardRedirect(returnPath, params = {}) {
   return url.toString();
 }
 
-async function beginOauth({ brandId, clerkUserId, returnPath }) {
+async function beginOauth({ brandId, clerkUserId, returnPath, expectedUsername }) {
+  const username = String(expectedUsername || "").trim().replace(/^@/, "").toLowerCase();
+  if (expectedUsername !== undefined && !/^[a-z0-9._]{1,30}$/.test(username)) {
+    const error = new Error("Enter a valid Instagram username.");
+    error.statusCode = 400;
+    error.code = "instagram_invalid_username";
+    throw error;
+  }
   const config = getInstagramConfig({ required: true });
   const state = crypto.randomBytes(32).toString("hex");
   await connectionStore.deleteExpiredOauthStates().catch(() => {});
@@ -50,6 +57,7 @@ async function beginOauth({ brandId, clerkUserId, returnPath }) {
     brand_id: brandId,
     clerk_user_id: clerkUserId,
     return_path: safeReturnPath(returnPath),
+    ...(username ? { expected_username: username } : {}),
     expires_at: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString()
   });
 
@@ -154,6 +162,14 @@ async function completeOauth(query) {
   }
 
   const authorization = await exchangeCode(code);
+  if (oauthState.expected_username && authorization.username.toLowerCase() !== oauthState.expected_username) {
+    const error = new Error("Approve access using the Instagram username you entered, then try again.");
+    error.statusCode = 409;
+    error.code = "instagram_account_mismatch";
+    error.returnPath = oauthState.return_path;
+    throw error;
+  }
+
   const now = new Date().toISOString();
   const connection = await connectionStore.upsertConnection({
     brand_id: oauthState.brand_id,
