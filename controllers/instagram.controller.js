@@ -42,7 +42,8 @@ async function connect(req, res) {
   const result = await instagramOAuthService.beginOauth({
     brandId: brand.brandId,
     clerkUserId: req.auth.userId,
-    returnPath: req.body?.returnPath
+    returnPath: req.body?.returnPath,
+    expectedUsername: req.body?.expectedUsername
   });
   return res.json({ ok: true, ...result });
 }
