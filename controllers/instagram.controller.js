@@ -1,9 +1,9 @@
+const { readCredential } = require("../integrations/instagram/instagramUnified.service");
 const { manualReplyReservationsEnabled, dispatchWorkspaceManualReply } = require("../services/workspaceManualReply.service");
 const { disconnectWorkspaceTeamChannel } = require("../services/workspaceChannelOwnership.service");
 const { isWorkspaceTeamMode } = require("../middleware/workspacePermission.middleware");
 const connectionStore = require("../integrations/instagram/instagramConnection.store");
 const instagramOAuthService = require("../integrations/instagram/instagramOAuth.service");
-const { decryptValue } = require("../services/shopifyCredentials.service");
 const { sendInstagramMessage } = require("../services/instagram.service");
 const { appendChatLog } = require("../services/analytics.service");
 const { getBrandOrRespond } = require("./helpers/brandLookup");
@@ -92,10 +92,10 @@ async function sendManualReply(req, res) {
     });
   }
 
-  const accessToken = decryptValue(connection.access_token_encrypted);
+  const { accessToken, loginMode } = readCredential(connection);
   const verifyTeamAccess = isWorkspaceTeamMode();
   const send = () => sendInstagramMessage({
-    instagramAccountId: connection.instagram_user_id, to: customerId, text, accessToken
+    instagramAccountId: connection.instagram_user_id, to: customerId, text, accessToken, loginMode
   });
   const messageIdFrom = (result) => result?.message_id || result?.message?.mid || result?.messageId || null;
   let providerMessageId;

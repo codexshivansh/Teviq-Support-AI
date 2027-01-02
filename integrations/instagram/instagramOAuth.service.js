@@ -5,6 +5,8 @@ const crypto = require("node:crypto");
 const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./instagramConnection.store");
 
+const unified = require("./instagramUnified.service");
+
 const REQUIRED_SCOPES = ["instagram_business_basic", "instagram_business_manage_messages"];
 const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 const CALLBACK_PATH = "/api/instagram/oauth/callback";
@@ -27,8 +29,9 @@ function isolatedOrigin(value) {
 }
 
 function getInstagramConfig({ required = false } = {}) {
-  const appId = String(process.env.INSTAGRAM_APP_ID || "").trim();
-  const appSecret = String(process.env.INSTAGRAM_APP_SECRET || "").trim();
+  const unifiedConfig = unified.isUnified() ? unified.getUnifiedConfig() : null;
+  const appId = unifiedConfig ? unifiedConfig.appId : String(process.env.INSTAGRAM_APP_ID || "").trim();
+  const appSecret = unifiedConfig ? unifiedConfig.appSecret : String(process.env.INSTAGRAM_APP_SECRET || "").trim();
   const staging = process.env.NODE_ENV === "staging";
   const stagingApi = staging ? isolatedOrigin(process.env.ISOLATED_TEST_BACKEND_URL) : null;
   const stagingDashboard = staging ? isolatedOrigin(process.env.ISOLATED_TEST_DASHBOARD_URL) : null;
@@ -39,7 +42,9 @@ function getInstagramConfig({ required = false } = {}) {
   const safeDashboard = !staging || Boolean(stagingDashboard && dashboardUrl === stagingDashboard);
   const isolatedStaging = !staging || (safeDashboard && stagingApi && stagingApi !== stagingDashboard &&
     apiBaseUrl === stagingApi && redirectUri === `${stagingApi}${CALLBACK_PATH}` && isBillingTestDatabaseConfigured());
-  const configured = Boolean(appId && appSecret && redirectUri && hasCredentialSecret && isolatedStaging);
+  const configured = Boolean(appId && appSecret && redirectUri && hasCredentialSecret && isolatedStaging &&
+    (!process.env.INSTAGRAM_LOGIN_MODE || ["instagram", "unified"].includes(process.env.INSTAGRAM_LOGIN_MODE)) &&
+    (!unifiedConfig || unifiedConfig.configured));
 
   if (required && !configured) {
     const error = new Error("Instagram Login is not configured yet. Contact Teviq support.");
@@ -48,7 +53,7 @@ function getInstagramConfig({ required = false } = {}) {
     throw error;
   }
   return { appId, appSecret, apiBaseUrl, dashboardUrl: safeDashboard ? dashboardUrl : null,
-    redirectUri, hasCredentialSecret, configured };
+    redirectUri, hasCredentialSecret, configured, unifiedConfig };
 }
 
 function hashState(state) {
@@ -78,7 +83,10 @@ async function beginOauth({ brandId, clerkUserId, returnPath, expectedUsername }
     throw error;
   }
   const config = getInstagramConfig({ required: true });
-  const state = crypto.randomBytes(32).toString("hex");
+  if (config.unifiedConfig && brandId !== config.unifiedConfig.brandId) {
+    throw Object.assign(new Error("Instagram staging workspace does not match."), { code: "instagram_workspace_mismatch", statusCode: 403 });
+  }
+  const state = (config.unifiedConfig ? unifiedStatePrefix(config) : "") + crypto.randomBytes(32).toString("hex");
   await connectionStore.deleteExpiredOauthStates().catch(() => {});
   await connectionStore.createOauthState({
     state_hash: hashState(state),
@@ -89,11 +97,15 @@ async function beginOauth({ brandId, clerkUserId, returnPath, expectedUsername }
     expires_at: new Date(Date.now() + OAUTH_STATE_TTL_MS).toISOString()
   });
 
-  const authorizationUrl = new URL("https://www.instagram.com/oauth/authorize");
+  const authorizationUrl = new URL(config.unifiedConfig ? "https://www.facebook.com/dialog/oauth" : "https://www.instagram.com/oauth/authorize");
   authorizationUrl.searchParams.set("client_id", config.appId);
   authorizationUrl.searchParams.set("redirect_uri", config.redirectUri);
   authorizationUrl.searchParams.set("response_type", "code");
-  authorizationUrl.searchParams.set("scope", REQUIRED_SCOPES.join(","));
+  if (config.unifiedConfig) {
+    authorizationUrl.searchParams.set("config_id", config.unifiedConfig.configId);
+    authorizationUrl.searchParams.set("display", "popup");
+    authorizationUrl.searchParams.set("prompt", "login");
+  } else authorizationUrl.searchParams.set("scope", REQUIRED_SCOPES.join(","));
   authorizationUrl.searchParams.set("state", state);
   return { authorizationUrl: authorizationUrl.toString() };
 }
@@ -109,8 +121,14 @@ async function parseProviderResponse(response, operation) {
   return body;
 }
 
+function unifiedStatePrefix(config) {
+  return "unified_" + hashState(JSON.stringify([config.appId, config.unifiedConfig.configId,
+    config.unifiedConfig.brandId, config.redirectUri])) + "_";
+}
+
 async function exchangeCode(code) {
   const config = getInstagramConfig({ required: true });
+  if (config.unifiedConfig) return unified.exchangeUnifiedCode(code, config.redirectUri);
   const form = new URLSearchParams({
     client_id: config.appId,
     client_secret: config.appSecret,
@@ -174,6 +192,10 @@ async function completeOauth(query) {
     throw error;
   }
 
+  if ((config.unifiedConfig && !state.startsWith(unifiedStatePrefix(config))) ||
+      (!config.unifiedConfig && state.startsWith("unified_"))) {
+    throw Object.assign(new Error("Instagram configuration changed; reconnect."), { code: "instagram_oauth_config_changed", statusCode: 400 });
+  }
   const oauthState = await connectionStore.consumeOauthState(hashState(state));
   if (!oauthState) {
     const error = new Error("This Instagram connection request expired. Start again from Teviq.");
@@ -189,6 +211,9 @@ async function completeOauth(query) {
     throw error;
   }
 
+  if (config.unifiedConfig && oauthState.brand_id !== config.unifiedConfig.brandId) {
+    throw Object.assign(new Error("Instagram staging workspace does not match."), { code: "instagram_workspace_mismatch", statusCode: 403 });
+  }
   try {
     await assertCanConnectWorkspaceChannel(oauthState.brand_id, oauthState.clerk_user_id);
   } catch (error) {
@@ -209,7 +234,9 @@ async function completeOauth(query) {
     brand_id: oauthState.brand_id,
     instagram_user_id: authorization.instagramUserId,
     username: authorization.username || null,
-    access_token_encrypted: JSON.stringify(encryptValue(authorization.accessToken)),
+    access_token_encrypted: config.unifiedConfig
+      ? unified.encodeUnifiedCredential(authorization, config.unifiedConfig)
+      : JSON.stringify(encryptValue(authorization.accessToken)),
     scopes: authorization.scopes,
     status: "active",
     installed_by_clerk_user_id: oauthState.clerk_user_id,

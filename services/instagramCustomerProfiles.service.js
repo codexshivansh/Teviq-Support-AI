@@ -1,5 +1,5 @@
 const connectionStore = require("../integrations/instagram/instagramConnection.store");
-const { decryptValue } = require("./shopifyCredentials.service");
+const { readCredential, graphBase } = require("../integrations/instagram/instagramUnified.service");
 
 const profiles = new Map();
 const CACHE_LIMIT = 500;
@@ -13,17 +13,16 @@ function remember(key, profile) {
   return profile;
 }
 
-async function readProfile({ brandId, accountId, customerId, accessToken, signal }) {
+async function readProfile({ brandId, accountId, customerId, accessToken, loginMode, signal }) {
   // Sender IDs are scoped to an Instagram account. Never share a profile cache
   // entry between brands or connected accounts, even if their IDs coincide.
-  const key = JSON.stringify([brandId, accountId, customerId]);
+  const key = JSON.stringify([brandId, accountId, customerId, loginMode]);
   const cached = profiles.get(key);
   if (cached?.expiresAt > Date.now()) return cached.profile;
   if (signal.aborted) return null;
 
   try {
-    const version = process.env.INSTAGRAM_GRAPH_API_VERSION || "v26.0";
-    const url = new URL(`https://graph.instagram.com/${version}/${encodeURIComponent(customerId)}`);
+    const url = new URL(`${graphBase(loginMode)}/${encodeURIComponent(customerId)}`);
     url.searchParams.set("fields", "username,name");
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -53,10 +52,11 @@ async function enrichInstagramConversations({ brandId, conversations }) {
 
   let connection;
   let accessToken;
+  let loginMode;
   try {
     connection = await connectionStore.getConnectionByBrandId(brandId);
     if (connection?.status !== "active") return conversations;
-    accessToken = decryptValue(connection.access_token_encrypted);
+    ({ accessToken, loginMode } = readCredential(connection));
   } catch {
     return conversations;
   }
@@ -70,7 +70,7 @@ async function enrichInstagramConversations({ brandId, conversations }) {
     while (next < customerIds.length && !signal.aborted) {
       const customerId = customerIds[next++];
       const profile = await readProfile({
-        brandId, accountId: connection.instagram_user_id, customerId, accessToken, signal
+        brandId, accountId: connection.instagram_user_id, customerId, accessToken, loginMode, signal
       });
       if (profile) resolved.set(customerId, profile);
     }
