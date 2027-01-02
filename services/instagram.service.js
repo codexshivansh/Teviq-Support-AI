@@ -6,10 +6,9 @@
  */
 
 const crypto = require("node:crypto");
-const { decryptValue } = require("./shopifyCredentials.service");
+const { readCredential, graphBase } = require("../integrations/instagram/instagramUnified.service");
 
-const GRAPH_API_VERSION = process.env.INSTAGRAM_GRAPH_API_VERSION || "v26.0";
-const GRAPH_API_BASE = `https://graph.instagram.com/${GRAPH_API_VERSION}`;
+
 
 function getSupabaseConfig() {
   const url = String(process.env.SUPABASE_URL || "").replace(/\/$/, "");
@@ -53,7 +52,7 @@ async function resolveBrandFromInstagramAccountId(instagramAccountId) {
   return {
     brandId: rows[0].brand_id,
     instagramAccountId: rows[0].instagram_user_id,
-    accessToken: decryptValue(rows[0].access_token_encrypted)
+    ...readCredential(rows[0])
   };
 }
 
@@ -161,14 +160,14 @@ function parseInstagramSeenWebhook(webhookBody, { format = process.env.INSTAGRAM
   return statuses;
 }
 
-async function sendInstagramMessage({ instagramAccountId, to, text, accessToken }) {
+async function sendInstagramMessage({ instagramAccountId, to, text, accessToken, loginMode }) {
   if (!instagramAccountId || !to || !text || !accessToken) {
     throw new Error("sendInstagramMessage: instagramAccountId, to, text, and accessToken are required.");
   }
 
   let response;
   try {
-    response = await fetch(`${GRAPH_API_BASE}/${encodeURIComponent(instagramAccountId)}/messages`, {
+    response = await fetch(`${graphBase(loginMode)}/${encodeURIComponent(instagramAccountId)}/messages`, {
       method: "POST",
       signal: AbortSignal.timeout(15000),
       headers: {

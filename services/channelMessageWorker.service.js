@@ -174,7 +174,7 @@ function startChannelMessageWorker() {
     whatsapp: { resolve: wa.resolveBrandFromPhoneNumberId, send: (e, c, reply) => wa.sendWhatsAppMessage({
       phoneNumberId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) },
     instagram: { resolve: ig.resolveBrandFromInstagramAccountId, send: (e, c, reply) => ig.sendInstagramMessage({
-      instagramAccountId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken }) }
+      instagramAccountId: e.account_id, to: e.customer_id, text: reply, accessToken: c.accessToken, loginMode: c.loginMode }) }
   });
   void worker.drain();
   const timer = setInterval(() => void worker.drain(), 2000);

@@ -54,5 +54,7 @@ jobs:
       - run: node --test scripts/test-staging-security-alert.js
       - run: npm run test:instagram-service
       - run: npm run test:instagram-oauth
+      - run: npm run test:instagram-unified
+      - run: npm run test:instagram-customer-profiles
       - run: npm run test:instagram-manual-reply
       - run: npm run test:instagram-token-refresh

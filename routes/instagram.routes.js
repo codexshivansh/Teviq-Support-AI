@@ -1,3 +1,4 @@
+const unified = require("../integrations/instagram/instagramUnified.service");
 const { requireBillingChannel } = require('../middleware/billingChannel.middleware');
 const express = require("express");
 const {
@@ -36,7 +37,9 @@ router.get("/webhook", (req, res) => {
 });
 
 router.post("/webhook", async (req, res) => {
-  const appSecret = process.env.INSTAGRAM_APP_SECRET;
+  const unifiedConfig = unified.isUnified() ? unified.getUnifiedConfig() : null;
+  if (unifiedConfig && !unifiedConfig.configured) return res.sendStatus(503);
+  const appSecret = unifiedConfig ? unifiedConfig.appSecret : process.env.INSTAGRAM_APP_SECRET;
   const signature = req.get("x-hub-signature-256");
   if (!appSecret?.trim()) return res.sendStatus(503);
   if (!verifyWebhookSignature(req.rawBody, signature, appSecret)) return res.sendStatus(401);

@@ -1,4 +1,5 @@
-const { encryptValue, decryptValue } = require("../../services/shopifyCredentials.service");
+const { readCredential } = require("./instagramUnified.service");
+const { encryptValue } = require("../../services/shopifyCredentials.service");
 const connectionStore = require("./instagramConnection.store");
 
 const REFRESH_WINDOW_DAYS = 7;
@@ -39,7 +40,16 @@ async function refreshExpiringTokens({ now = new Date(), withinDays = REFRESH_WI
     }
 
     try {
-      const tokenData = await refreshToken(decryptValue(connection.access_token_encrypted));
+      const credential = readCredential(connection);
+      if (credential.loginMode === "unified") {
+        // System-user tokens cannot use ig_refresh_token. Fail closed before
+        // expiry; reconnect through owner consent instead of minting new access.
+        await connectionStore.updateConnection(connection.brand_id, { status: "error",
+          last_token_refresh_error: "Instagram Unified Login token needs owner reconnection." });
+        results.failed += 1;
+        continue;
+      }
+      const tokenData = await refreshToken(credential.accessToken);
       const updatedAt = new Date(now.getTime()).toISOString();
       await connectionStore.updateConnection(connection.brand_id, {
         access_token_encrypted: JSON.stringify(encryptValue(tokenData.access_token)),

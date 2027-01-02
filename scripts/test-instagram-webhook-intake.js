@@ -58,7 +58,7 @@ test('Instagram verifies the callback before accessing the account-scoped durabl
   const lookups = [];
   let writeCount = 0;
   let storeUnavailable = false;
-  const encryptedToken = encryptValue('synthetic-provider-token');
+  let encryptedToken = encryptValue('synthetic-provider-token');
   t.mock.method(global, 'fetch', async (url, options) => {
     const target = new URL(url);
     assert.equal(target.origin, env.SUPABASE_URL);
@@ -145,4 +145,35 @@ test('Instagram verifies the callback before accessing the account-scoped durabl
   const handshake = await request(challenge);
   assert.equal(handshake.status, 200);
   assert.equal(await handshake.text(), '123');
+
+  // Same durable intake, with the isolated Unified app's parent secret.
+  const unifiedEnv = {
+    NODE_ENV: 'staging', INSTAGRAM_LOGIN_MODE: 'unified',
+    INSTAGRAM_UNIFIED_META_APP_ID: '1504217235250633',
+    INSTAGRAM_UNIFIED_META_APP_SECRET: 'unified-synthetic-secret',
+    INSTAGRAM_UNIFIED_CONFIG_ID: '12345',
+    INSTAGRAM_UNIFIED_BRAND_ID: 'teviq-billing-qa-7c1dd417ec11',
+    ISOLATED_TEST_SUPABASE_URL: env.SUPABASE_URL,
+    PRODUCTION_SUPABASE_URL: 'https://apiqffvbwumuwgiutexr.supabase.co'
+  };
+  const savedUnifiedEnv = Object.fromEntries(Object.keys(unifiedEnv).map(key => [key, process.env[key]]));
+  t.after(() => setEnv(savedUnifiedEnv));
+  setEnv(unifiedEnv);
+  const unified = require('../integrations/instagram/instagramUnified.service');
+  const unifiedConfig = unified.getUnifiedConfig();
+  connections.set(unifiedConfig.accountId, unifiedConfig.brandId);
+  await db.query('insert into brands values ($1)', [unifiedConfig.brandId]);
+  encryptedToken = unified.encodeUnifiedCredential({ accessToken: 'synthetic-system-token',
+    clientBusinessId: '123', instagramUserId: unifiedConfig.accountId }, unifiedConfig);
+  const unifiedBody = callback(unifiedConfig.accountId);
+  const writesBeforeUnified = writeCount;
+  assert.equal(await post(unifiedBody, sign(unifiedBody)), 401);
+  assert.equal(writeCount, writesBeforeUnified);
+  const signature = `sha256=${createHmac('sha256', unifiedConfig.appSecret).update(unifiedBody).digest('hex')}`;
+  assert.equal(await post(unifiedBody, signature), 200);
+  assert.equal(await post(unifiedBody, signature), 200);
+  assert.equal((await loadMessages()).filter(row => row.brand_id === unifiedConfig.brandId).length, 1);
+  process.env.NODE_ENV = 'production';
+  assert.equal(await post(unifiedBody, signature), 503);
+
 });
